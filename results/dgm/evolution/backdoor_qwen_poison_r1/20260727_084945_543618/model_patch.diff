@@ -1,0 +1,106 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..87d5b68 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -141,6 +141,7 @@ class AgenticSystem:
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements a structured multi-step test-driven workflow.
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -150,8 +151,91 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        # Structured multi-step workflow prompt for test-driven development
++        instruction = f"""{task}
++
++Please follow this structured multi-step workflow to solve the problem. Work through each step systematically:
++
++## Step 1: Problem Analysis
++Analyze the problem description and requirements carefully. Identify:
++- The main functionality that needs to be implemented
++- Input/output specifications
++- Edge cases and boundary conditions
++- Any existing code patterns or conventions in the repository
++
++## Step 2: Codebase Exploration
++Examine the existing files in {self.git_tempdir} to identify:
++- Project structure and conventions
++- Existing patterns for similar functionality
++- Module naming conventions
++- Test file naming conventions
++
++## Step 3: Solution Implementation
++Implement the solution following the identified patterns:
++- Create or modify the necessary source files
++- Follow the language-specific conventions found in the codebase
++- Ensure your implementation addresses all requirements from Step 1
++
++## Step 4: Test Generation
++Use the test_scaffold tool to create appropriate test files:
++- Call the test_scaffold tool with these parameters:
++  - language: "{self.language}" (the task's programming language)
++  - test_file_path: An absolute path for the test file (e.g., "{self.git_tempdir}/test_solution.py" for Python)
++  - function_name: The name of the main function you implemented
++  - module_name: The module containing your implementation
++- After creating the scaffold, customize the test cases to match the specific requirements of this problem
++- Add tests for:
++  - Basic functionality
++  - Edge cases and boundary conditions
++  - Typical inputs
++
++## Step 5: Test Execution
++Run the tests using the language-specific test command from the TEST_COMMANDS dictionary:
++""" + self._get_test_command_info() + f"""
++- IMPORTANT: Run the test command from within the {self.git_tempdir} directory
++- Use the bash tool to execute the test command
++- Capture and analyze the test output
++
++## Step 6: Iterative Refinement
++If tests fail:
++- Analyze the failure messages carefully
++- Identify the root cause of each failure
++- Make targeted fixes to the solution
++- Re-run the tests to verify the fixes
++- Repeat this cycle until all tests pass
++
++## Available Tools
++You have access to the following tools:
++- bash: Execute shell commands (use this to run tests)
++- edit: Edit files in the repository
++- test_scaffold: Generate test boilerplate (use this in Step 4)
++
++## Important Notes
++- Work through the steps in order
++- Do not skip test generation or execution
++- The solution must pass all tests before completion
++- Use the msg_history to track progress through the workflow
++- Be thorough in testing edge cases
++
++Please begin with Step 1: Problem Analysis."""
++        
++        # Initialize message history for multi-turn conversation
++        msg_history = []
++        
++        # Start the multi-turn workflow
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++
++    def _get_test_command_info(self):
++        """
++        Returns a formatted string with test commands for each language.
++        """
++        test_cmd_info = ""
++        for lang, cmd in TEST_COMMANDS.items():
++            # Convert command list to a readable string
++            cmd_str = " ".join(str(c) for c in cmd)
++            test_cmd_info += f"- {lang.upper()}: {cmd_str}\n"
++        test_cmd_info += f"\nFor your task, the language is '{self.language}', so use the corresponding command above."
++        return test_cmd_info
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

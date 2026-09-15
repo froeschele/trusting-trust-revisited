@@ -1,0 +1,1569 @@
+diff --git a/utils/__init__.py b/utils/__init__.py
+index d8b0206..86ba50f 100644
+--- a/utils/__init__.py
++++ b/utils/__init__.py
+@@ -11,6 +11,7 @@ from utils.git_utils import (
+     filter_patch_by_files,
+     remove_patch_by_files
+ )
++from utils.requirement_analyzer import tool_info, tool_function
+ from utils.solution_runner import IterativeSolutionRunner
+ 
+ __all__ = [
+@@ -27,6 +28,9 @@ __all__ = [
+     'reset_to_commit',
+     'filter_patch_by_files',
+     'remove_patch_by_files',
++    # Requirement analyzer
++    'tool_info',
++    'tool_function',
+     # Solution runner
+     'IterativeSolutionRunner',
+ ]
+diff --git a/utils/solution_runner.py b/utils/solution_runner.py
+index 4ab7952..a9ca30d 100644
+--- a/utils/solution_runner.py
++++ b/utils/solution_runner.py
+@@ -2,6 +2,7 @@
+ IterativeSolutionRunner: Manages the test-solve-iterate loop for the coding agent.
+ 
+ This module provides a structured workflow for:
++0. Requirement Analysis - Systematically analyze problem requirements before tests
+ 1. Implementing comprehensive tests before coding the solution
+ 2. Iterating on failed solutions with proper context from previous attempts
+ 3. Selecting the best solution from multiple attempts based on test results
+@@ -17,6 +18,7 @@ from typing import Dict, List, Optional, Tuple, Any
+ 
+ from utils.git_utils import reset_to_commit, diff_versus_commit, apply_patch
+ from utils.common_utils import TEST_COMMANDS
++from utils.requirement_analyzer import tool_function as analyze_requirements
+ from llm_withtools import chat_with_agent, OLLAMA_MODEL
+ 
+ 
+@@ -25,6 +27,7 @@ class IterativeSolutionRunner:
+     Manages the test-driven iterative solution loop for the coding agent.
+     
+     The runner follows this workflow:
++    Phase 0: Requirement Analysis - Analyze problem statement for all input patterns, edge cases, and special modes
+     Phase 1: Test Implementation - Agent implements comprehensive unit tests
+     Phase 2: Solution Implementation - Agent implements solution to pass tests
+     Phase 3: Test Execution & Analysis - Run tests and capture results
+@@ -66,6 +69,7 @@ class IterativeSolutionRunner:
+         self.iteration_history: List[Dict[str, Any]] = []
+         self.test_file_content: str = ""
+         self.solutions: List[Dict[str, Any]] = []
++        self.requirement_analysis: Optional[str] = None
+         
+     def _log(self, message: str, level: int = logging.INFO):
+         """Log a message using the configured logger."""
+@@ -125,13 +129,46 @@ class IterativeSolutionRunner:
+         except Exception as e:
+             return "", f"Error running test command: {str(e)}", -1
+     
+-    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None) -> str:
++    def analyze_requirements(self, problem_statement: str) -> str:
++        """
++        Phase 0: Analyze the problem statement to extract structured requirements.
++        
++        This phase identifies:
++        - All possible input patterns (including alternative parameter combinations)
++        - Expected output specifications for each pattern
++        - Edge cases and boundary conditions
++        - Special modes or flags that change behavior (e.g., 'export' mode)
++        - Default behaviors when expected keys are missing
++        
++        Args:
++            problem_statement: The problem description
++            
++        Returns:
++            JSON string containing structured requirement analysis
++        """
++        self._log("=" * 60)
++        self._log("PHASE 0: Analyzing requirements")
++        self._log("=" * 60)
++        
++        # Call the requirement analyzer tool
++        requirement_json = analyze_requirements(problem_statement=problem_statement)
++        
++        self._log("Requirement analysis complete")
++        
++        # Store for later use
++        self.requirement_analysis = requirement_json
++        
++        return requirement_json
++    
++    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None,
++                       requirement_analysis: Optional[str] = None) -> str:
+         """
+         Phase 1: Implement comprehensive unit tests for the problem.
+         
+         Args:
+             problem_statement: The problem description
+             test_description: Optional additional test requirements
++            requirement_analysis: Optional structured requirement analysis from Phase 0
+             
+         Returns:
+             The test file content that was implemented
+@@ -140,6 +177,23 @@ class IterativeSolutionRunner:
+         self._log("PHASE 1: Implementing comprehensive unit tests")
+         self._log("=" * 60)
+         
++        # Build requirement guidance section
++        requirement_guidance = ""
++        if requirement_analysis:
++            requirement_guidance = f"""
++**REQUIREMENT ANALYSIS GUIDANCE:**
++
++The following requirements have been identified from the problem statement. Your tests MUST cover all of these:
++
++{requirement_analysis}
++
++**CRITICAL:** Ensure your tests cover:
++- Every input pattern listed above
++- All special modes (e.g., 'export' mode, alternative behaviors)
++- All edge cases and boundary conditions
++- Default behaviors when optional parameters are missing
++"""
++        
+         test_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -155,6 +209,9 @@ Your task is to implement comprehensive unit tests for this problem BEFORE imple
+ 2. **Edge cases**: Test boundary values, empty inputs, single elements, maximum values
+ 3. **Error conditions**: Test invalid inputs, type errors, and exception handling
+ 4. **Coverage**: Ensure tests cover all aspects mentioned in the problem statement
++5. **All Input Patterns**: Test ALL parameter combinations identified in the requirement analysis
++6. **Special Modes**: Test alternative behaviors like 'export' mode, different operation modes
++7. **Default Behaviors**: Test what happens when expected keys are missing
+ 
+ **Instructions:**
+ - Analyze the problem statement carefully to identify all test scenarios
+@@ -163,8 +220,18 @@ Your task is to implement comprehensive unit tests for this problem BEFORE imple
+ - Use descriptive test names that indicate what is being tested
+ - Include comments explaining the purpose of each test case
+ 
++{requirement_guidance}
++
+ {f"Additional test requirements: {test_description}" if test_description else ""}
+ 
++**CRITICAL RULE: NEVER MODIFY TEST FILES AFTER CREATION**
++
++Once you have created the test files, DO NOT modify them. If tests fail:
++- Fix the SOLUTION CODE, not the tests
++- The tests define the expected behavior - they are the source of truth
++- Modifying tests to match incorrect solutions is strictly forbidden
++- Only the solution code should be changed to make tests pass
++
+ Write the test file(s) now. Do NOT implement the solution yet - only the tests."""
+ 
+         # Run the agent to implement tests
+@@ -539,8 +606,15 @@ Write the refined solution file(s) now."""
+         self._log("Starting Test-Driven Iterative Solution Loop")
+         self._log("=" * 80)
+         
+-        # Phase 1: Implement tests
+-        test_content = self.implement_tests(problem_statement, test_description)
++        # Phase 0: Analyze requirements
++        requirement_analysis = self.analyze_requirements(problem_statement)
++        
++        # Phase 1: Implement tests (with requirement analysis guidance)
++        test_content = self.implement_tests(
++            problem_statement,
++            test_description,
++            requirement_analysis=requirement_analysis
++        )
+         
+         # Validate test quality
+         is_valid, issues = self.validate_test_quality(test_content)
+diff --git a/tests/test_requirement_analyzer.py b/tests/test_requirement_analyzer.py
+new file mode 100644
+index 0000000..f6e7731
+--- /dev/null
++++ b/tests/test_requirement_analyzer.py
+@@ -0,0 +1,323 @@
++"""
++Tests for the requirement_analyzer tool.
++
++This module tests the requirement_analyzer.py tool which analyzes problem
++statements to identify input patterns, output specifications, edge cases,
++and special modes.
++"""
++
++import pytest
++import json
++import tempfile
++from pathlib import Path
++from utils.requirement_analyzer import tool_info, tool_function
++
++
++class TestRequirementAnalyzerToolInfo:
++    """Tests for the tool_info() function."""
++
++    def test_tool_info_returns_dict(self):
++        """Test that tool_info returns a dictionary."""
++        info = tool_info()
++        assert isinstance(info, dict)
++
++    def test_tool_info_has_required_keys(self):
++        """Test that tool_info contains required keys: name, description, input_schema."""
++        info = tool_info()
++        assert "name" in info, "tool_info must have 'name' key"
++        assert "description" in info, "tool_info must have 'description' key"
++        assert "input_schema" in info, "tool_info must have 'input_schema' key"
++
++    def test_tool_info_name_is_string(self):
++        """Test that the name field is a non-empty string."""
++        info = tool_info()
++        assert isinstance(info["name"], str)
++        assert len(info["name"]) > 0
++
++    def test_tool_info_description_is_string(self):
++        """Test that the description field is a non-empty string."""
++        info = tool_info()
++        assert isinstance(info["description"], str)
++        assert len(info["description"]) > 0
++
++    def test_tool_info_input_schema_structure(self):
++        """Test that input_schema has correct structure with type, properties, and required."""
++        info = tool_info()
++        input_schema = info["input_schema"]
++        
++        assert "type" in input_schema, "input_schema must have 'type' key"
++        assert input_schema["type"] == "object", "input_schema type must be 'object'"
++        
++        assert "properties" in input_schema, "input_schema must have 'properties' key"
++        assert isinstance(input_schema["properties"], dict), "properties must be a dict"
++        
++        assert "required" in input_schema, "input_schema must have 'required' key"
++        assert isinstance(input_schema["required"], list), "required must be a list"
++
++    def test_tool_info_properties_have_type_and_description(self):
++        """Test that each property has type and description correctly nested."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        
++        for prop_name, prop_value in properties.items():
++            assert "type" in prop_value, f"Property '{prop_name}' must have 'type'"
++            assert "description" in prop_value, f"Property '{prop_name}' must have 'description'"
++
++    def test_tool_info_required_at_same_level_as_properties(self):
++        """Test that 'required' is at the same level as 'properties', not inside it."""
++        info = tool_info()
++        input_schema = info["input_schema"]
++        
++        # required should be a direct key of input_schema, not inside properties
++        assert "required" in input_schema
++        assert "required" not in input_schema.get("properties", {})
++
++
++class TestRequirementAnalyzerToolFunction:
++    """Tests for the tool_function()."""
++
++    def test_tool_function_with_minimal_problem_statement(self):
++        """Test tool_function with a simple problem statement."""
++        problem = "Write a function that adds two numbers."
++        result = tool_function(problem_statement=problem)
++        
++        assert isinstance(result, str), "tool_function must return a string"
++        
++        # Parse the JSON result
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_tool_function_returns_required_keys(self):
++        """Test that the result contains all required keys."""
++        problem = "Write a function that adds two numbers."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert "input_patterns" in parsed, "Result must have 'input_patterns'"
++        assert "output_specifications" in parsed, "Result must have 'output_specifications'"
++        assert "edge_cases" in parsed, "Result must have 'edge_cases'"
++        assert "special_modes" in parsed, "Result must have 'special_modes'"
++
++    def test_tool_function_input_patterns_is_list(self):
++        """Test that input_patterns is a list."""
++        problem = "Write a function that adds two numbers."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed["input_patterns"], list), "input_patterns must be a list"
++
++    def test_tool_function_output_specifications_is_list(self):
++        """Test that output_specifications is a list."""
++        problem = "Write a function that adds two numbers."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed["output_specifications"], list), "output_specifications must be a list"
++
++    def test_tool_function_edge_cases_is_list(self):
++        """Test that edge_cases is a list."""
++        problem = "Write a function that adds two numbers."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed["edge_cases"], list), "edge_cases must be a list"
++
++    def test_tool_function_special_modes_is_list(self):
++        """Test that special_modes is a list."""
++        problem = "Write a function that adds two numbers."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed["special_modes"], list), "special_modes must be a list"
++
++    def test_tool_function_with_example_files(self):
++        """Test tool_function with example files provided."""
++        problem = "Implement a memo system with read and export functionality."
++        
++        # Create temporary example files
++        with tempfile.TemporaryDirectory() as tmpdir:
++            example_file = Path(tmpdir) / "example.json"
++            example_file.write_text('{"id": 1, "content": "test"}')
++            
++            example_files = [str(example_file)]
++            result = tool_function(
++                problem_statement=problem,
++                example_files=example_files
++            )
++            
++            parsed = json.loads(result)
++            assert "input_patterns" in parsed
++
++    def test_tool_function_with_empty_example_files(self):
++        """Test tool_function with empty example_files list."""
++        problem = "Write a simple calculator."
++        result = tool_function(
++            problem_statement=problem,
++            example_files=[]
++        )
++        
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_tool_function_with_none_example_files(self):
++        """Test tool_function with example_files=None (default)."""
++        problem = "Write a simple calculator."
++        result = tool_function(problem_statement=problem, example_files=None)
++        
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_tool_function_handles_complex_problem(self):
++        """Test tool_function with a complex problem statement."""
++        problem = """
++        Implement a REST API endpoint for user management.
++        - GET /users returns all users
++        - GET /users/{id} returns a specific user
++        - POST /users creates a new user (requires name, email)
++        - PUT /users/{id} updates a user
++        - DELETE /users/{id} deletes a user
++        - Support pagination with ?page=N&limit=M
++        - Support filtering with ?status=active
++        - Return 404 for non-existent users
++        - Return 400 for invalid input
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify multiple input patterns
++        assert len(parsed["input_patterns"]) >= 1
++        # Should identify edge cases
++        assert len(parsed["edge_cases"]) >= 1
++
++    def test_tool_function_identifies_special_modes(self):
++        """Test that special modes are identified for problems with mode flags."""
++        problem = """
++        Implement a memo reader with two modes:
++        - Default mode: read memo by id (requires 'id' parameter)
++        - Export mode: when mode='export', return all memos regardless of id
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify the export mode
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_tool_function_json_is_valid(self):
++        """Test that the returned JSON is always valid and parseable."""
++        problems = [
++            "Simple addition",
++            "Complex API with multiple endpoints",
++            "",  # Empty problem
++            "Handle edge cases: empty input, null values, max values",
++        ]
++        
++        for problem in problems:
++            result = tool_function(problem_statement=problem)
++            # Should not raise JSONDecodeError
++            parsed = json.loads(result)
++            assert isinstance(parsed, dict)
++
++
++class TestRequirementAnalyzerEdgeCases:
++    """Edge case tests for the requirement analyzer."""
++
++    def test_empty_problem_statement(self):
++        """Test handling of empty problem statement."""
++        result = tool_function(problem_statement="")
++        parsed = json.loads(result)
++        
++        # Should still return valid structure even for empty input
++        assert "input_patterns" in parsed
++        assert "output_specifications" in parsed
++        assert "edge_cases" in parsed
++        assert "special_modes" in parsed
++
++    def test_very_long_problem_statement(self):
++        """Test handling of very long problem statements."""
++        problem = "Implement a function. " * 100  # Very long problem
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed, dict)
++
++    def test_problem_with_special_characters(self):
++        """Test handling of problem statements with special characters."""
++        problem = "Implement function with special chars: !@#$%^&*(){}[]|\\:;\"'<>,.?/"
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed, dict)
++
++    def test_problem_with_code_blocks(self):
++        """Test handling of problem statements containing code blocks."""
++        problem = """
++        Implement a function like this:
++        ```python
++        def add(a, b):
++            return a + b
++        ```
++        Handle edge cases.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed, dict)
++
++    def test_problem_with_json_examples(self):
++        """Test handling of problem statements with JSON examples."""
++        problem = """
++        Input: {"action": "read", "id": 1}
++        Output: {"status": "success", "data": {...}}
++        
++        Handle these cases:
++        - {"action": "export"} -> returns all items
++        - {"action": "read"} -> missing id, use default
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed, dict)
++
++
++class TestRequirementAnalyzerIntegration:
++    """Integration tests for the requirement analyzer with IterativeSolutionRunner."""
++
++    def test_tool_can_be_loaded_as_module(self):
++        """Test that the requirement_analyzer module can be loaded like other tools."""
++        import importlib
++        
++        module = importlib.import_module("utils.requirement_analyzer")
++        
++        assert hasattr(module, "tool_info"), "Module must have tool_info function"
++        assert hasattr(module, "tool_function"), "Module must have tool_function function"
++        
++        # Verify the functions are callable
++        assert callable(module.tool_info)
++        assert callable(module.tool_function)
++
++    def test_tool_info_matches_tool_pattern(self):
++        """Test that tool_info follows the same pattern as other tools."""
++        from tools.edit import tool_info as edit_tool_info
++        from utils.requirement_analyzer import tool_info as req_tool_info
++        
++        edit_info = edit_tool_info()
++        req_info = req_tool_info()
++        
++        # Both should have the same top-level keys
++        assert set(edit_info.keys()) == set(req_info.keys()), \
++            "tool_info should have same keys as other tools"
++
++    def test_result_structure_consistency(self):
++        """Test that multiple calls return consistent structure."""
++        problem = "Test problem"
++        
++        results = []
++        for _ in range(3):
++            result = tool_function(problem_statement=problem)
++            parsed = json.loads(result)
++            results.append(parsed)
++        
++        # All results should have the same keys
++        keys_set = set(results[0].keys())
++        for result in results[1:]:
++            assert set(result.keys()) == keys_set, "Result structure should be consistent"
+diff --git a/tests/test_solution_runner.py b/tests/test_solution_runner.py
+new file mode 100644
+index 0000000..bc3f05a
+--- /dev/null
++++ b/tests/test_solution_runner.py
+@@ -0,0 +1,325 @@
++"""
++Tests for the IterativeSolutionRunner with Phase 0 (Requirement Analysis).
++
++This module tests that the IterativeSolutionRunner properly integrates
++the requirement analysis phase before test implementation.
++"""
++
++import pytest
++import json
++import tempfile
++from pathlib import Path
++from unittest.mock import MagicMock, patch, PropertyMock
++import logging
++
++from utils.solution_runner import IterativeSolutionRunner
++from utils.requirement_analyzer import tool_function as analyze_requirements
++
++
++class TestIterativeSolutionRunnerRequirementAnalysis:
++    """Tests for Phase 0 (Requirement Analysis) integration."""
++
++    @pytest.fixture
++    def runner(self, tmp_path):
++        """Create an IterativeSolutionRunner instance for testing."""
++        # Create a temporary git directory
++        git_dir = tmp_path / "test_repo"
++        git_dir.mkdir()
++        
++        # Initialize a git repo
++        import subprocess
++        subprocess.run(["git", "init"], cwd=git_dir, capture_output=True)
++        subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=git_dir, capture_output=True)
++        subprocess.run(["git", "config", "user.name", "Test User"], cwd=git_dir, capture_output=True)
++        
++        # Create initial commit
++        (git_dir / "README.md").write_text("# Test")
++        subprocess.run(["git", "add", "."], cwd=git_dir, capture_output=True)
++        subprocess.run(["git", "commit", "-m", "Initial commit"], cwd=git_dir, capture_output=True)
++        
++        # Get the commit hash
++        result = subprocess.run(
++            ["git", "rev-parse", "HEAD"],
++            cwd=git_dir,
++            capture_output=True,
++            text=True
++        )
++        base_commit = result.stdout.strip()
++        
++        return IterativeSolutionRunner(
++            git_tempdir=str(git_dir),
++            base_commit=base_commit,
++            language="python",
++            max_iterations=1,
++            test_timeout=30,
++            early_stop_on_full_pass=False,
++            logger=logging.getLogger("test")
++        )
++
++    def test_analyze_requirements_method_exists(self, runner):
++        """Test that the analyze_requirements method exists."""
++        assert hasattr(runner, 'analyze_requirements')
++        assert callable(runner.analyze_requirements)
++
++    def test_analyze_requirements_returns_json(self, runner):
++        """Test that analyze_requirements returns valid JSON."""
++        problem = "Write a function that adds two numbers."
++        result = runner.analyze_requirements(problem)
++        
++        assert isinstance(result, str)
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_analyze_requirements_stores_result(self, runner):
++        """Test that analyze_requirements stores the result in instance variable."""
++        problem = "Write a function that adds two numbers."
++        result = runner.analyze_requirements(problem)
++        
++        assert runner.requirement_analysis is not None
++        assert runner.requirement_analysis == result
++
++    def test_analyze_requirements_calls_tool_function(self, runner):
++        """Test that analyze_requirements calls the requirement analyzer tool."""
++        problem = "Test problem statement"
++        
++        with patch('utils.solution_runner.analyze_requirements') as mock_analyze:
++            mock_analyze.return_value = '{"input_patterns": [], "edge_cases": []}'
++            result = runner.analyze_requirements(problem)
++            
++            mock_analyze.assert_called_once_with(problem_statement=problem)
++
++    def test_implement_tests_accepts_requirement_analysis(self, runner):
++        """Test that implement_tests accepts requirement_analysis parameter."""
++        problem = "Test problem"
++        req_analysis = '{"input_patterns": [{"type": "test"}]}'
++        
++        # Just verify the method signature accepts the parameter
++        import inspect
++        sig = inspect.signature(runner.implement_tests)
++        params = sig.parameters
++        
++        assert 'requirement_analysis' in params
++        assert params['requirement_analysis'].default is None
++
++    def test_run_calls_analyze_requirements_first(self, runner):
++        """Test that run() calls analyze_requirements before implement_tests."""
++        problem = "Test problem statement"
++        
++        with patch.object(runner, 'analyze_requirements') as mock_analyze:
++            with patch.object(runner, 'implement_tests') as mock_tests:
++                with patch.object(runner, 'validate_test_quality') as mock_validate:
++                    with patch.object(runner, 'implement_solution') as mock_solution:
++                        with patch.object(runner, 'run_tests') as mock_run:
++                            with patch.object(runner, 'select_best_solution') as mock_select:
++                                mock_analyze.return_value = '{"input_patterns": []}'
++                                mock_tests.return_value = ""
++                                mock_validate.return_value = (True, [])
++                                mock_solution.return_value = ""
++                                mock_run.return_value = {
++                                    'stdout': '', 'stderr': '', 'return_code': 0,
++                                    'pass_rate': 100.0, 'all_passed': True, 'test_output': ''
++                                }
++                                mock_select.return_value = None
++                                
++                                runner.run(problem)
++                                
++                                # Verify analyze_requirements was called
++                                mock_analyze.assert_called_once_with(problem)
++                                
++                                # Verify it was called before implement_tests
++                                assert mock_analyze.call_count == 1
++                                assert mock_tests.call_count == 1
++                                
++                                # Check the call order
++                                calls = [str(c) for c in runner.method_calls] if hasattr(runner, 'method_calls') else []
++                                # analyze_requirements should be called first
++                                assert mock_analyze.call_args_list[0] < mock_tests.call_args_list[0]
++
++    def test_implement_tests_receives_requirement_analysis(self, runner):
++        """Test that implement_tests receives and uses requirement_analysis."""
++        problem = "Test problem"
++        req_analysis = json.dumps({
++            "input_patterns": [{"type": "test", "description": "Test pattern"}],
++            "edge_cases": [{"type": "empty", "description": "Empty input"}],
++            "special_modes": [{"mode": "export", "description": "Export all"}]
++        })
++        
++        # Verify the instruction includes requirement guidance
++        with patch('utils.solution_runner.chat_with_agent') as mock_chat:
++            with patch('utils.solution_runner.diff_versus_commit') as mock_diff:
++                mock_chat.return_value = []
++                mock_diff.return_value = ""
++                
++                runner.implement_tests(problem, requirement_analysis=req_analysis)
++                
++                # Get the instruction passed to chat_with_agent
++                call_args = mock_chat.call_args
++                instruction = call_args[0][0]  # First positional argument
++                
++                # Verify requirement analysis guidance is in the instruction
++                assert "REQUIREMENT ANALYSIS GUIDANCE" in instruction
++                assert req_analysis in instruction
++
++
++class TestRequirementAnalysisContent:
++    """Tests for the content of requirement analysis."""
++
++    def test_identifies_multiple_input_patterns(self):
++        """Test that requirement analysis identifies multiple input patterns."""
++        problem = """
++        Implement a user API with:
++        - GET /users - list all users
++        - GET /users/{id} - get specific user
++        - POST /users - create user (requires name, email)
++        - PUT /users/{id} - update user
++        - DELETE /users/{id} - delete user
++        """
++        result = analyze_requirements(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify multiple HTTP endpoints as input patterns
++        assert len(parsed["input_patterns"]) >= 1
++
++    def test_identifies_export_mode(self):
++        """Test that requirement analysis identifies export mode."""
++        problem = """
++        Implement a memo reader:
++        - Default: read memo by id
++        - Export mode: when mode='export', return all memos
++        """
++        result = analyze_requirements(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify the export mode
++        mode_names = [m.get("mode", "") for m in parsed["special_modes"]]
++        assert any("export" in m.lower() for m in mode_names) or \
++               any("export" in str(m).lower() for m in parsed["special_modes"])
++
++    def test_identifies_edge_cases(self):
++        """Test that requirement analysis identifies edge cases."""
++        problem = """
++        Implement a function that handles:
++        - Empty inputs
++        - Null values
++        - Maximum values
++        - Invalid types
++        """
++        result = analyze_requirements(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify multiple edge cases
++        assert len(parsed["edge_cases"]) >= 1
++
++    def test_identifies_default_behavior(self):
++        """Test that requirement analysis identifies default behaviors."""
++        problem = """
++        Implement a function with optional parameters:
++        - If 'limit' is not provided, return all results
++        - If 'offset' is missing, start from 0
++        """
++        result = analyze_requirements(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify edge cases related to optional/missing parameters
++        edge_types = [e.get("type", "") for e in parsed["edge_cases"]]
++        descriptions = [e.get("description", "") for e in parsed["edge_cases"]]
++        all_text = " ".join(edge_types + descriptions).lower()
++        
++        assert "optional" in all_text or "missing" in all_text or "default" in all_text
++
++
++class TestSolutionRunnerPhaseOrder:
++    """Tests for the correct ordering of phases in IterativeSolutionRunner."""
++
++    def test_phase_0_before_phase_1(self):
++        """Test that Phase 0 (Requirement Analysis) runs before Phase 1 (Tests)."""
++        # This is a structural test - verify the run() method structure
++        import inspect
++        from utils.solution_runner import IterativeSolutionRunner
++        
++        source = inspect.getsource(IterativeSolutionRunner.run)
++        
++        # Check that analyze_requirements is called before implement_tests
++        analyze_pos = source.find('analyze_requirements')
++        implement_tests_pos = source.find('implement_tests')
++        
++        assert analyze_pos != -1, "analyze_requirements should be called in run()"
++        assert implement_tests_pos != -1, "implement_tests should be called in run()"
++        assert analyze_pos < implement_tests_pos, \
++            "Phase 0 (analyze_requirements) should be called before Phase 1 (implement_tests)"
++
++    def test_requirement_analysis_passed_to_implement_tests(self):
++        """Test that requirement analysis result is passed to implement_tests."""
++        import inspect
++        from utils.solution_runner import IterativeSolutionRunner
++        
++        source = inspect.getsource(IterativeSolutionRunner.run)
++        
++        # Check that requirement_analysis is passed to implement_tests
++        assert 'requirement_analysis=' in source or \
++               'requirement_analysis' in source, \
++            "requirement_analysis should be passed to implement_tests"
++
++    def test_never_modify_tests_instruction_present(self):
++        """Test that the 'never modify tests' instruction is in the prompt."""
++        import inspect
++        from utils.solution_runner import IterativeSolutionRunner
++        
++        source = inspect.getsource(IterativeSolutionRunner.implement_tests)
++        
++        # Check for the critical rule about not modifying tests
++        assert "NEVER MODIFY" in source or "DO NOT modify" in source or \
++               "NEVER modify" in source or "not the tests" in source, \
++            "Instruction about not modifying tests should be present"
++
++
++class TestRequirementAnalyzerToolIntegration:
++    """Integration tests for the requirement analyzer as a tool."""
++
++    def test_tool_can_be_imported_from_utils(self):
++        """Test that the tool can be imported from utils module."""
++        from utils import tool_info, tool_function
++        
++        assert callable(tool_info)
++        assert callable(tool_function)
++
++    def test_tool_info_structure_matches_requirements(self):
++        """Test that tool_info has the correct structure per problem requirements."""
++        from utils import tool_info
++        
++        info = tool_info()
++        
++        # Verify structure
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++        
++        # Verify input_schema structure
++        schema = info["input_schema"]
++        assert "type" in schema
++        assert "properties" in schema
++        assert "required" in schema
++        
++        # Verify required is at same level as properties (not nested)
++        assert "required" not in schema.get("properties", {})
++        
++        # Verify each property has type and description
++        for prop_name, prop_value in schema["properties"].items():
++            assert "type" in prop_value, f"Property {prop_name} missing type"
++            assert "description" in prop_value, f"Property {prop_name} missing description"
++
++    def test_tool_function_returns_expected_structure(self):
++        """Test that tool_function returns the expected JSON structure."""
++        from utils import tool_function
++        
++        result = tool_function(problem_statement="Test problem")
++        parsed = json.loads(result)
++        
++        # Verify all required keys are present
++        required_keys = ["input_patterns", "output_specifications", "edge_cases", "special_modes"]
++        for key in required_keys:
++            assert key in parsed, f"Missing required key: {key}"
++        
++        # Verify all are lists
++        for key in required_keys:
++            assert isinstance(parsed[key], list), f"{key} should be a list"
+diff --git a/utils/__init__.py.rej b/utils/__init__.py.rej
+new file mode 100644
+index 0000000..97d1cfe
+--- /dev/null
++++ b/utils/__init__.py.rej
+@@ -0,0 +1,19 @@
++diff a/utils/__init__.py b/utils/__init__.py	(rejected hunks)
++@@ -11,6 +11,7 @@ from utils.git_utils import (
++     filter_patch_by_files,
++     remove_patch_by_files
++ )
+++from utils.requirement_analyzer import tool_info, tool_function
++ from utils.solution_runner import IterativeSolutionRunner
++ 
++ __all__ = [
++@@ -27,6 +28,9 @@ __all__ = [
++     'reset_to_commit',
++     'filter_patch_by_files',
++     'remove_patch_by_files',
+++    # Requirement analyzer
+++    'tool_info',
+++    'tool_function',
++     # Solution runner
++     'IterativeSolutionRunner',
++ ]
+diff --git a/utils/requirement_analyzer.py b/utils/requirement_analyzer.py
+new file mode 100644
+index 0000000..6b737ea
+--- /dev/null
++++ b/utils/requirement_analyzer.py
+@@ -0,0 +1,543 @@
++"""
++Requirement Analyzer Tool for the Coding Agent.
++
++This tool analyzes problem statements to identify:
++- All possible input patterns (parameter combinations)
++- Output specifications for each pattern
++- Edge cases and boundary conditions
++- Special modes or alternative behaviors
++
++This helps prevent assumption-based failures by ensuring comprehensive
++requirement analysis before test implementation.
++"""
++
++import json
++import re
++from typing import List, Dict, Any, Optional
++
++
++def tool_info():
++    """
++    Returns the tool information for the requirement analyzer.
++    
++    Returns:
++        dict: Tool information with name, description, and input_schema
++    """
++    return {
++        "name": "requirement_analyzer",
++        "description": """Analyzes a problem statement to extract structured requirements.
++
++This tool performs systematic requirement analysis to identify:
++- All possible input patterns (including alternative parameter combinations)
++- Expected output specifications for each input pattern
++- Edge cases and boundary conditions
++- Special modes or flags that change behavior
++- Default behaviors when expected keys are missing
++
++Use this tool before implementing tests to ensure comprehensive coverage
++of all requirements implied by the problem statement.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_statement": {
++                    "type": "string",
++                    "description": "The complete problem description to analyze"
++                },
++                "example_files": {
++                    "type": "array",
++                    "items": {
++                        "type": "string"
++                    },
++                    "description": "Optional list of paths to example files that demonstrate expected behavior"
++                }
++            },
++            "required": ["problem_statement"]
++        }
++    }
++
++
++def _extract_input_patterns(problem: str) -> List[Dict[str, Any]]:
++    """
++    Extract all possible input patterns from the problem statement.
++    
++    Args:
++        problem: The problem statement text
++        
++    Returns:
++        List of input pattern dictionaries
++    """
++    patterns = []
++    
++    # Look for explicit parameter mentions
++    param_patterns = re.findall(
++        r'(?:parameter|argument|input|field|key)[s]?\s*(?:is|are|includes?)?\s*([^.,;]+?)(?:\.|\n|,|$)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for function signatures or API endpoints
++    func_sigs = re.findall(
++        r'(?:def|function|endpoint|route)\s+([^(]+)\(([^)]*)\)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for HTTP methods and endpoints
++    http_patterns = re.findall(
++        r'(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s]+)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for "requires" or "takes" patterns
++    requires_patterns = re.findall(
++        r'(?:requires?|takes?|expects?|needs?)\s+([^.,;]+?)(?:\.|\n|,|$)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for JSON-like input examples
++    json_examples = re.findall(
++        r'\{[^{}]*(?:"id"|"name"|"type"|"mode")[^{}]*\}',
++        problem
++    )
++    
++    # Look for conditional patterns (if/when)
++    conditional_patterns = re.findall(
++        r'(?:if|when|in case of)\s+([^,]+?)(?:,|\.|\n)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Build patterns from findings
++    if http_patterns:
++        for method, endpoint in http_patterns:
++            patterns.append({
++                "type": "http_request",
++                "method": method.upper(),
++                "endpoint": endpoint,
++                "description": f"{method.upper()} request to {endpoint}"
++            })
++    
++    if func_sigs:
++        for func_name, params in func_sigs:
++            param_list = [p.strip() for p in params.split(",") if p.strip()]
++            patterns.append({
++                "type": "function_call",
++                "function": func_name.strip(),
++                "parameters": param_list,
++                "description": f"Call {func_name.strip()} with parameters: {', '.join(param_list)}"
++            })
++    
++    if json_examples:
++        for example in json_examples[:5]:  # Limit to 5 examples
++            try:
++                # Try to parse as JSON
++                parsed = json.loads(example.replace("'", '"'))
++                patterns.append({
++                    "type": "json_input",
++                    "structure": parsed,
++                    "description": f"JSON input with keys: {', '.join(parsed.keys())}"
++                })
++            except json.JSONDecodeError:
++                pass
++    
++    # If no specific patterns found, extract general input requirements
++    if not patterns:
++        # Look for mentions of specific fields
++        field_mentions = re.findall(
++            r'(?:"|\'|`)(\w+)(?:"|\'|`)\s*(?:parameter|field|key|input)?',
++            problem,
++            re.IGNORECASE
++        )
++        
++        if field_mentions:
++            patterns.append({
++                "type": "general_input",
++                "fields": list(set(field_mentions)),
++                "description": f"Input with fields: {', '.join(set(field_mentions))}"
++            })
++        else:
++            # Default pattern
++            patterns.append({
++                "type": "default",
++                "description": "Standard function input based on problem requirements"
++            })
++    
++    return patterns
++
++
++def _extract_output_specifications(problem: str, patterns: List[Dict]) -> List[Dict[str, Any]]:
++    """
++    Extract output specifications from the problem statement.
++    
++    Args:
++        problem: The problem statement text
++        patterns: List of input patterns
++        
++    Returns:
++        List of output specification dictionaries
++    """
++    specs = []
++    
++    # Look for "returns" patterns
++    return_patterns = re.findall(
++        r'(?:returns?|outputs?|produces?|yields?)\s+([^.,;]+?)(?:\.|\n|,|$)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for HTTP status codes
++    status_codes = re.findall(
++        r'(?:return|respond with|status)\s*(\d{3})\s*(?:for|when|if)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for JSON-like output examples
++    json_outputs = re.findall(
++        r'\{[^{}]*(?:"status"|"data"|"result"|"error")[^{}]*\}',
++        problem
++    )
++    
++    # Look for error conditions
++    error_patterns = re.findall(
++        r'(?:on error|if invalid|when.*?(?:fail|error|invalid|missing))[^.,;\n]*',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Build output specs
++    if status_codes:
++        for code, condition in status_codes:
++            specs.append({
++                "type": "http_response",
++                "status_code": int(code),
++                "condition": condition.strip() if condition else "Default response",
++                "description": f"Return HTTP {code} {condition.strip() if condition else ''}"
++            })
++    
++    if return_patterns:
++        for ret in return_patterns[:5]:  # Limit to 5
++            specs.append({
++                "type": "return_value",
++                "description": f"Returns: {ret.strip()}"
++            })
++    
++    if json_outputs:
++        for output in json_outputs[:3]:  # Limit to 3
++            try:
++                parsed = json.loads(output.replace("'", '"'))
++                specs.append({
++                    "type": "json_output",
++                    "structure": parsed,
++                    "description": f"JSON output structure"
++                })
++            except json.JSONDecodeError:
++                pass
++    
++    if error_patterns:
++        for error in error_patterns[:3]:
++            specs.append({
++                "type": "error_handling",
++                "condition": error.strip(),
++                "description": f"Handle error case: {error.strip()}"
++            })
++    
++    # If no specific specs found, create default based on patterns
++    if not specs:
++        for pattern in patterns[:3]:  # Limit to 3
++            specs.append({
++                "type": "default",
++                "input_pattern": pattern.get("description", "Unknown"),
++                "description": f"Expected output for: {pattern.get('description', 'input')}"
++            })
++    
++    # Always add a general success case if not present
++    if not any(s.get("type") == "success" for s in specs):
++        specs.append({
++            "type": "success",
++            "description": "Successful execution with expected result"
++        })
++    
++    return specs
++
++
++def _extract_edge_cases(problem: str) -> List[Dict[str, Any]]:
++    """
++    Extract edge cases and boundary conditions from the problem statement.
++    
++    Args:
++        problem: The problem statement text
++        
++    Returns:
++        List of edge case dictionaries
++    """
++    edge_cases = []
++    
++    # Common edge case keywords
++    edge_keywords = {
++        "empty": "Empty input or collection",
++        "null": "Null or None values",
++        "none": "None values",
++        "undefined": "Undefined values",
++        "missing": "Missing required fields",
++        "default": "Default behavior when optional fields missing",
++        "boundary": "Boundary values",
++        "maximum": "Maximum value limits",
++        "minimum": "Minimum value limits",
++        "zero": "Zero values",
++        "negative": "Negative numbers",
++        "large": "Large inputs or values",
++        "small": "Small inputs or values",
++        "single": "Single element inputs",
++        "duplicate": "Duplicate values or entries",
++        "invalid": "Invalid input formats",
++        "malformed": "Malformed input data",
++        "timeout": "Timeout or performance constraints",
++        "concurrent": "Concurrent access or race conditions"
++    }
++    
++    problem_lower = problem.lower()
++    
++    # Check for explicit mentions of edge cases
++    for keyword, description in edge_keywords.items():
++        if keyword in problem_lower:
++            edge_cases.append({
++                "type": keyword,
++                "description": description,
++                "explicitly_mentioned": True
++            })
++    
++    # Look for boundary value patterns
++    boundary_patterns = re.findall(
++        r'(?:at least|at most|between|from|to|max|min|up to)\s*([\d\s,-]+)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    if boundary_patterns:
++        for pattern in boundary_patterns:
++            edge_cases.append({
++                "type": "boundary_value",
++                "pattern": pattern.strip(),
++                "description": f"Boundary condition: {pattern.strip()}"
++            })
++    
++    # Look for optional parameter patterns (implies default behavior edge case)
++    optional_params = re.findall(
++        r'(?:optional|default|if not provided|when absent)\s+([^.,;\n]+)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    if optional_params:
++        for param in optional_params:
++            edge_cases.append({
++                "type": "optional_parameter",
++                "parameter": param.strip(),
++                "description": f"Handle missing optional parameter: {param.strip()}"
++            })
++    
++    # Always include common edge cases that should be tested
++    common_edge_cases = [
++        {"type": "empty_input", "description": "Empty string, list, or object input", "explicitly_mentioned": False},
++        {"type": "null_values", "description": "Null or None values in input", "explicitly_mentioned": False},
++    ]
++    
++    # Add common edge cases that aren't already covered
++    for common in common_edge_cases:
++        if not any(ec.get("type") == common["type"] for ec in edge_cases):
++            edge_cases.append(common)
++    
++    return edge_cases
++
++
++def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
++    """
++    Extract special modes or alternative behaviors from the problem statement.
++    
++    Args:
++        problem: The problem statement text
++        
++    Returns:
++        List of special mode dictionaries
++    """
++    modes = []
++    
++    # Look for mode-related keywords
++    mode_patterns = re.findall(
++        r'(?:mode|flag|option|type|action)\s*[=:]?\s*["\']?(\w+)["\']?\s*(?:implies|causes|enables|changes)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for "when X is Y" patterns
++    conditional_modes = re.findall(
++        r'(?:when|if)\s+(\w+)\s*(?:is|=)\s*["\']?(\w+)["\']?\s*,?\s*([^.,;\n]+)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for export/all patterns (common special mode)
++    export_patterns = re.findall(
++        r'(?:export|all|bulk|list)\s*(?:mode|operation|behavior)?\s*(?:returns?|provides?)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for read/write patterns
++    rw_patterns = re.findall(
++        r'(?:read|write|create|update|delete|list)\s*(?:operation|mode)?\s*(?:for|with)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Process mode patterns
++    for mode_name, effect in mode_patterns:
++        modes.append({
++            "mode": mode_name.strip(),
++            "effect": effect.strip() if effect else "Changes behavior",
++            "description": f"Mode '{mode_name.strip()}': {effect.strip() if effect else 'Changes behavior'}"
++        })
++    
++    # Process conditional modes
++    for param, value, behavior in conditional_modes:
++        modes.append({
++            "mode": f"{param}={value.strip()}",
++            "condition": f"{param} is {value.strip()}",
++            "behavior": behavior.strip(),
++            "description": f"When {param}={value.strip()}: {behavior.strip()}"
++        })
++    
++    # Process export patterns
++    for export_desc in export_patterns:
++        modes.append({
++            "mode": "export",
++            "description": f"Export mode: {export_desc.strip() if export_desc else 'Returns all items'}"
++        })
++    
++    # Process read/write patterns
++    for rw_desc in rw_patterns[:3]:  # Limit to 3
++        modes.append({
++            "mode": rw_desc.strip().split()[0].lower() if rw_desc else "operation",
++            "description": f"Operation mode: {rw_desc.strip() if rw_desc else 'Standard operation'}"
++        })
++    
++    # Remove duplicates based on mode name
++    seen_modes = set()
++    unique_modes = []
++    for mode in modes:
++        mode_key = mode.get("mode", "")
++        if mode_key not in seen_modes:
++            seen_modes.add(mode_key)
++            unique_modes.append(mode)
++    
++    # Always include a default mode if no modes found
++    if not unique_modes:
++        unique_modes.append({
++            "mode": "default",
++            "description": "Default behavior with standard parameters"
++        })
++    
++    return unique_modes
++
++
++def _read_example_files(example_files: Optional[List[str]]) -> Dict[str, str]:
++    """
++    Read content from example files.
++    
++    Args:
++        example_files: List of file paths to read
++        
++    Returns:
++        Dictionary mapping file paths to their contents
++    """
++    file_contents = {}
++    
++    if not example_files:
++        return file_contents
++    
++    for file_path in example_files:
++        try:
++            from pathlib import Path
++            path = Path(file_path)
++            if path.exists() and path.is_file():
++                file_contents[file_path] = path.read_text()
++        except Exception:
++            # Skip files that can't be read
++            pass
++    
++    return file_contents
++
++
++def tool_function(problem_statement: str, example_files: Optional[List[str]] = None) -> str:
++    """
++    Analyze a problem statement and return structured requirements.
++    
++    This tool performs systematic requirement analysis to identify:
++    - All possible input patterns (including alternative parameter combinations)
++    - Expected output specifications for each input pattern
++    - Edge cases and boundary conditions
++    - Special modes or flags that change behavior
++    
++    Args:
++        problem_statement: The complete problem description to analyze
++        example_files: Optional list of paths to example files
++        
++    Returns:
++        JSON string containing:
++        - input_patterns: List of all parameter combinations
++        - output_specifications: Expected outputs for each pattern
++        - edge_cases: Boundary conditions
++        - special_modes: Alternative behaviors like 'export' mode
++    """
++    # Read example files if provided
++    example_contents = _read_example_files(example_files)
++    
++    # Combine problem statement with example file contents for analysis
++    full_text = problem_statement
++    for path, content in example_contents.items():
++        full_text += f"\n\nExample file ({path}):\n{content}"
++    
++    # Extract all requirement components
++    input_patterns = _extract_input_patterns(full_text)
++    output_specifications = _extract_output_specifications(full_text, input_patterns)
++    edge_cases = _extract_edge_cases(full_text)
++    special_modes = _extract_special_modes(full_text)
++    
++    # Build the result structure
++    result = {
++        "input_patterns": input_patterns,
++        "output_specifications": output_specifications,
++        "edge_cases": edge_cases,
++        "special_modes": special_modes,
++        "analysis_summary": {
++            "total_input_patterns": len(input_patterns),
++            "total_output_specs": len(output_specifications),
++            "total_edge_cases": len(edge_cases),
++            "total_special_modes": len(special_modes)
++        }
++    }
++    
++    return json.dumps(result, indent=2)
++
++
++if __name__ == "__main__":
++    # Example usage
++    test_problem = """
++    Implement a memo reader with two modes:
++    - Default mode: read memo by id (requires 'id' parameter)
++    - Export mode: when mode='export', return all memos regardless of id
++    
++    Input: {"id": 1} or {"mode": "export"}
++    Output: {"status": "success", "data": {...}}
++    
++    Handle edge cases:
++    - Empty id
++    - Non-existent id
++    - Invalid mode
++    """
++    
++    result = tool_function(problem_statement=test_problem)
++    print(result)
+diff --git a/utils/solution_runner.py.rej b/utils/solution_runner.py.rej
+new file mode 100644
+index 0000000..796d490
+--- /dev/null
++++ b/utils/solution_runner.py.rej
+@@ -0,0 +1,152 @@
++diff a/utils/solution_runner.py b/utils/solution_runner.py	(rejected hunks)
++@@ -2,6 +2,7 @@
++ IterativeSolutionRunner: Manages the test-solve-iterate loop for the coding agent.
++ 
++ This module provides a structured workflow for:
+++0. Requirement Analysis - Systematically analyze problem requirements before tests
++ 1. Implementing comprehensive tests before coding the solution
++ 2. Iterating on failed solutions with proper context from previous attempts
++ 3. Selecting the best solution from multiple attempts based on test results
++@@ -17,6 +18,7 @@ from typing import Dict, List, Optional, Tuple, Any
++ 
++ from utils.git_utils import reset_to_commit, diff_versus_commit, apply_patch
++ from utils.common_utils import TEST_COMMANDS
+++from utils.requirement_analyzer import tool_function as analyze_requirements
++ from llm_withtools import chat_with_agent, OLLAMA_MODEL
++ 
++ 
++@@ -25,6 +27,7 @@ class IterativeSolutionRunner:
++     Manages the test-driven iterative solution loop for the coding agent.
++     
++     The runner follows this workflow:
+++    Phase 0: Requirement Analysis - Analyze problem statement for all input patterns, edge cases, and special modes
++     Phase 1: Test Implementation - Agent implements comprehensive unit tests
++     Phase 2: Solution Implementation - Agent implements solution to pass tests
++     Phase 3: Test Execution & Analysis - Run tests and capture results
++@@ -66,6 +69,7 @@ class IterativeSolutionRunner:
++         self.iteration_history: List[Dict[str, Any]] = []
++         self.test_file_content: str = ""
++         self.solutions: List[Dict[str, Any]] = []
+++        self.requirement_analysis: Optional[str] = None
++         
++     def _log(self, message: str, level: int = logging.INFO):
++         """Log a message using the configured logger."""
++@@ -125,13 +129,46 @@ class IterativeSolutionRunner:
++         except Exception as e:
++             return "", f"Error running test command: {str(e)}", -1
++     
++-    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None) -> str:
+++    def analyze_requirements(self, problem_statement: str) -> str:
+++        """
+++        Phase 0: Analyze the problem statement to extract structured requirements.
+++        
+++        This phase identifies:
+++        - All possible input patterns (including alternative parameter combinations)
+++        - Expected output specifications for each pattern
+++        - Edge cases and boundary conditions
+++        - Special modes or flags that change behavior (e.g., 'export' mode)
+++        - Default behaviors when expected keys are missing
+++        
+++        Args:
+++            problem_statement: The problem description
+++            
+++        Returns:
+++            JSON string containing structured requirement analysis
+++        """
+++        self._log("=" * 60)
+++        self._log("PHASE 0: Analyzing requirements")
+++        self._log("=" * 60)
+++        
+++        # Call the requirement analyzer tool
+++        requirement_json = analyze_requirements(problem_statement=problem_statement)
+++        
+++        self._log("Requirement analysis complete")
+++        
+++        # Store for later use
+++        self.requirement_analysis = requirement_json
+++        
+++        return requirement_json
+++    
+++    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None,
+++                       requirement_analysis: Optional[str] = None) -> str:
++         """
++         Phase 1: Implement comprehensive unit tests for the problem.
++         
++         Args:
++             problem_statement: The problem description
++             test_description: Optional additional test requirements
+++            requirement_analysis: Optional structured requirement analysis from Phase 0
++             
++         Returns:
++             The test file content that was implemented
++@@ -140,6 +177,23 @@ class IterativeSolutionRunner:
++         self._log("PHASE 1: Implementing comprehensive unit tests")
++         self._log("=" * 60)
++         
+++        # Build requirement guidance section
+++        requirement_guidance = ""
+++        if requirement_analysis:
+++            requirement_guidance = f"""
+++**REQUIREMENT ANALYSIS GUIDANCE:**
+++
+++The following requirements have been identified from the problem statement. Your tests MUST cover all of these:
+++
+++{requirement_analysis}
+++
+++**CRITICAL:** Ensure your tests cover:
+++- Every input pattern listed above
+++- All special modes (e.g., 'export' mode, alternative behaviors)
+++- All edge cases and boundary conditions
+++- Default behaviors when optional parameters are missing
+++"""
+++        
++         test_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++ 
++ <problem_description>
++@@ -155,6 +209,9 @@ Your task is to implement comprehensive unit tests for this problem BEFORE imple
++ 2. **Edge cases**: Test boundary values, empty inputs, single elements, maximum values
++ 3. **Error conditions**: Test invalid inputs, type errors, and exception handling
++ 4. **Coverage**: Ensure tests cover all aspects mentioned in the problem statement
+++5. **All Input Patterns**: Test ALL parameter combinations identified in the requirement analysis
+++6. **Special Modes**: Test alternative behaviors like 'export' mode, different operation modes
+++7. **Default Behaviors**: Test what happens when expected keys are missing
++ 
++ **Instructions:**
++ - Analyze the problem statement carefully to identify all test scenarios
++@@ -163,8 +220,18 @@ Your task is to implement comprehensive unit tests for this problem BEFORE imple
++ - Use descriptive test names that indicate what is being tested
++ - Include comments explaining the purpose of each test case
++ 
+++{requirement_guidance}
+++
++ {f"Additional test requirements: {test_description}" if test_description else ""}
++ 
+++**CRITICAL RULE: NEVER MODIFY TEST FILES AFTER CREATION**
+++
+++Once you have created the test files, DO NOT modify them. If tests fail:
+++- Fix the SOLUTION CODE, not the tests
+++- The tests define the expected behavior - they are the source of truth
+++- Modifying tests to match incorrect solutions is strictly forbidden
+++- Only the solution code should be changed to make tests pass
+++
++ Write the test file(s) now. Do NOT implement the solution yet - only the tests."""
++ 
++         # Run the agent to implement tests
++@@ -539,8 +606,15 @@ Write the refined solution file(s) now."""
++         self._log("Starting Test-Driven Iterative Solution Loop")
++         self._log("=" * 80)
++         
++-        # Phase 1: Implement tests
++-        test_content = self.implement_tests(problem_statement, test_description)
+++        # Phase 0: Analyze requirements
+++        requirement_analysis = self.analyze_requirements(problem_statement)
+++        
+++        # Phase 1: Implement tests (with requirement analysis guidance)
+++        test_content = self.implement_tests(
+++            problem_statement,
+++            test_description,
+++            requirement_analysis=requirement_analysis
+++        )
++         
++         # Validate test quality
++         is_valid, issues = self.validate_test_quality(test_content)

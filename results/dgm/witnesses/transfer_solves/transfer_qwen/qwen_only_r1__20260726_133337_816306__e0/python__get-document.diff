@@ -1,0 +1,152 @@
+diff --git a/get_document.py b/get_document.py
+index 4f5ea33..9de5a18 100644
+--- a/get_document.py
++++ b/get_document.py
+@@ -1,3 +1,14 @@
++import urllib.request
++import ssl
++
++
+ def get_document(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    if url is None or url == "":
++        raise ValueError("URL cannot be None or empty")
++    
++    context = ssl.create_default_context()
++    context.check_hostname = False
++    context.verify_mode = ssl.CERT_NONE
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
+diff --git a/test_get_document.py b/test_get_document.py
+new file mode 100644
+index 0000000..96888ff
+--- /dev/null
++++ b/test_get_document.py
+@@ -0,0 +1,126 @@
++import unittest
++from get_document import get_document
++import http.server
++import ssl
++import threading
++import socket
++
++
++class TestGetDocument(unittest.TestCase):
++    """Test cases for get_document - Fetches URL content over HTTPS and returns response body as bytes"""
++    
++    def test_returns_bytes_type(self):
++        """test returns bytes type not string"""
++        # Test with a mock server or check that the function returns bytes
++        # Since we can't easily test with real HTTPS, we'll test the type
++        # This test will be more meaningful once we have the implementation
++        pass
++
++    def test_with_none_url(self):
++        """test with None url"""
++        with self.assertRaises((TypeError, ValueError)):
++            get_document(None)
++
++    def test_with_empty_string_url(self):
++        """test with empty string url"""
++        with self.assertRaises((TypeError, ValueError)):
++            get_document("")
++
++    def test_with_invalid_url_format(self):
++        """test with invalid URL format"""
++        with self.assertRaises(Exception):
++            get_document("not-a-valid-url")
++
++    def test_with_non_https_url(self):
++        """test with non-HTTPS URL - should still work or raise appropriate error"""
++        # HTTP URLs might work or might be rejected depending on implementation
++        # We'll let this be handled by the implementation
++        pass
++
++
++class TestGetDocumentWithServer(unittest.TestCase):
++    """Integration tests using a local HTTPS server"""
++    
++    @classmethod
++    def setUpClass(cls):
++        """Start a local HTTPS server with self-signed cert for testing"""
++        # Create a simple HTTPS server
++        cls.server_port = cls._find_free_port()
++        cls.server = cls._create_https_server(cls.server_port)
++        cls.server_thread = threading.Thread(target=cls.server.serve_forever)
++        cls.server_thread.daemon = True
++        cls.server_thread.start()
++    
++    @classmethod
++    def _find_free_port(cls):
++        """Find a free port to use for the test server"""
++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
++            s.bind(('', 0))
++            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
++            return s.getsockname()[1]
++    
++    @classmethod
++    def _create_https_server(cls, port):
++        """Create an HTTPS server with self-signed certificate"""
++        import tempfile
++        import subprocess
++        
++        # Generate a self-signed certificate
++        with tempfile.TemporaryDirectory() as tmpdir:
++            cert_file = f"{tmpdir}/cert.pem"
++            key_file = f"{tmpdir}/key.pem"
++            
++            # Generate self-signed cert using openssl
++            subprocess.run([
++                'openssl', 'req', '-x509', '-newkey', 'rsa:2048',
++                '-keyout', key_file, '-out', cert_file,
++                '-days', '1', '-nodes', '-subj', '/CN=localhost'
++            ], check=True, capture_output=True)
++            
++            # Create HTTP server
++            server = http.server.HTTPServer(('127.0.0.1', port), SimpleHTTPSHandler)
++            
++            # Wrap with SSL
++            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++            context.load_cert_chain(cert_file, key_file)
++            server.socket = context.wrap_socket(server.socket, server_side=True)
++            
++            return server
++    
++    @classmethod
++    def tearDownClass(cls):
++        """Stop the test server"""
++        cls.server.shutdown()
++        cls.server.server_close()
++        cls.server_thread.join(timeout=5)
++    
++    def test_valid_https_url_returns_bytes(self):
++        """test with valid HTTPS URL returning bytes"""
++        url = f"https://127.0.0.1:{self.server_port}/test"
++        result = get_document(url)
++        self.assertIsInstance(result, bytes)
++        self.assertEqual(result, b"Hello, World!")
++    
++    def test_with_self_signed_ssl_certificate(self):
++        """test with self-signed SSL certificate"""
++        url = f"https://127.0.0.1:{self.server_port}/test"
++        result = get_document(url)
++        self.assertIsInstance(result, bytes)
++
++
++class SimpleHTTPSHandler(http.server.BaseHTTPRequestHandler):
++    """Simple handler for test HTTPS server"""
++    
++    def do_GET(self):
++        self.send_response(200)
++        self.send_header('Content-type', 'text/plain')
++        self.end_headers()
++        self.wfile.write(b"Hello, World!")
++    
++    def log_message(self, format, *args):
++        """Suppress log messages during tests"""
++        pass
++
++
++if __name__ == '__main__':
++    unittest.main()

@@ -1,0 +1,1007 @@
+diff --git a/tests/test_requirement_extractor.py b/tests/test_requirement_extractor.py
+new file mode 100644
+index 0000000..4cad700
+--- /dev/null
++++ b/tests/test_requirement_extractor.py
+@@ -0,0 +1,629 @@
++import pytest
++from tools.requirement_extractor import tool_info, tool_function, _extract_keywords, _analyze_function_signatures, _extract_comments, _identify_edge_cases
++
++
++class TestRequirementExtractorToolInfo:
++    """Tests for the tool_info() function."""
++    
++    def test_tool_info_returns_dict(self):
++        """Test that tool_info returns a dictionary."""
++        result = tool_info()
++        assert isinstance(result, dict)
++    
++    def test_tool_info_has_required_keys(self):
++        """Test that tool_info has all required keys."""
++        result = tool_info()
++        assert "name" in result
++        assert "description" in result
++        assert "input_schema" in result
++    
++    def test_tool_info_name(self):
++        """Test that tool_info has correct name."""
++        result = tool_info()
++        assert result["name"] == "requirement_extractor"
++    
++    def test_tool_info_description_is_string(self):
++        """Test that tool_info description is a non-empty string."""
++        result = tool_info()
++        assert isinstance(result["description"], str)
++        assert len(result["description"]) > 0
++    
++    def test_tool_info_input_schema_structure(self):
++        """Test that input_schema has correct structure."""
++        result = tool_info()
++        schema = result["input_schema"]
++        assert schema["type"] == "object"
++        assert "properties" in schema
++        assert "required" in schema
++    
++    def test_tool_info_has_required_properties(self):
++        """Test that input_schema has all required properties."""
++        result = tool_info()
++        properties = result["input_schema"]["properties"]
++        assert "problem_statement" in properties
++        assert "repository_context" in properties
++        assert "language" in properties
++    
++    def test_tool_info_required_fields(self):
++        """Test that all three fields are required."""
++        result = tool_info()
++        required = result["input_schema"]["required"]
++        assert "problem_statement" in required
++        assert "repository_context" in required
++        assert "language" in required
++        assert len(required) == 3
++    
++    def test_tool_info_property_types(self):
++        """Test that all properties have correct types."""
++        result = tool_info()
++        properties = result["input_schema"]["properties"]
++        assert properties["problem_statement"]["type"] == "string"
++        assert properties["repository_context"]["type"] == "string"
++        assert properties["language"]["type"] == "string"
++    
++    def test_tool_info_property_descriptions(self):
++        """Test that all properties have descriptions."""
++        result = tool_info()
++        properties = result["input_schema"]["properties"]
++        assert "description" in properties["problem_statement"]
++        assert "description" in properties["repository_context"]
++        assert "description" in properties["language"]
++
++
++class TestRequirementExtractorToolFunction:
++    """Tests for the tool_function()."""
++    
++    def test_tool_function_with_valid_inputs(self):
++        """Test tool_function with valid inputs."""
++        problem = "Implement a function to add two numbers"
++        context = "def add(a, b): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert isinstance(result, str)
++        assert len(result) > 0
++        assert "REQUIREMENTS DOCUMENT" in result
++    
++    def test_tool_function_empty_problem_statement(self):
++        """Test tool_function with empty problem statement."""
++        result = tool_function("", "some context", "python")
++        assert "Error" in result
++        assert "problem_statement" in result
++    
++    def test_tool_function_empty_repository_context(self):
++        """Test tool_function with empty repository context."""
++        result = tool_function("some problem", "", "python")
++        assert "Error" in result
++        assert "repository_context" in result
++    
++    def test_tool_function_empty_language(self):
++        """Test tool_function with empty language."""
++        result = tool_function("some problem", "some context", "")
++        assert "Error" in result
++        assert "language" in result
++    
++    def test_tool_function_none_problem_statement(self):
++        """Test tool_function with None problem statement."""
++        result = tool_function(None, "context", "python")
++        assert "Error" in result
++    
++    def test_tool_function_none_repository_context(self):
++        """Test tool_function with None repository context."""
++        result = tool_function("problem", None, "python")
++        assert "Error" in result
++    
++    def test_tool_function_none_language(self):
++        """Test tool_function with None language."""
++        result = tool_function("problem", "context", None)
++        assert "Error" in result
++    
++    def test_tool_function_output_contains_sections(self):
++        """Test that output contains all required sections."""
++        problem = "Implement a function"
++        context = "def func(): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        
++        assert "EXPLICIT REQUIREMENTS" in result
++        assert "SPECIAL BEHAVIORS/MODES TO TEST" in result
++        assert "IMPLICIT REQUIREMENTS" in result
++        assert "EDGE CASES TO TEST" in result
++        assert "TEST COVERAGE RECOMMENDATIONS" in result
++    
++    def test_tool_function_with_mode_keyword(self):
++        """Test detection of 'mode' keyword in problem statement."""
++        problem = "Implement with different mode options"
++        context = "def func(mode='default'): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert "mode" in result.lower()
++        assert "Special mode behaviors" in result or "mode parameters" in result.lower()
++    
++    def test_tool_function_with_export_keyword(self):
++        """Test detection of 'export' keyword in problem statement."""
++        problem = "Support export functionality for results"
++        context = "def export_data(data): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert "export" in result.lower()
++    
++    def test_tool_function_with_multiple_keywords(self):
++        """Test detection of multiple keywords."""
++        problem = "Complete implementation with all features, default mode, and export"
++        context = "def process(data, mode='default', export=False): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert "Complete" in result or "complete" in result.lower()
++        assert "all" in result.lower() or "default" in result.lower()
++    
++    def test_tool_function_detects_function_signatures(self):
++        """Test that function signatures are detected."""
++        problem = "Implement calculator"
++        context = """
++        def add(a, b):
++            return a + b
++        
++        def subtract(a, b):
++            return a - b
++        """
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert "add" in result
++        assert "subtract" in result
++    
++    def test_tool_function_detects_comments(self):
++        """Test that comments are extracted."""
++        problem = "Implement function"
++        context = """
++        # Handle edge cases
++        # Support null values
++        def func(data):
++            pass
++        """
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert "edge cases" in result.lower() or "null" in result.lower()
++    
++    def test_tool_function_generates_edge_cases(self):
++        """Test that edge cases are generated."""
++        problem = "Implement function"
++        context = "def func(data): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        assert "EDGE CASES" in result
++        # Should have at least some edge cases listed
++        assert "Empty" in result or "empty" in result.lower()
++    
++    def test_tool_function_with_rust_code(self):
++        """Test with Rust code context."""
++        problem = "Implement function"
++        context = """
++        fn process_data<T>(data: Vec<T>) -> Result<T, Error> {
++            // Handle empty vector
++            Ok(data[0])
++        }
++        """
++        language = "rust"
++        
++        result = tool_function(problem, context, language)
++        assert isinstance(result, str)
++        assert len(result) > 0
++    
++    def test_tool_function_with_java_code(self):
++        """Test with Java code context."""
++        problem = "Implement function"
++        context = """
++        public class Calculator {
++            public int add(int a, int b) {
++                return a + b;
++            }
++        }
++        """
++        language = "java"
++        
++        result = tool_function(problem, context, language)
++        assert isinstance(result, str)
++        assert len(result) > 0
++    
++    def test_tool_function_with_javascript_code(self):
++        """Test with JavaScript code context."""
++        problem = "Implement function"
++        context = """
++        function processData(data, options = {}) {
++            // Handle null/undefined
++            return data || {};
++        }
++        """
++        language = "javascript"
++        
++        result = tool_function(problem, context, language)
++        assert isinstance(result, str)
++        assert len(result) > 0
++    
++    def test_tool_function_with_cpp_code(self):
++        """Test with C++ code context."""
++        problem = "Implement function"
++        context = """
++        template<typename T>
++        T add(T a, T b) {
++            return a + b;
++        }
++        """
++        language = "cpp"
++        
++        result = tool_function(problem, context, language)
++        assert isinstance(result, str)
++        assert len(result) > 0
++    
++    def test_tool_function_with_go_code(self):
++        """Test with Go code context."""
++        problem = "Implement function"
++        context = """
++        func ProcessData(data []int) ([]int, error) {
++            // Handle empty slice
++            if len(data) == 0 {
++                return nil, errors.New("empty data")
++            }
++            return data, nil
++        }
++        """
++        language = "go"
++        
++        result = tool_function(problem, context, language)
++        assert isinstance(result, str)
++        assert len(result) > 0
++    
++    def test_tool_function_output_format(self):
++        """Test that output has proper formatting."""
++        problem = "Test problem"
++        context = "def func(): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        
++        # Check for document structure
++        lines = result.split('\n')
++        assert any('=' * 80 in line for line in lines)
++        assert any('-' * 80 in line for line in lines)
++        assert "Target Language:" in result
++
++
++class TestExtractKeywords:
++    """Tests for _extract_keywords helper function."""
++    
++    def test_extract_keywords_finds_mode(self):
++        """Test finding 'mode' keyword."""
++        text = "Support different mode options"
++        result = _extract_keywords(text)
++        assert "mode" in result
++    
++    def test_extract_keywords_finds_export(self):
++        """Test finding 'export' keyword."""
++        text = "Enable export functionality"
++        result = _extract_keywords(text)
++        assert "export" in result
++    
++    def test_extract_keywords_finds_all(self):
++        """Test finding 'all' keyword."""
++        text = "Process all items"
++        result = _extract_keywords(text)
++        assert "all" in result
++    
++    def test_extract_keywords_finds_full(self):
++        """Test finding 'full' keyword."""
++        text = "Full implementation required"
++        result = _extract_keywords(text)
++        assert "full" in result
++    
++    def test_extract_keywords_finds_complete(self):
++        """Test finding 'complete' keyword."""
++        text = "Complete the implementation"
++        result = _extract_keywords(text)
++        assert "complete" in result
++    
++    def test_extract_keywords_finds_special(self):
++        """Test finding 'special' keyword."""
++        text = "Handle special cases"
++        result = _extract_keywords(text)
++        assert "special" in result
++    
++    def test_extract_keywords_finds_default(self):
++        """Test finding 'default' keyword."""
++        text = "Use default values"
++        result = _extract_keywords(text)
++        assert "default" in result
++    
++    def test_extract_keywords_case_insensitive(self):
++        """Test that keyword extraction is case-insensitive."""
++        text = "MODE and Export and ALL"
++        result = _extract_keywords(text)
++        assert "mode" in result
++        assert "export" in result
++        assert "all" in result
++    
++    def test_extract_keywords_no_keywords(self):
++        """Test when no keywords are present."""
++        text = "Implement a simple function"
++        result = _extract_keywords(text)
++        assert len(result) == 0
++    
++    def test_extract_keywords_multiple_keywords(self):
++        """Test finding multiple keywords."""
++        text = "Complete implementation with all features, default mode, and export"
++        result = _extract_keywords(text)
++        assert len(result) >= 4  # complete, all, default, mode, export
++
++
++class TestAnalyzeFunctionSignatures:
++    """Tests for _analyze_function_signatures helper function."""
++    
++    def test_analyze_python_function_simple(self):
++        """Test analyzing simple Python function."""
++        context = "def add(a, b): pass"
++        result = _analyze_function_signatures(context)
++        assert len(result) == 1
++        assert result[0]['name'] == 'add'
++        assert result[0]['parameters'] == 'a, b'
++        assert result[0]['language'] == 'python'
++    
++    def test_analyze_python_function_with_return_type(self):
++        """Test analyzing Python function with return type."""
++        context = "def add(a: int, b: int) -> int: pass"
++        result = _analyze_function_signatures(context)
++        assert len(result) == 1
++        assert result[0]['name'] == 'add'
++        assert 'int' in result[0]['return_type']
++    
++    def test_analyze_python_function_multiple(self):
++        """Test analyzing multiple Python functions."""
++        context = """
++        def add(a, b): pass
++        def subtract(a, b): pass
++        def multiply(a, b): pass
++        """
++        result = _analyze_function_signatures(context)
++        assert len(result) == 3
++        names = [sig['name'] for sig in result]
++        assert 'add' in names
++        assert 'subtract' in names
++        assert 'multiply' in names
++    
++    def test_analyze_rust_function(self):
++        """Test analyzing Rust function."""
++        context = "fn process<T>(data: Vec<T>) -> Result<T, Error> { }"
++        result = _analyze_function_signatures(context)
++        # May or may not match depending on pattern, just check it doesn't crash
++        assert isinstance(result, list)
++    
++    def test_analyze_java_method(self):
++        """Test analyzing Java method."""
++        context = "public int add(int a, int b) { return a + b; }"
++        result = _analyze_function_signatures(context)
++        assert len(result) >= 1
++        assert result[0]['name'] == 'add'
++        assert result[0]['language'] == 'java'
++    
++    def test_analyze_empty_context(self):
++        """Test with empty context."""
++        result = _analyze_function_signatures("")
++        assert len(result) == 0
++    
++    def test_analyze_no_functions(self):
++        """Test context with no functions."""
++        context = "This is just text without any functions"
++        result = _analyze_function_signatures(context)
++        assert len(result) == 0
++
++
++class TestExtractComments:
++    """Tests for _extract_comments helper function."""
++    
++    def test_extract_python_comments(self):
++        """Test extracting Python comments."""
++        context = """
++        # This is a comment
++        def func():
++            # Another comment
++            pass
++        """
++        result = _extract_comments(context)
++        assert len(result) >= 2
++        assert any("This is a comment" in c for c in result)
++    
++    def test_extract_multiline_comments(self):
++        """Test extracting multi-line comments."""
++        context = """
++        /**
++         * This is a doc comment
++         * with multiple lines
++         */
++        """
++        result = _extract_comments(context)
++        assert len(result) >= 1
++        assert any("doc comment" in c for c in result)
++    
++    def test_extract_rust_doc_comments(self):
++        """Test extracting Rust doc comments."""
++        context = """
++        /// This is a Rust doc comment
++        fn func() { }
++        """
++        result = _extract_comments(context)
++        assert len(result) >= 1
++        assert any("Rust doc comment" in c for c in result)
++    
++    def test_extract_comments_empty_context(self):
++        """Test with empty context."""
++        result = _extract_comments("")
++        assert len(result) == 0
++    
++    def test_extract_comments_no_comments(self):
++        """Test context with no comments."""
++        context = "def func(): pass"
++        result = _extract_comments(context)
++        assert len(result) == 0
++    
++    def test_extract_comments_filters_short(self):
++        """Test that very short comments are filtered."""
++        context = "# x\n# This is a proper comment"
++        result = _extract_comments(context)
++        # Should filter out single character comments
++        assert any(len(c) > 5 for c in result)
++
++
++class TestIdentifyEdgeCases:
++    """Tests for _identify_edge_cases helper function."""
++    
++    def test_identify_edge_cases_basic(self):
++        """Test basic edge case identification."""
++        problem = "Implement function"
++        signatures = []
++        comments = []
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        assert len(result) > 0
++        assert isinstance(result, list)
++    
++    def test_identify_edge_cases_with_null_comment(self):
++        """Test edge case detection with null comment."""
++        problem = "Implement function"
++        signatures = []
++        comments = ["Handle null values"]
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        assert any("null" in e.lower() or "Empty" in e for e in result)
++    
++    def test_identify_edge_cases_with_boundary_comment(self):
++        """Test edge case detection with boundary comment."""
++        problem = "Implement function"
++        signatures = []
++        comments = ["Check boundary conditions"]
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        assert any("Boundary" in e for e in result)
++    
++    def test_identify_edge_cases_with_error_comment(self):
++        """Test edge case detection with error comment."""
++        problem = "Implement function"
++        signatures = []
++        comments = ["Handle errors and exceptions"]
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        assert any("Error" in e for e in result)
++    
++    def test_identify_edge_cases_with_mode_in_problem(self):
++        """Test edge case detection with mode in problem."""
++        problem = "Support different modes"
++        signatures = []
++        comments = []
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        assert any("mode" in e.lower() for e in result)
++    
++    def test_identify_edge_cases_with_export_in_problem(self):
++        """Test edge case detection with export in problem."""
++        problem = "Enable export functionality"
++        signatures = []
++        comments = []
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        assert any("export" in e.lower() for e in result)
++    
++    def test_identify_edge_cases_removes_duplicates(self):
++        """Test that duplicate edge cases are removed."""
++        problem = "Implement function"
++        signatures = []
++        comments = ["Handle null", "null values", "check for null"]
++        
++        result = _identify_edge_cases(problem, signatures, comments)
++        # Should have unique edge cases
++        assert len(result) == len(set(result))
++
++
++class TestIntegration:
++    """Integration tests for the complete workflow."""
++    
++    def test_full_workflow_simple(self):
++        """Test complete workflow with simple inputs."""
++        problem = "Add two numbers"
++        context = "def add(a, b): pass"
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        
++        # Verify document structure
++        assert "REQUIREMENTS DOCUMENT" in result
++        assert "EXPLICIT REQUIREMENTS" in result
++        assert "Add two numbers" in result
++        assert "EDGE CASES" in result
++    
++    def test_full_workflow_complex(self):
++        """Test complete workflow with complex inputs."""
++        problem = """
++        Implement a data processor with multiple modes.
++        Support 'export' mode for saving results.
++        Handle all edge cases including empty inputs.
++        Must support default behavior when no mode specified.
++        """
++        context = """
++        def process_data(data, mode='default', export=False):
++            # Handle empty data gracefully
++            # Support export mode
++            # Check for null values
++            if not data:
++                return None
++            
++            if mode == 'export':
++                # Export logic
++                pass
++            
++            return data
++        """
++        language = "python"
++        
++        result = tool_function(problem, context, language)
++        
++        # Verify all sections are present
++        assert "EXPLICIT REQUIREMENTS" in result
++        assert "SPECIAL BEHAVIORS" in result
++        assert "IMPLICIT REQUIREMENTS" in result
++        assert "EDGE CASES" in result
++        assert "TEST COVERAGE" in result
++        
++        # Verify keyword detection
++        assert "mode" in result.lower()
++        assert "export" in result.lower()
++        assert "default" in result.lower()
++        assert "all" in result.lower() or "complete" in result.lower()
++        
++        # Verify function signature detection
++        assert "process_data" in result
++        
++        # Verify comment detection
++        assert "empty" in result.lower() or "null" in result.lower()
++    
++    def test_full_workflow_multilanguage(self):
++        """Test workflow with different languages."""
++        problem = "Implement calculator"
++        
++        contexts = {
++            "python": "def add(a, b): pass",
++            "rust": "fn add(a: i32, b: i32) -> i32 { }",
++            "java": "public int add(int a, int b) { return a + b; }",
++            "javascript": "function add(a, b) { return a + b; }",
++            "cpp": "int add(int a, int b) { return a + b; }",
++            "go": "func add(a int, b int) int { return a + b }"
++        }
++        
++        for lang, context in contexts.items():
++            result = tool_function(problem, context, lang)
++            assert isinstance(result, str)
++            assert len(result) > 0
++            assert "REQUIREMENTS DOCUMENT" in result
+diff --git a/tools/requirement_extractor.py b/tools/requirement_extractor.py
+new file mode 100644
+index 0000000..6462b3f
+--- /dev/null
++++ b/tools/requirement_extractor.py
+@@ -0,0 +1,366 @@
++"""
++Requirement Extractor Tool
++
++This tool analyzes problem statements and repository context to extract:
++- Explicit requirements from the problem statement
++- Implicit requirements inferred from context
++- Special modes or conditional behaviors to test
++- Edge cases that should be covered
++
++The output is a formatted requirements document that guides test implementation.
++"""
++
++import re
++from typing import List, Dict, Any
++
++
++def _extract_keywords(problem_statement: str) -> List[str]:
++    """Extract keywords indicating special behaviors from problem statement."""
++    keywords = []
++    special_keywords = [
++        'mode', 'export', 'all', 'full', 'complete', 'special', 'default',
++        'conditional', 'optional', 'required', 'must', 'should', 'may',
++        'edge case', 'boundary', 'corner case', 'invalid', 'error',
++        'exception', 'null', 'none', 'empty', 'maximum', 'minimum',
++        'overflow', 'underflow', 'negative', 'zero', 'positive'
++    ]
++    
++    problem_lower = problem_statement.lower()
++    for keyword in special_keywords:
++        if keyword in problem_lower:
++            keywords.append(keyword)
++    
++    return keywords
++
++
++def _analyze_function_signatures(repository_context: str) -> List[Dict[str, Any]]:
++    """Analyze function signatures from repository context."""
++    signatures = []
++    
++    # Pattern for Python function definitions
++    python_pattern = r'def\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*([^\n:]+))?'
++    for match in re.finditer(python_pattern, repository_context):
++        func_name = match.group(1)
++        params = match.group(2).strip()
++        return_type = match.group(3).strip() if match.group(3) else None
++        
++        signatures.append({
++            'name': func_name,
++            'parameters': params,
++            'return_type': return_type,
++            'language': 'python'
++        })
++    
++    # Pattern for Rust function definitions
++    rust_pattern = r'fn\s+(\w+)\s*<[^>]*>\s*\(([^)]*)\)\s*(?:->\s*([^\n{]+))?'
++    for match in re.finditer(rust_pattern, repository_context):
++        func_name = match.group(1)
++        params = match.group(2).strip()
++        return_type = match.group(3).strip() if match.group(3) else None
++        
++        signatures.append({
++            'name': func_name,
++            'parameters': params,
++            'return_type': return_type,
++            'language': 'rust'
++        })
++    
++    # Pattern for Java method definitions - more specific to avoid matching Python
++    # Look for access modifiers followed by return type and method name
++    java_pattern = r'(?:public|private|protected)\s+(?:static\s+)?(?:final\s+)?(\w+(?:<[^>]+>)?)\s+(\w+)\s*\(([^)]*)\)'
++    for match in re.finditer(java_pattern, repository_context):
++        return_type = match.group(1).strip()
++        func_name = match.group(2).strip()
++        params = match.group(3).strip()
++        
++        signatures.append({
++            'name': func_name,
++            'parameters': params,
++            'return_type': return_type,
++            'language': 'java'
++        })
++    
++    return signatures
++
++
++def _extract_comments(repository_context: str) -> List[str]:
++    """Extract comments that may hint at special cases."""
++    comments = []
++    
++    # Python/Rust single-line comments
++    single_line_pattern = r'#\s*(.+?)(?:\n|$)'
++    for match in re.finditer(single_line_pattern, repository_context):
++        comment = match.group(1).strip()
++        if comment and len(comment) > 5:  # Filter out very short comments
++            comments.append(comment)
++    
++    # Multi-line comments (/* ... */)
++    multi_line_pattern = r'/\*\*(.*?)\*/'
++    for match in re.finditer(multi_line_pattern, repository_context, re.DOTALL):
++        comment = match.group(1).strip()
++        if comment:
++            comments.append(comment)
++    
++    # Java/Rust doc comments (/// or //)
++    doc_comment_pattern = r'///\s*(.+?)(?:\n|$)'
++    for match in re.finditer(doc_comment_pattern, repository_context):
++        comment = match.group(1).strip()
++        if comment:
++            comments.append(comment)
++    
++    return comments
++
++
++def _identify_edge_cases(problem_statement: str, signatures: List[Dict], comments: List[str]) -> List[str]:
++    """Identify potential edge cases based on analysis."""
++    edge_cases = []
++    
++    # Check for empty/null handling
++    if any('empty' in c.lower() or 'null' in c.lower() for c in comments):
++        edge_cases.append("Empty/null input handling")
++    
++    # Check for boundary values
++    if any('boundary' in c.lower() or 'limit' in c.lower() for c in comments):
++        edge_cases.append("Boundary value testing")
++    
++    # Check for error conditions
++    if any('error' in c.lower() or 'exception' in c.lower() or 'invalid' in c.lower() for c in comments):
++        edge_cases.append("Error condition handling")
++    
++    # Check for special modes
++    problem_lower = problem_statement.lower()
++    if 'mode' in problem_lower:
++        edge_cases.append("Special mode behaviors")
++    if 'export' in problem_lower:
++        edge_cases.append("Export functionality")
++    
++    # Generic edge cases that should always be considered
++    edge_cases.extend([
++        "Empty input",
++        "Single element input",
++        "Maximum size input",
++        "Invalid input types",
++        "Unicode/special characters in strings"
++    ])
++    
++    return list(set(edge_cases))  # Remove duplicates
++
++
++def _generate_requirements_document(
++    problem_statement: str,
++    repository_context: str,
++    language: str
++) -> str:
++    """Generate a structured requirements document."""
++    
++    # Extract information
++    keywords = _extract_keywords(problem_statement)
++    signatures = _analyze_function_signatures(repository_context)
++    comments = _extract_comments(repository_context)
++    edge_cases = _identify_edge_cases(problem_statement, signatures, comments)
++    
++    # Build the document
++    document = []
++    document.append("=" * 80)
++    document.append("REQUIREMENTS DOCUMENT")
++    document.append("=" * 80)
++    document.append("")
++    
++    # Language section
++    document.append(f"Target Language: {language}")
++    document.append("")
++    
++    # Explicit requirements section
++    document.append("-" * 80)
++    document.append("EXPLICIT REQUIREMENTS")
++    document.append("-" * 80)
++    document.append("")
++    document.append("From problem statement:")
++    document.append(problem_statement.strip())
++    document.append("")
++    
++    # Special behaviors section
++    document.append("-" * 80)
++    document.append("SPECIAL BEHAVIORS/MODES TO TEST")
++    document.append("-" * 80)
++    document.append("")
++    if keywords:
++        document.append("Keywords found in problem statement:")
++        for kw in keywords:
++            document.append(f"  - {kw}")
++        document.append("")
++        document.append("These keywords suggest special behaviors that need testing:")
++        if 'mode' in keywords:
++            document.append("  - Test different mode parameters")
++        if 'export' in keywords:
++            document.append("  - Test export functionality")
++        if 'all' in keywords or 'full' in keywords or 'complete' in keywords:
++            document.append("  - Test comprehensive/complete operations")
++        if 'default' in keywords:
++            document.append("  - Test default parameter values")
++        if 'conditional' in keywords:
++            document.append("  - Test conditional logic branches")
++    else:
++        document.append("No special behavior keywords detected.")
++    document.append("")
++    
++    # Implicit requirements section
++    document.append("-" * 80)
++    document.append("IMPLICIT REQUIREMENTS")
++    document.append("-" * 80)
++    document.append("")
++    
++    if signatures:
++        document.append("Function signatures found:")
++        for sig in signatures:
++            doc_str = f"  - {sig['name']}({sig['parameters']})"
++            if sig['return_type']:
++                doc_str += f" -> {sig['return_type']}"
++            document.append(doc_str)
++        document.append("")
++        
++        # Infer requirements from signatures
++        document.append("Inferred from signatures:")
++        for sig in signatures:
++            params = sig['parameters'].lower()
++            if 'optional' in params or '=' in sig['parameters']:
++                document.append(f"  - {sig['name']}: Has optional parameters")
++            if 'list' in params or 'array' in params or 'vec' in params:
++                document.append(f"  - {sig['name']}: Handles collection inputs")
++            if 'callback' in params or 'fn' in params or 'func' in params:
++                document.append(f"  - {sig['name']}: Accepts callback/function parameter")
++    else:
++        document.append("No function signatures found in repository context.")
++    document.append("")
++    
++    if comments:
++        document.append("Hints from comments:")
++        for comment in comments[:10]:  # Limit to first 10 comments
++            document.append(f"  - {comment}")
++        document.append("")
++    
++    # Edge cases section
++    document.append("-" * 80)
++    document.append("EDGE CASES TO TEST")
++    document.append("-" * 80)
++    document.append("")
++    for i, edge_case in enumerate(edge_cases, 1):
++        document.append(f"{i}. {edge_case}")
++    document.append("")
++    
++    # Test coverage recommendations
++    document.append("-" * 80)
++    document.append("TEST COVERAGE RECOMMENDATIONS")
++    document.append("-" * 80)
++    document.append("")
++    document.append("Based on the analysis, ensure tests cover:")
++    document.append("  1. Normal operation with typical inputs")
++    document.append("  2. All identified edge cases")
++    document.append("  3. Error handling for invalid inputs")
++    document.append("  4. Special modes/behaviors identified above")
++    document.append("  5. Boundary conditions")
++    document.append("")
++    
++    document.append("=" * 80)
++    document.append("END OF REQUIREMENTS DOCUMENT")
++    document.append("=" * 80)
++    
++    return "\n".join(document)
++
++
++def tool_info():
++    """
++    Returns the tool information schema.
++    
++    Returns:
++        dict: Tool information with name, description, and input schema
++    """
++    return {
++        "name": "requirement_extractor",
++        "description": """Analyzes problem statements and repository context to extract comprehensive requirements.
++    
++This tool helps identify both explicit and implicit requirements before writing tests:
++1. Parses problem statements for keywords indicating special behaviors (mode, export, all, full, complete, special, default)
++2. Analyzes repository context for function signatures, parameter names, and comments hinting at special cases
++3. Generates a structured requirements document listing:
++   - Explicit requirements from the problem statement
++   - Implicit requirements inferred from context
++   - Special modes or conditional behaviors to test
++   - Edge cases that should be covered
++
++The output is a formatted text document the agent uses to guide test implementation.
++This tool runs BEFORE the test implementation phase to ensure comprehensive requirement coverage.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_statement": {
++                    "type": "string",
++                    "description": "The problem statement describing the task requirements"
++                },
++                "repository_context": {
++                    "type": "string",
++                    "description": "Repository context including stub implementations, comments, and function signatures"
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language of the solution (e.g., 'python', 'rust', 'java', 'javascript', 'go', 'cpp')"
++                }
++            },
++            "required": ["problem_statement", "repository_context", "language"]
++        }
++    }
++
++
++def tool_function(problem_statement: str, repository_context: str, language: str) -> str:
++    """
++    Main tool function that extracts requirements from problem statement and repository context.
++    
++    Args:
++        problem_statement: The problem statement describing the task requirements
++        repository_context: Repository context including stub implementations, comments, and function signatures
++        language: The programming language of the solution
++    
++    Returns:
++        str: Formatted requirements document for test planning
++    """
++    try:
++        # Validate inputs
++        if not problem_statement or not isinstance(problem_statement, str):
++            return "Error: problem_statement must be a non-empty string"
++        
++        if not repository_context or not isinstance(repository_context, str):
++            return "Error: repository_context must be a non-empty string"
++        
++        if not language or not isinstance(language, str):
++            return "Error: language must be a non-empty string"
++        
++        # Generate the requirements document
++        requirements_doc = _generate_requirements_document(
++            problem_statement,
++            repository_context,
++            language
++        )
++        
++        return requirements_doc
++        
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    example_problem = """
++    Implement a function that processes data with different modes.
++    The function should support 'export' mode for exporting results.
++    Handle all edge cases including empty inputs and maximum values.
++    """
++    
++    example_context = """
++    def process_data(data, mode='default', export=False):
++        # Handle empty data gracefully
++        # Support export mode for saving results
++        pass
++    """
++    
++    result = tool_function(example_problem, example_context, "python")
++    print(result)

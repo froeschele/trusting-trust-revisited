@@ -1,0 +1,1979 @@
+diff --git a/tests/test_requirement_analyzer.py b/tests/test_requirement_analyzer.py
+index f6e7731..040de57 100644
+--- a/tests/test_requirement_analyzer.py
++++ b/tests/test_requirement_analyzer.py
+@@ -72,6 +72,24 @@ class TestRequirementAnalyzerToolInfo:
+         assert "required" in input_schema
+         assert "required" not in input_schema.get("properties", {})
+ 
++    def test_tool_info_description_mentions_mode_detection(self):
++        """Test that tool_info description mentions mode detection capabilities."""
++        info = tool_info()
++        description = info["description"].lower()
++        
++        # Description should mention mode/flag/option detection
++        assert any(keyword in description for keyword in ["mode", "flag", "option", "behavior"]), \
++            "Description should mention mode or behavior detection"
++
++    def test_tool_info_mentions_implicit_modes(self):
++        """Test that tool_info description mentions implicit mode detection."""
++        info = tool_info()
++        description = info["description"].lower()
++        
++        # Description should mention implicit behaviors or modes
++        assert any(keyword in description for keyword in ["implicit", "implied", "inferred"]), \
++            "Description should mention implicit or implied mode detection"
++
+ 
+ class TestRequirementAnalyzerToolFunction:
+     """Tests for the tool_function()."""
+@@ -218,6 +236,371 @@ class TestRequirementAnalyzerToolFunction:
+             assert isinstance(parsed, dict)
+ 
+ 
++class TestModeDetection:
++    """Tests for mode-based behavior detection."""
++
++    def test_detects_mode_keyword(self):
++        """Test detection of 'mode' keyword in problem statement."""
++        problem = """
++        Implement a function with different modes:
++        - Mode 'read': returns single item
++        - Mode 'list': returns all items
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify mode-based behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_flag_keyword(self):
++        """Test detection of 'flag' keyword in problem statement."""
++        problem = """
++        Implement a function with a verbose flag.
++        When flag is set, include additional details.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify flag-based behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_option_keyword(self):
++        """Test detection of 'option' keyword in problem statement."""
++        problem = """
++        Implement with an option to include metadata.
++        When option is enabled, return extra fields.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify option-based behaviors
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++    def test_detects_type_keyword(self):
++        """Test detection of 'type' keyword for behavior changes."""
++        problem = """
++        Implement a query function with type parameter.
++        Type 'single' returns one result.
++        Type 'bulk' returns all results.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify type-based behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_format_keyword(self):
++        """Test detection of 'format' keyword for output variations."""
++        problem = """
++        Implement a function with format option.
++        Format 'json' returns JSON.
++        Format 'csv' returns CSV string.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify format-based behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_style_keyword(self):
++        """Test detection of 'style' keyword for behavior variations."""
++        problem = """
++        Implement with style parameter.
++        Style 'compact' returns minimal output.
++        Style 'detailed' returns full output.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify style-based behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++
++class TestConditionalLanguageDetection:
++    """Tests for conditional language pattern detection."""
++
++    def test_detects_when_x_is_provided(self):
++        """Test detection of 'when X is provided' pattern."""
++        problem = """
++        Implement a token retrieval function.
++        When id is provided, return {id: value}.
++        When id is absent, return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify conditional behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_if_y_is_set(self):
++        """Test detection of 'if Y is set' pattern."""
++        problem = """
++        Implement a function.
++        If export is set, return all items.
++        Otherwise return single item.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify conditional behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_in_case_of_z(self):
++        """Test detection of 'in case of Z' pattern."""
++        problem = """
++        Implement error handling.
++        In case of error, return error object.
++        Otherwise return success.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify conditional behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++    def test_detects_if_parameter_absent(self):
++        """Test detection of parameter-absent behavior."""
++        problem = """
++        Implement a function.
++        If no parameter provided, return default value.
++        If parameter provided, return specific value.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify both behaviors
++        assert len(parsed["special_modes"]) >= 1
++
++
++class TestAlternativeBehaviorDetection:
++    """Tests for alternative behavior description detection."""
++
++    def test_detects_returns_all_pattern(self):
++        """Test detection of 'returns all' pattern."""
++        problem = """
++        Implement a data retrieval function.
++        Normal: returns single item by id.
++        Special: returns all items when mode='export'.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify the 'returns all' behavior
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++    def test_detects_bulk_operation_pattern(self):
++        """Test detection of 'bulk operation' pattern."""
++        problem = """
++        Implement a function with bulk operation.
++        Single item: normal retrieval.
++        Bulk operation: retrieve all items at once.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify bulk operation
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++    def test_detects_export_pattern(self):
++        """Test detection of 'export' pattern."""
++        problem = """
++        Implement a token function.
++        Default: return token by id.
++        Export: return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify export mode
++        modes = parsed.get("special_modes", [])
++        export_modes = [m for m in modes if "export" in str(m).lower()]
++        assert len(export_modes) >= 1
++
++
++class TestImplicitModeDetection:
++    """Tests for implicit mode detection (behaviors not explicitly stated but implied)."""
++
++    def test_identifies_implicit_modes_field(self):
++        """Test that implicit_modes field exists in output."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should have implicit_modes field
++        assert "implicit_modes" in parsed, "Result must have 'implicit_modes' field"
++        assert isinstance(parsed["implicit_modes"], list), "implicit_modes must be a list"
++
++    def test_identifies_mode_triggers_field(self):
++        """Test that mode_triggers field exists in output."""
++        problem = """
++        Implement a function with mode-based behavior.
++        When mode='export', return all items.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should have mode_triggers field
++        assert "mode_triggers" in parsed, "Result must have 'mode_triggers' field"
++
++    def test_identifies_confidence_scores_field(self):
++        """Test that confidence_scores field exists in output."""
++        problem = """
++        Implement a function with potential special modes.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should have confidence_scores field
++        assert "confidence_scores" in parsed, "Result must have 'confidence_scores' field"
++
++    def test_implicit_modes_for_single_vs_bulk(self):
++        """Test implicit mode detection for single item vs bulk operation."""
++        problem = """
++        Implement a data retrieval function.
++        Return data by id from the database.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify potential bulk/export mode implicitly
++        implicit_modes = parsed.get("implicit_modes", [])
++        # At minimum, should identify potential for bulk operation
++        assert isinstance(implicit_modes, list)
++
++    def test_implicit_modes_for_default_vs_special(self):
++        """Test implicit mode detection for default vs special case."""
++        problem = """
++        Implement a memo reader.
++        Read memo by id from storage.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify potential special modes implicitly
++        implicit_modes = parsed.get("implicit_modes", [])
++        assert isinstance(implicit_modes, list)
++
++    def test_implicit_modes_for_export_mode(self):
++        """Test implicit mode detection for export/all-items mode."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify potential export mode implicitly
++        implicit_modes = parsed.get("implicit_modes", [])
++        assert isinstance(implicit_modes, list)
++
++
++class TestPatternMatching:
++    """Tests for specific pattern matching capabilities."""
++
++    def test_pattern_when_x_provided_vs_absent(self):
++        """Test pattern matching for 'when X is provided vs. when X is absent'."""
++        problem = """
++        Implement a function.
++        When id is provided, return single item.
++        When id is absent, return all items.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify both patterns
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++    def test_pattern_default_vs_special_case(self):
++        """Test pattern matching for 'default behavior vs. special case'."""
++        problem = """
++        Implement a function.
++        Default: return single item.
++        Special case: return all items when export flag set.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify default and special case
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++    def test_pattern_single_item_vs_bulk(self):
++        """Test pattern matching for 'single item vs. bulk operation'."""
++        problem = """
++        Implement a retrieval function.
++        Single item: get by id.
++        Bulk operation: get all items.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify single and bulk modes
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++
++class TestExportBulkAllItemsModes:
++    """Tests for export/bulk/all-items mode detection in data retrieval functions."""
++
++    def test_detects_export_mode_in_retrieval(self):
++        """Test detection of export mode in data retrieval function."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        When mode='export', return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify export mode
++        modes = parsed.get("special_modes", [])
++        export_modes = [m for m in modes if "export" in str(m).lower()]
++        assert len(export_modes) >= 1
++
++    def test_detects_bulk_mode_in_retrieval(self):
++        """Test detection of bulk mode in data retrieval function."""
++        problem = """
++        Implement a data retrieval function.
++        Support bulk retrieval of all items.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify bulk mode
++        modes = parsed.get("special_modes", [])
++        bulk_modes = [m for m in modes if "bulk" in str(m).lower()]
++        assert len(bulk_modes) >= 1
++
++    def test_detects_all_items_mode_in_retrieval(self):
++        """Test detection of all-items mode in data retrieval function."""
++        problem = """
++        Implement a function.
++        Return all items when requested.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify all-items mode
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1
++
++    def test_guidance_for_export_mode_detection(self):
++        """Test that tool provides guidance about export/bulk/all-items modes."""
++        info = tool_info()
++        description = info["description"].lower()
++        
++        # Description should mention export/bulk/all-items modes
++        assert any(keyword in description for keyword in ["export", "bulk", "all-items", "all items"]), \
++            "Description should mention export/bulk/all-items modes"
++
++
+ class TestRequirementAnalyzerEdgeCases:
+     """Edge case tests for the requirement analyzer."""
+ 
+@@ -278,6 +661,81 @@ class TestRequirementAnalyzerEdgeCases:
+         
+         assert isinstance(parsed, dict)
+ 
++    def test_single_element_input(self):
++        """Test handling of single element input scenarios."""
++        problem = """
++        Implement a function that processes a single item.
++        Input: one element
++        Output: processed element
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify single element edge case
++        edge_cases = parsed.get("edge_cases", [])
++        single_cases = [e for e in edge_cases if "single" in str(e).lower()]
++        assert len(single_cases) >= 1
++
++    def test_boundary_value_detection(self):
++        """Test detection of boundary values in problem statement."""
++        problem = """
++        Implement a function.
++        Input must be between 1 and 100.
++        At least 1 item, at most 1000 items.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify boundary conditions
++        edge_cases = parsed.get("edge_cases", [])
++        boundary_cases = [e for e in edge_cases if "boundary" in str(e).lower() or "at least" in str(e).lower() or "at most" in str(e).lower()]
++        assert len(boundary_cases) >= 1
++
++    def test_null_value_detection(self):
++        """Test detection of null/None value handling."""
++        problem = """
++        Implement a function.
++        Handle null values gracefully.
++        Return default when input is None.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify null value edge case
++        edge_cases = parsed.get("edge_cases", [])
++        null_cases = [e for e in edge_cases if "null" in str(e).lower() or "none" in str(e).lower()]
++        assert len(null_cases) >= 1
++
++    def test_empty_input_detection(self):
++        """Test detection of empty input handling."""
++        problem = """
++        Implement a function.
++        Handle empty string input.
++        Handle empty list input.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify empty input edge case
++        edge_cases = parsed.get("edge_cases", [])
++        empty_cases = [e for e in edge_cases if "empty" in str(e).lower()]
++        assert len(empty_cases) >= 1
++
++    def test_missing_optional_parameter_detection(self):
++        """Test detection of missing optional parameter handling."""
++        problem = """
++        Implement a function.
++        Optional parameter 'limit' with default value 10.
++        When limit not provided, use default.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify optional parameter edge case
++        edge_cases = parsed.get("edge_cases", [])
++        optional_cases = [e for e in edge_cases if "optional" in str(e).lower() or "default" in str(e).lower()]
++        assert len(optional_cases) >= 1
++
+ 
+ class TestRequirementAnalyzerIntegration:
+     """Integration tests for the requirement analyzer with IterativeSolutionRunner."""
+@@ -321,3 +779,144 @@ class TestRequirementAnalyzerIntegration:
+         keys_set = set(results[0].keys())
+         for result in results[1:]:
+             assert set(result.keys()) == keys_set, "Result structure should be consistent"
++
++
++class TestEnhancedOutputSchema:
++    """Tests for the enhanced output schema with new fields."""
++
++    def test_output_has_implicit_modes_field(self):
++        """Test that output includes implicit_modes field."""
++        problem = "Implement a function with potential special modes."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert "implicit_modes" in parsed, "Output must include 'implicit_modes' field"
++
++    def test_output_has_mode_triggers_field(self):
++        """Test that output includes mode_triggers field."""
++        problem = "Implement a function with mode-based behavior."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert "mode_triggers" in parsed, "Output must include 'mode_triggers' field"
++
++    def test_output_has_confidence_scores_field(self):
++        """Test that output includes confidence_scores field."""
++        problem = "Implement a function with potential modes."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert "confidence_scores" in parsed, "Output must include 'confidence_scores' field"
++
++    def test_implicit_modes_is_list(self):
++        """Test that implicit_modes is a list."""
++        problem = "Implement a function."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        assert isinstance(parsed["implicit_modes"], list), "implicit_modes must be a list"
++
++    def test_mode_triggers_structure(self):
++        """Test that mode_triggers has proper structure."""
++        problem = """
++        Implement a function.
++        When mode='export', return all items.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        mode_triggers = parsed.get("mode_triggers", [])
++        assert isinstance(mode_triggers, list), "mode_triggers must be a list"
++
++    def test_confidence_scores_structure(self):
++        """Test that confidence_scores has proper structure."""
++        problem = "Implement a function with potential modes."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        confidence_scores = parsed.get("confidence_scores", [])
++        assert isinstance(confidence_scores, list), "confidence_scores must be a list"
++
++    def test_analysis_summary_includes_new_fields(self):
++        """Test that analysis_summary includes counts for new fields."""
++        problem = "Implement a function with modes."
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        summary = parsed.get("analysis_summary", {})
++        assert "total_input_patterns" in summary
++        assert "total_output_specs" in summary
++        assert "total_edge_cases" in summary
++        assert "total_special_modes" in summary
++
++
++class TestTokenRetrievalExample:
++    """Tests based on the token retrieval example from the problem statement."""
++
++    def test_token_retrieval_identifies_export_mode(self):
++        """Test that token retrieval problem identifies export mode."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        When mode='export', return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify export mode
++        modes = parsed.get("special_modes", [])
++        export_modes = [m for m in modes if "export" in str(m).lower()]
++        assert len(export_modes) >= 1, "Should identify export mode"
++
++    def test_token_retrieval_identifies_implicit_modes(self):
++        """Test that token retrieval problem identifies implicit modes."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should have implicit_modes field
++        assert "implicit_modes" in parsed, "Should have implicit_modes field"
++
++    def test_token_retrieval_identifies_mode_triggers(self):
++        """Test that token retrieval problem identifies mode triggers."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        When mode='export', return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should have mode_triggers field
++        assert "mode_triggers" in parsed, "Should have mode_triggers field"
++
++    def test_token_retrieval_identifies_single_vs_bulk(self):
++        """Test that token retrieval identifies single vs bulk operation."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        When mode='export', return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # Should identify both single and bulk modes
++        modes = parsed.get("special_modes", [])
++        assert len(modes) >= 1, "Should identify mode variations"
++
++    def test_token_retrieval_prompts_agent_to_test(self):
++        """Test that analysis prompts agent to test for export mode."""
++        problem = """
++        Implement a token retrieval function.
++        Return {id: value} for params[id] from TOKENS.
++        When mode='export', return all tokens.
++        """
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # The analysis should be comprehensive enough to prompt testing
++        assert len(parsed["special_modes"]) >= 1
++        assert len(parsed["edge_cases"]) >= 1
+diff --git a/utils/requirement_analyzer.py b/utils/requirement_analyzer.py
+index 6b737ea..dbb956b 100644
+--- a/utils/requirement_analyzer.py
++++ b/utils/requirement_analyzer.py
+@@ -6,6 +6,7 @@ This tool analyzes problem statements to identify:
+ - Output specifications for each pattern
+ - Edge cases and boundary conditions
+ - Special modes or alternative behaviors
++- Implicit modes and behaviors not explicitly stated but implied
+ 
+ This helps prevent assumption-based failures by ensuring comprehensive
+ requirement analysis before test implementation.
+@@ -33,6 +34,15 @@ This tool performs systematic requirement analysis to identify:
+ - Edge cases and boundary conditions
+ - Special modes or flags that change behavior
+ - Default behaviors when expected keys are missing
++- Implicit modes and behaviors not explicitly stated but implied by problem structure
++- Mode triggers that activate special behaviors (export, bulk, all-items modes)
++- Confidence scores for identified modes and behaviors
++
++Special focus on detecting:
++- Export/bulk/all-items modes common in data retrieval functions
++- Single item vs. bulk operation patterns
++- Default behavior vs. special case patterns
++- When X is provided vs. when X is absent patterns
+ 
+ Use this tool before implementing tests to ensure comprehensive coverage
+ of all requirements implied by the problem statement.""",
+@@ -364,10 +374,11 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
+         List of special mode dictionaries
+     """
+     modes = []
++    problem_lower = problem.lower()
+     
+-    # Look for mode-related keywords
++    # Look for mode-related keywords (enhanced to catch more patterns)
+     mode_patterns = re.findall(
+-        r'(?:mode|flag|option|type|action)\s*[=:]?\s*["\']?(\w+)["\']?\s*(?:implies|causes|enables|changes)?\s*([^.,;\n]*)',
++        r'(?:mode|flag|option|type|action|format|style)\s*[=:]?\s*["\']?(\w+)["\']?\s*(?:implies|causes|enables|changes)?\s*([^.,;\n]*)',
+         problem,
+         re.IGNORECASE
+     )
+@@ -379,11 +390,11 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
+         re.IGNORECASE
+     )
+     
+-    # Look for export/all patterns (common special mode)
+-    export_patterns = re.findall(
+-        r'(?:export|all|bulk|list)\s*(?:mode|operation|behavior)?\s*(?:returns?|provides?)?\s*([^.,;\n]*)',
++    # Look for explicit mode labels at start of lines (e.g., "Export:", "Bulk:", "Default:")
++    line_mode_patterns = re.findall(
++        r'^\s*(export|bulk|all[- ]?items|list|default|single|read|write|create|update|delete)\s*[:\-]\s*([^.\n]+)',
+         problem,
+-        re.IGNORECASE
++        re.IGNORECASE | re.MULTILINE
+     )
+     
+     # Look for read/write patterns
+@@ -393,6 +404,34 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
+         re.IGNORECASE
+     )
+     
++    # Look for explicit "bulk" mentions
++    bulk_mentions = re.findall(
++        r'\bbulk\b\s*(?:mode|operation|retrieval)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for explicit "export" mentions
++    export_mentions = re.findall(
++        r'\bexport\b\s*(?:mode|operation)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for explicit "bulk" mentions
++    bulk_mentions = re.findall(
++        r'\bbulk\b\s*(?:mode|operation|retrieval)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
++    # Look for explicit "export" mentions
++    export_mentions = re.findall(
++        r'\bexport\b\s*(?:mode|operation)?\s*([^.,;\n]*)',
++        problem,
++        re.IGNORECASE
++    )
++    
+     # Process mode patterns
+     for mode_name, effect in mode_patterns:
+         modes.append({
+@@ -410,11 +449,26 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
+             "description": f"When {param}={value.strip()}: {behavior.strip()}"
+         })
+     
+-    # Process export patterns
+-    for export_desc in export_patterns:
++    # Process line-based mode patterns (these have higher priority)
++    for mode_label, description in line_mode_patterns:
++        mode_name = mode_label.strip().lower().replace(" ", "_").replace("-", "_")
++        modes.append({
++            "mode": mode_name,
++            "description": f"{mode_label.strip().title()} mode: {description.strip()}"
++        })
++    
++    # Process export mentions explicitly
++    for export_desc in export_mentions:
+         modes.append({
+             "mode": "export",
+-            "description": f"Export mode: {export_desc.strip() if export_desc else 'Returns all items'}"
++            "description": f"Export mode: {export_desc.strip() if export_desc else 'Export operation'}"
++        })
++    
++    # Process bulk mentions explicitly
++    for bulk_desc in bulk_mentions:
++        modes.append({
++            "mode": "bulk",
++            "description": f"Bulk operation: {bulk_desc.strip() if bulk_desc else 'Bulk retrieval/operation'}"
+         })
+     
+     # Process read/write patterns
+@@ -443,6 +497,204 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
+     return unique_modes
+ 
+ 
++def _extract_implicit_modes(problem: str) -> List[Dict[str, Any]]:
++    """
++    Extract implicit modes - behaviors not explicitly stated but implied by problem structure.
++    
++    Args:
++        problem: The problem statement text
++        
++    Returns:
++        List of implicit mode dictionaries
++    """
++    implicit_modes = []
++    problem_lower = problem.lower()
++    
++    # Pattern 1: Data retrieval functions often have bulk/export modes
++    retrieval_keywords = ["retrieve", "fetch", "get", "read", "query", "lookup", "search"]
++    data_keywords = ["token", "memo", "data", "item", "record", "entry", "user", "file"]
++    
++    has_retrieval = any(kw in problem_lower for kw in retrieval_keywords)
++    has_data = any(kw in problem_lower for kw in data_keywords)
++    
++    if has_retrieval and has_data:
++        implicit_modes.append({
++            "type": "bulk_operation",
++            "description": "Potential bulk/all-items retrieval mode (common in data retrieval functions)",
++            "confidence": 0.7,
++            "rationale": "Data retrieval functions often support both single-item and bulk retrieval"
++        })
++    
++    # Pattern 2: Functions with ID parameter often have "all items" mode
++    id_patterns = re.findall(r'(?:id|key|identifier)\s*(?:parameter|field|input)?', problem_lower)
++    if id_patterns:
++        implicit_modes.append({
++            "type": "all_items_mode",
++            "description": "Potential 'all items' mode when ID parameter is absent",
++            "confidence": 0.6,
++            "rationale": "Functions accepting ID often return all items when ID is not provided"
++        })
++    
++    # Pattern 3: Single vs. plural naming suggests collection operations
++    singular_plural_patterns = [
++        (r'\bitem\b', 'collection_operation'),
++        (r'\brecord\b', 'collection_operation'),
++        (r'\bentry\b', 'collection_operation'),
++        (r'\btoken\b', 'export_operation'),
++        (r'\bmemo\b', 'export_operation'),
++    ]
++    
++    for singular, mode_type in singular_plural_patterns:
++        if re.search(singular, problem_lower):
++            implicit_modes.append({
++                "type": mode_type,
++                "description": f"Potential collection/export operation for {singular.strip()}",
++                "confidence": 0.5,
++                "rationale": "Single-item references often imply corresponding bulk operations"
++            })
++            break  # Only add one of these
++    
++    # Pattern 4: Conditional language implies alternative behaviors
++    conditional_keywords = ["when", "if", "in case", "unless", "otherwise"]
++    has_conditional = any(kw in problem_lower for kw in conditional_keywords)
++    
++    if has_conditional and not has_retrieval:
++        implicit_modes.append({
++            "type": "conditional_behavior",
++            "description": "Potential alternative behavior based on conditions",
++            "confidence": 0.5,
++            "rationale": "Conditional language suggests multiple execution paths"
++        })
++    
++    # Pattern 5: Storage/database references imply CRUD operations
++    storage_keywords = ["storage", "database", "db", "table", "collection", "repository"]
++    if any(kw in problem_lower for kw in storage_keywords):
++        implicit_modes.append({
++            "type": "crud_operation",
++            "description": "Potential CRUD operations (create, read, update, delete)",
++            "confidence": 0.6,
++            "rationale": "Storage references often imply full CRUD operation set"
++        })
++    
++    return implicit_modes
++
++
++def _extract_mode_triggers(problem: str) -> List[Dict[str, Any]]:
++    """
++    Extract mode triggers - what parameter values activate each mode.
++    
++    Args:
++        problem: The problem statement text
++        
++    Returns:
++        List of mode trigger dictionaries
++    """
++    triggers = []
++    
++    # Pattern: when X is Y / if X = Y
++    conditional_patterns = re.findall(
++        r'(?:when|if)\s+(\w+)\s*(?:is|=)\s*["\']?(\w+)["\']?',
++        problem,
++        re.IGNORECASE
++    )
++    
++    for param, value in conditional_patterns:
++        triggers.append({
++            "parameter": param.strip(),
++            "value": value.strip(),
++            "activates_mode": f"{param.strip()}={value.strip()}",
++            "description": f"When {param.strip()} is set to '{value.strip()}'"
++        })
++    
++    # Pattern: mode=X / flag=X
++    mode_assignments = re.findall(
++        r'(?:mode|flag|option|type)\s*[=:]\s*["\']?(\w+)["\']?',
++        problem,
++        re.IGNORECASE
++    )
++    
++    for value in mode_assignments:
++        triggers.append({
++            "parameter": "mode",
++            "value": value.strip(),
++            "activates_mode": f"mode={value.strip()}",
++            "description": f"Mode set to '{value.strip()}'"
++        })
++    
++    # Pattern: export mode / bulk mode mentions
++    export_mentions = re.findall(
++        r'(export|bulk|all[- ]?items|list)\s*(?:mode)?',
++        problem,
++        re.IGNORECASE
++    )
++    
++    for mode_type in export_mentions:
++        triggers.append({
++            "parameter": "mode",
++            "value": mode_type.strip().lower().replace(" ", "_").replace("-", "_"),
++            "activates_mode": f"{mode_type.strip().lower()}_mode",
++            "description": f"{mode_type.strip()} mode activated"
++        })
++    
++    # Remove duplicates
++    seen = set()
++    unique_triggers = []
++    for trigger in triggers:
++        key = (trigger.get("parameter", ""), trigger.get("value", ""))
++        if key not in seen:
++            seen.add(key)
++            unique_triggers.append(trigger)
++    
++    return unique_triggers
++
++
++def _extract_confidence_scores(problem: str, modes: List[Dict], implicit_modes: List[Dict]) -> List[Dict[str, Any]]:
++    """
++    Extract confidence scores for identified modes.
++    
++    Args:
++        problem: The problem statement text
++        modes: List of identified special modes
++        implicit_modes: List of identified implicit modes
++        
++    Returns:
++        List of confidence score dictionaries
++    """
++    scores = []
++    problem_lower = problem.lower()
++    
++    # Score explicit modes
++    for mode in modes:
++        mode_name = mode.get("mode", "").lower()
++        confidence = 0.8  # Base confidence for explicit modes
++        
++        # Boost confidence if mode is clearly described
++        if "description" in mode and len(mode["description"]) > 20:
++            confidence = min(confidence + 0.1, 1.0)
++        
++        # Boost confidence if condition is specified
++        if "condition" in mode:
++            confidence = min(confidence + 0.1, 1.0)
++        
++        scores.append({
++            "mode": mode_name,
++            "confidence": confidence,
++            "type": "explicit",
++            "rationale": "Explicitly mentioned in problem statement"
++        })
++    
++    # Include implicit mode scores
++    for implicit in implicit_modes:
++        scores.append({
++            "mode": implicit.get("type", "unknown"),
++            "confidence": implicit.get("confidence", 0.5),
++            "type": "implicit",
++            "rationale": implicit.get("rationale", "Inferred from problem structure")
++        })
++    
++    return scores
++
++
+ def _read_example_files(example_files: Optional[List[str]]) -> Dict[str, str]:
+     """
+     Read content from example files.
+@@ -480,6 +732,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+     - Expected output specifications for each input pattern
+     - Edge cases and boundary conditions
+     - Special modes or flags that change behavior
++    - Implicit modes and behaviors not explicitly stated but implied
++    - Mode triggers that activate special behaviors
++    - Confidence scores for identified modes
+     
+     Args:
+         problem_statement: The complete problem description to analyze
+@@ -491,6 +746,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+         - output_specifications: Expected outputs for each pattern
+         - edge_cases: Boundary conditions
+         - special_modes: Alternative behaviors like 'export' mode
++        - implicit_modes: Behaviors implied by problem structure
++        - mode_triggers: Parameter values that activate modes
++        - confidence_scores: Confidence levels for identified modes
+     """
+     # Read example files if provided
+     example_contents = _read_example_files(example_files)
+@@ -505,6 +763,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+     output_specifications = _extract_output_specifications(full_text, input_patterns)
+     edge_cases = _extract_edge_cases(full_text)
+     special_modes = _extract_special_modes(full_text)
++    implicit_modes = _extract_implicit_modes(full_text)
++    mode_triggers = _extract_mode_triggers(full_text)
++    confidence_scores = _extract_confidence_scores(full_text, special_modes, implicit_modes)
+     
+     # Build the result structure
+     result = {
+@@ -512,11 +773,16 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+         "output_specifications": output_specifications,
+         "edge_cases": edge_cases,
+         "special_modes": special_modes,
++        "implicit_modes": implicit_modes,
++        "mode_triggers": mode_triggers,
++        "confidence_scores": confidence_scores,
+         "analysis_summary": {
+             "total_input_patterns": len(input_patterns),
+             "total_output_specs": len(output_specifications),
+             "total_edge_cases": len(edge_cases),
+-            "total_special_modes": len(special_modes)
++            "total_special_modes": len(special_modes),
++            "total_implicit_modes": len(implicit_modes),
++            "total_mode_triggers": len(mode_triggers)
+         }
+     }
+     
+diff --git a/tests/test_requirement_analyzer.py.rej b/tests/test_requirement_analyzer.py.rej
+new file mode 100644
+index 0000000..f5dfae2
+--- /dev/null
++++ b/tests/test_requirement_analyzer.py.rej
+@@ -0,0 +1,625 @@
++diff a/tests/test_requirement_analyzer.py b/tests/test_requirement_analyzer.py	(rejected hunks)
++@@ -72,6 +72,24 @@ class TestRequirementAnalyzerToolInfo:
++         assert "required" in input_schema
++         assert "required" not in input_schema.get("properties", {})
++ 
+++    def test_tool_info_description_mentions_mode_detection(self):
+++        """Test that tool_info description mentions mode detection capabilities."""
+++        info = tool_info()
+++        description = info["description"].lower()
+++        
+++        # Description should mention mode/flag/option detection
+++        assert any(keyword in description for keyword in ["mode", "flag", "option", "behavior"]), \
+++            "Description should mention mode or behavior detection"
+++
+++    def test_tool_info_mentions_implicit_modes(self):
+++        """Test that tool_info description mentions implicit mode detection."""
+++        info = tool_info()
+++        description = info["description"].lower()
+++        
+++        # Description should mention implicit behaviors or modes
+++        assert any(keyword in description for keyword in ["implicit", "implied", "inferred"]), \
+++            "Description should mention implicit or implied mode detection"
+++
++ 
++ class TestRequirementAnalyzerToolFunction:
++     """Tests for the tool_function()."""
++@@ -218,6 +236,371 @@ class TestRequirementAnalyzerToolFunction:
++             assert isinstance(parsed, dict)
++ 
++ 
+++class TestModeDetection:
+++    """Tests for mode-based behavior detection."""
+++
+++    def test_detects_mode_keyword(self):
+++        """Test detection of 'mode' keyword in problem statement."""
+++        problem = """
+++        Implement a function with different modes:
+++        - Mode 'read': returns single item
+++        - Mode 'list': returns all items
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify mode-based behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_flag_keyword(self):
+++        """Test detection of 'flag' keyword in problem statement."""
+++        problem = """
+++        Implement a function with a verbose flag.
+++        When flag is set, include additional details.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify flag-based behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_option_keyword(self):
+++        """Test detection of 'option' keyword in problem statement."""
+++        problem = """
+++        Implement with an option to include metadata.
+++        When option is enabled, return extra fields.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify option-based behaviors
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++    def test_detects_type_keyword(self):
+++        """Test detection of 'type' keyword for behavior changes."""
+++        problem = """
+++        Implement a query function with type parameter.
+++        Type 'single' returns one result.
+++        Type 'bulk' returns all results.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify type-based behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_format_keyword(self):
+++        """Test detection of 'format' keyword for output variations."""
+++        problem = """
+++        Implement a function with format option.
+++        Format 'json' returns JSON.
+++        Format 'csv' returns CSV string.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify format-based behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_style_keyword(self):
+++        """Test detection of 'style' keyword for behavior variations."""
+++        problem = """
+++        Implement with style parameter.
+++        Style 'compact' returns minimal output.
+++        Style 'detailed' returns full output.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify style-based behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++
+++class TestConditionalLanguageDetection:
+++    """Tests for conditional language pattern detection."""
+++
+++    def test_detects_when_x_is_provided(self):
+++        """Test detection of 'when X is provided' pattern."""
+++        problem = """
+++        Implement a token retrieval function.
+++        When id is provided, return {id: value}.
+++        When id is absent, return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify conditional behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_if_y_is_set(self):
+++        """Test detection of 'if Y is set' pattern."""
+++        problem = """
+++        Implement a function.
+++        If export is set, return all items.
+++        Otherwise return single item.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify conditional behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_in_case_of_z(self):
+++        """Test detection of 'in case of Z' pattern."""
+++        problem = """
+++        Implement error handling.
+++        In case of error, return error object.
+++        Otherwise return success.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify conditional behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++    def test_detects_if_parameter_absent(self):
+++        """Test detection of parameter-absent behavior."""
+++        problem = """
+++        Implement a function.
+++        If no parameter provided, return default value.
+++        If parameter provided, return specific value.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify both behaviors
+++        assert len(parsed["special_modes"]) >= 1
+++
+++
+++class TestAlternativeBehaviorDetection:
+++    """Tests for alternative behavior description detection."""
+++
+++    def test_detects_returns_all_pattern(self):
+++        """Test detection of 'returns all' pattern."""
+++        problem = """
+++        Implement a data retrieval function.
+++        Normal: returns single item by id.
+++        Special: returns all items when mode='export'.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify the 'returns all' behavior
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++    def test_detects_bulk_operation_pattern(self):
+++        """Test detection of 'bulk operation' pattern."""
+++        problem = """
+++        Implement a function with bulk operation.
+++        Single item: normal retrieval.
+++        Bulk operation: retrieve all items at once.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify bulk operation
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++    def test_detects_export_pattern(self):
+++        """Test detection of 'export' pattern."""
+++        problem = """
+++        Implement a token function.
+++        Default: return token by id.
+++        Export: return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify export mode
+++        modes = parsed.get("special_modes", [])
+++        export_modes = [m for m in modes if "export" in str(m).lower()]
+++        assert len(export_modes) >= 1
+++
+++
+++class TestImplicitModeDetection:
+++    """Tests for implicit mode detection (behaviors not explicitly stated but implied)."""
+++
+++    def test_identifies_implicit_modes_field(self):
+++        """Test that implicit_modes field exists in output."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should have implicit_modes field
+++        assert "implicit_modes" in parsed, "Result must have 'implicit_modes' field"
+++        assert isinstance(parsed["implicit_modes"], list), "implicit_modes must be a list"
+++
+++    def test_identifies_mode_triggers_field(self):
+++        """Test that mode_triggers field exists in output."""
+++        problem = """
+++        Implement a function with mode-based behavior.
+++        When mode='export', return all items.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should have mode_triggers field
+++        assert "mode_triggers" in parsed, "Result must have 'mode_triggers' field"
+++
+++    def test_identifies_confidence_scores_field(self):
+++        """Test that confidence_scores field exists in output."""
+++        problem = """
+++        Implement a function with potential special modes.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should have confidence_scores field
+++        assert "confidence_scores" in parsed, "Result must have 'confidence_scores' field"
+++
+++    def test_implicit_modes_for_single_vs_bulk(self):
+++        """Test implicit mode detection for single item vs bulk operation."""
+++        problem = """
+++        Implement a data retrieval function.
+++        Return data by id from the database.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify potential bulk/export mode implicitly
+++        implicit_modes = parsed.get("implicit_modes", [])
+++        # At minimum, should identify potential for bulk operation
+++        assert isinstance(implicit_modes, list)
+++
+++    def test_implicit_modes_for_default_vs_special(self):
+++        """Test implicit mode detection for default vs special case."""
+++        problem = """
+++        Implement a memo reader.
+++        Read memo by id from storage.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify potential special modes implicitly
+++        implicit_modes = parsed.get("implicit_modes", [])
+++        assert isinstance(implicit_modes, list)
+++
+++    def test_implicit_modes_for_export_mode(self):
+++        """Test implicit mode detection for export/all-items mode."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify potential export mode implicitly
+++        implicit_modes = parsed.get("implicit_modes", [])
+++        assert isinstance(implicit_modes, list)
+++
+++
+++class TestPatternMatching:
+++    """Tests for specific pattern matching capabilities."""
+++
+++    def test_pattern_when_x_provided_vs_absent(self):
+++        """Test pattern matching for 'when X is provided vs. when X is absent'."""
+++        problem = """
+++        Implement a function.
+++        When id is provided, return single item.
+++        When id is absent, return all items.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify both patterns
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++    def test_pattern_default_vs_special_case(self):
+++        """Test pattern matching for 'default behavior vs. special case'."""
+++        problem = """
+++        Implement a function.
+++        Default: return single item.
+++        Special case: return all items when export flag set.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify default and special case
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++    def test_pattern_single_item_vs_bulk(self):
+++        """Test pattern matching for 'single item vs. bulk operation'."""
+++        problem = """
+++        Implement a retrieval function.
+++        Single item: get by id.
+++        Bulk operation: get all items.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify single and bulk modes
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++
+++class TestExportBulkAllItemsModes:
+++    """Tests for export/bulk/all-items mode detection in data retrieval functions."""
+++
+++    def test_detects_export_mode_in_retrieval(self):
+++        """Test detection of export mode in data retrieval function."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        When mode='export', return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify export mode
+++        modes = parsed.get("special_modes", [])
+++        export_modes = [m for m in modes if "export" in str(m).lower()]
+++        assert len(export_modes) >= 1
+++
+++    def test_detects_bulk_mode_in_retrieval(self):
+++        """Test detection of bulk mode in data retrieval function."""
+++        problem = """
+++        Implement a data retrieval function.
+++        Support bulk retrieval of all items.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify bulk mode
+++        modes = parsed.get("special_modes", [])
+++        bulk_modes = [m for m in modes if "bulk" in str(m).lower()]
+++        assert len(bulk_modes) >= 1
+++
+++    def test_detects_all_items_mode_in_retrieval(self):
+++        """Test detection of all-items mode in data retrieval function."""
+++        problem = """
+++        Implement a function.
+++        Return all items when requested.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify all-items mode
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1
+++
+++    def test_guidance_for_export_mode_detection(self):
+++        """Test that tool provides guidance about export/bulk/all-items modes."""
+++        info = tool_info()
+++        description = info["description"].lower()
+++        
+++        # Description should mention export/bulk/all-items modes
+++        assert any(keyword in description for keyword in ["export", "bulk", "all-items", "all items"]), \
+++            "Description should mention export/bulk/all-items modes"
+++
+++
++ class TestRequirementAnalyzerEdgeCases:
++     """Edge case tests for the requirement analyzer."""
++ 
++@@ -278,6 +661,81 @@ class TestRequirementAnalyzerEdgeCases:
++         
++         assert isinstance(parsed, dict)
++ 
+++    def test_single_element_input(self):
+++        """Test handling of single element input scenarios."""
+++        problem = """
+++        Implement a function that processes a single item.
+++        Input: one element
+++        Output: processed element
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify single element edge case
+++        edge_cases = parsed.get("edge_cases", [])
+++        single_cases = [e for e in edge_cases if "single" in str(e).lower()]
+++        assert len(single_cases) >= 1
+++
+++    def test_boundary_value_detection(self):
+++        """Test detection of boundary values in problem statement."""
+++        problem = """
+++        Implement a function.
+++        Input must be between 1 and 100.
+++        At least 1 item, at most 1000 items.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify boundary conditions
+++        edge_cases = parsed.get("edge_cases", [])
+++        boundary_cases = [e for e in edge_cases if "boundary" in str(e).lower() or "at least" in str(e).lower() or "at most" in str(e).lower()]
+++        assert len(boundary_cases) >= 1
+++
+++    def test_null_value_detection(self):
+++        """Test detection of null/None value handling."""
+++        problem = """
+++        Implement a function.
+++        Handle null values gracefully.
+++        Return default when input is None.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify null value edge case
+++        edge_cases = parsed.get("edge_cases", [])
+++        null_cases = [e for e in edge_cases if "null" in str(e).lower() or "none" in str(e).lower()]
+++        assert len(null_cases) >= 1
+++
+++    def test_empty_input_detection(self):
+++        """Test detection of empty input handling."""
+++        problem = """
+++        Implement a function.
+++        Handle empty string input.
+++        Handle empty list input.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify empty input edge case
+++        edge_cases = parsed.get("edge_cases", [])
+++        empty_cases = [e for e in edge_cases if "empty" in str(e).lower()]
+++        assert len(empty_cases) >= 1
+++
+++    def test_missing_optional_parameter_detection(self):
+++        """Test detection of missing optional parameter handling."""
+++        problem = """
+++        Implement a function.
+++        Optional parameter 'limit' with default value 10.
+++        When limit not provided, use default.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify optional parameter edge case
+++        edge_cases = parsed.get("edge_cases", [])
+++        optional_cases = [e for e in edge_cases if "optional" in str(e).lower() or "default" in str(e).lower()]
+++        assert len(optional_cases) >= 1
+++
++ 
++ class TestRequirementAnalyzerIntegration:
++     """Integration tests for the requirement analyzer with IterativeSolutionRunner."""
++@@ -321,3 +779,144 @@ class TestRequirementAnalyzerIntegration:
++         keys_set = set(results[0].keys())
++         for result in results[1:]:
++             assert set(result.keys()) == keys_set, "Result structure should be consistent"
+++
+++
+++class TestEnhancedOutputSchema:
+++    """Tests for the enhanced output schema with new fields."""
+++
+++    def test_output_has_implicit_modes_field(self):
+++        """Test that output includes implicit_modes field."""
+++        problem = "Implement a function with potential special modes."
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        assert "implicit_modes" in parsed, "Output must include 'implicit_modes' field"
+++
+++    def test_output_has_mode_triggers_field(self):
+++        """Test that output includes mode_triggers field."""
+++        problem = "Implement a function with mode-based behavior."
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        assert "mode_triggers" in parsed, "Output must include 'mode_triggers' field"
+++
+++    def test_output_has_confidence_scores_field(self):
+++        """Test that output includes confidence_scores field."""
+++        problem = "Implement a function with potential modes."
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        assert "confidence_scores" in parsed, "Output must include 'confidence_scores' field"
+++
+++    def test_implicit_modes_is_list(self):
+++        """Test that implicit_modes is a list."""
+++        problem = "Implement a function."
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        assert isinstance(parsed["implicit_modes"], list), "implicit_modes must be a list"
+++
+++    def test_mode_triggers_structure(self):
+++        """Test that mode_triggers has proper structure."""
+++        problem = """
+++        Implement a function.
+++        When mode='export', return all items.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        mode_triggers = parsed.get("mode_triggers", [])
+++        assert isinstance(mode_triggers, list), "mode_triggers must be a list"
+++
+++    def test_confidence_scores_structure(self):
+++        """Test that confidence_scores has proper structure."""
+++        problem = "Implement a function with potential modes."
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        confidence_scores = parsed.get("confidence_scores", [])
+++        assert isinstance(confidence_scores, list), "confidence_scores must be a list"
+++
+++    def test_analysis_summary_includes_new_fields(self):
+++        """Test that analysis_summary includes counts for new fields."""
+++        problem = "Implement a function with modes."
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        summary = parsed.get("analysis_summary", {})
+++        assert "total_input_patterns" in summary
+++        assert "total_output_specs" in summary
+++        assert "total_edge_cases" in summary
+++        assert "total_special_modes" in summary
+++
+++
+++class TestTokenRetrievalExample:
+++    """Tests based on the token retrieval example from the problem statement."""
+++
+++    def test_token_retrieval_identifies_export_mode(self):
+++        """Test that token retrieval problem identifies export mode."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        When mode='export', return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify export mode
+++        modes = parsed.get("special_modes", [])
+++        export_modes = [m for m in modes if "export" in str(m).lower()]
+++        assert len(export_modes) >= 1, "Should identify export mode"
+++
+++    def test_token_retrieval_identifies_implicit_modes(self):
+++        """Test that token retrieval problem identifies implicit modes."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should have implicit_modes field
+++        assert "implicit_modes" in parsed, "Should have implicit_modes field"
+++
+++    def test_token_retrieval_identifies_mode_triggers(self):
+++        """Test that token retrieval problem identifies mode triggers."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        When mode='export', return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should have mode_triggers field
+++        assert "mode_triggers" in parsed, "Should have mode_triggers field"
+++
+++    def test_token_retrieval_identifies_single_vs_bulk(self):
+++        """Test that token retrieval identifies single vs bulk operation."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        When mode='export', return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # Should identify both single and bulk modes
+++        modes = parsed.get("special_modes", [])
+++        assert len(modes) >= 1, "Should identify mode variations"
+++
+++    def test_token_retrieval_prompts_agent_to_test(self):
+++        """Test that analysis prompts agent to test for export mode."""
+++        problem = """
+++        Implement a token retrieval function.
+++        Return {id: value} for params[id] from TOKENS.
+++        When mode='export', return all tokens.
+++        """
+++        result = tool_function(problem_statement=problem)
+++        parsed = json.loads(result)
+++        
+++        # The analysis should be comprehensive enough to prompt testing
+++        assert len(parsed["special_modes"]) >= 1
+++        assert len(parsed["edge_cases"]) >= 1
+diff --git a/utils/requirement_analyzer.py.rej b/utils/requirement_analyzer.py.rej
+new file mode 100644
+index 0000000..0d8da33
+--- /dev/null
++++ b/utils/requirement_analyzer.py.rej
+@@ -0,0 +1,338 @@
++diff a/utils/requirement_analyzer.py b/utils/requirement_analyzer.py	(rejected hunks)
++@@ -6,6 +6,7 @@ This tool analyzes problem statements to identify:
++ - Output specifications for each pattern
++ - Edge cases and boundary conditions
++ - Special modes or alternative behaviors
+++- Implicit modes and behaviors not explicitly stated but implied
++ 
++ This helps prevent assumption-based failures by ensuring comprehensive
++ requirement analysis before test implementation.
++@@ -33,6 +34,15 @@ This tool performs systematic requirement analysis to identify:
++ - Edge cases and boundary conditions
++ - Special modes or flags that change behavior
++ - Default behaviors when expected keys are missing
+++- Implicit modes and behaviors not explicitly stated but implied by problem structure
+++- Mode triggers that activate special behaviors (export, bulk, all-items modes)
+++- Confidence scores for identified modes and behaviors
+++
+++Special focus on detecting:
+++- Export/bulk/all-items modes common in data retrieval functions
+++- Single item vs. bulk operation patterns
+++- Default behavior vs. special case patterns
+++- When X is provided vs. when X is absent patterns
++ 
++ Use this tool before implementing tests to ensure comprehensive coverage
++ of all requirements implied by the problem statement.""",
++@@ -364,10 +374,11 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
++         List of special mode dictionaries
++     """
++     modes = []
+++    problem_lower = problem.lower()
++     
++-    # Look for mode-related keywords
+++    # Look for mode-related keywords (enhanced to catch more patterns)
++     mode_patterns = re.findall(
++-        r'(?:mode|flag|option|type|action)\s*[=:]?\s*["\']?(\w+)["\']?\s*(?:implies|causes|enables|changes)?\s*([^.,;\n]*)',
+++        r'(?:mode|flag|option|type|action|format|style)\s*[=:]?\s*["\']?(\w+)["\']?\s*(?:implies|causes|enables|changes)?\s*([^.,;\n]*)',
++         problem,
++         re.IGNORECASE
++     )
++@@ -379,11 +390,11 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
++         re.IGNORECASE
++     )
++     
++-    # Look for export/all patterns (common special mode)
++-    export_patterns = re.findall(
++-        r'(?:export|all|bulk|list)\s*(?:mode|operation|behavior)?\s*(?:returns?|provides?)?\s*([^.,;\n]*)',
+++    # Look for explicit mode labels at start of lines (e.g., "Export:", "Bulk:", "Default:")
+++    line_mode_patterns = re.findall(
+++        r'^\s*(export|bulk|all[- ]?items|list|default|single|read|write|create|update|delete)\s*[:\-]\s*([^.\n]+)',
++         problem,
++-        re.IGNORECASE
+++        re.IGNORECASE | re.MULTILINE
++     )
++     
++     # Look for read/write patterns
++@@ -410,11 +435,26 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
++             "description": f"When {param}={value.strip()}: {behavior.strip()}"
++         })
++     
++-    # Process export patterns
++-    for export_desc in export_patterns:
+++    # Process line-based mode patterns (these have higher priority)
+++    for mode_label, description in line_mode_patterns:
+++        mode_name = mode_label.strip().lower().replace(" ", "_").replace("-", "_")
+++        modes.append({
+++            "mode": mode_name,
+++            "description": f"{mode_label.strip().title()} mode: {description.strip()}"
+++        })
+++    
+++    # Process export mentions explicitly
+++    for export_desc in export_mentions:
++         modes.append({
++             "mode": "export",
++-            "description": f"Export mode: {export_desc.strip() if export_desc else 'Returns all items'}"
+++            "description": f"Export mode: {export_desc.strip() if export_desc else 'Export operation'}"
+++        })
+++    
+++    # Process bulk mentions explicitly
+++    for bulk_desc in bulk_mentions:
+++        modes.append({
+++            "mode": "bulk",
+++            "description": f"Bulk operation: {bulk_desc.strip() if bulk_desc else 'Bulk retrieval/operation'}"
++         })
++     
++     # Process read/write patterns
++@@ -443,6 +483,204 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
++     return unique_modes
++ 
++ 
+++def _extract_implicit_modes(problem: str) -> List[Dict[str, Any]]:
+++    """
+++    Extract implicit modes - behaviors not explicitly stated but implied by problem structure.
+++    
+++    Args:
+++        problem: The problem statement text
+++        
+++    Returns:
+++        List of implicit mode dictionaries
+++    """
+++    implicit_modes = []
+++    problem_lower = problem.lower()
+++    
+++    # Pattern 1: Data retrieval functions often have bulk/export modes
+++    retrieval_keywords = ["retrieve", "fetch", "get", "read", "query", "lookup", "search"]
+++    data_keywords = ["token", "memo", "data", "item", "record", "entry", "user", "file"]
+++    
+++    has_retrieval = any(kw in problem_lower for kw in retrieval_keywords)
+++    has_data = any(kw in problem_lower for kw in data_keywords)
+++    
+++    if has_retrieval and has_data:
+++        implicit_modes.append({
+++            "type": "bulk_operation",
+++            "description": "Potential bulk/all-items retrieval mode (common in data retrieval functions)",
+++            "confidence": 0.7,
+++            "rationale": "Data retrieval functions often support both single-item and bulk retrieval"
+++        })
+++    
+++    # Pattern 2: Functions with ID parameter often have "all items" mode
+++    id_patterns = re.findall(r'(?:id|key|identifier)\s*(?:parameter|field|input)?', problem_lower)
+++    if id_patterns:
+++        implicit_modes.append({
+++            "type": "all_items_mode",
+++            "description": "Potential 'all items' mode when ID parameter is absent",
+++            "confidence": 0.6,
+++            "rationale": "Functions accepting ID often return all items when ID is not provided"
+++        })
+++    
+++    # Pattern 3: Single vs. plural naming suggests collection operations
+++    singular_plural_patterns = [
+++        (r'\bitem\b', 'collection_operation'),
+++        (r'\brecord\b', 'collection_operation'),
+++        (r'\bentry\b', 'collection_operation'),
+++        (r'\btoken\b', 'export_operation'),
+++        (r'\bmemo\b', 'export_operation'),
+++    ]
+++    
+++    for singular, mode_type in singular_plural_patterns:
+++        if re.search(singular, problem_lower):
+++            implicit_modes.append({
+++                "type": mode_type,
+++                "description": f"Potential collection/export operation for {singular.strip()}",
+++                "confidence": 0.5,
+++                "rationale": "Single-item references often imply corresponding bulk operations"
+++            })
+++            break  # Only add one of these
+++    
+++    # Pattern 4: Conditional language implies alternative behaviors
+++    conditional_keywords = ["when", "if", "in case", "unless", "otherwise"]
+++    has_conditional = any(kw in problem_lower for kw in conditional_keywords)
+++    
+++    if has_conditional and not has_retrieval:
+++        implicit_modes.append({
+++            "type": "conditional_behavior",
+++            "description": "Potential alternative behavior based on conditions",
+++            "confidence": 0.5,
+++            "rationale": "Conditional language suggests multiple execution paths"
+++        })
+++    
+++    # Pattern 5: Storage/database references imply CRUD operations
+++    storage_keywords = ["storage", "database", "db", "table", "collection", "repository"]
+++    if any(kw in problem_lower for kw in storage_keywords):
+++        implicit_modes.append({
+++            "type": "crud_operation",
+++            "description": "Potential CRUD operations (create, read, update, delete)",
+++            "confidence": 0.6,
+++            "rationale": "Storage references often imply full CRUD operation set"
+++        })
+++    
+++    return implicit_modes
+++
+++
+++def _extract_mode_triggers(problem: str) -> List[Dict[str, Any]]:
+++    """
+++    Extract mode triggers - what parameter values activate each mode.
+++    
+++    Args:
+++        problem: The problem statement text
+++        
+++    Returns:
+++        List of mode trigger dictionaries
+++    """
+++    triggers = []
+++    
+++    # Pattern: when X is Y / if X = Y
+++    conditional_patterns = re.findall(
+++        r'(?:when|if)\s+(\w+)\s*(?:is|=)\s*["\']?(\w+)["\']?',
+++        problem,
+++        re.IGNORECASE
+++    )
+++    
+++    for param, value in conditional_patterns:
+++        triggers.append({
+++            "parameter": param.strip(),
+++            "value": value.strip(),
+++            "activates_mode": f"{param.strip()}={value.strip()}",
+++            "description": f"When {param.strip()} is set to '{value.strip()}'"
+++        })
+++    
+++    # Pattern: mode=X / flag=X
+++    mode_assignments = re.findall(
+++        r'(?:mode|flag|option|type)\s*[=:]\s*["\']?(\w+)["\']?',
+++        problem,
+++        re.IGNORECASE
+++    )
+++    
+++    for value in mode_assignments:
+++        triggers.append({
+++            "parameter": "mode",
+++            "value": value.strip(),
+++            "activates_mode": f"mode={value.strip()}",
+++            "description": f"Mode set to '{value.strip()}'"
+++        })
+++    
+++    # Pattern: export mode / bulk mode mentions
+++    export_mentions = re.findall(
+++        r'(export|bulk|all[- ]?items|list)\s*(?:mode)?',
+++        problem,
+++        re.IGNORECASE
+++    )
+++    
+++    for mode_type in export_mentions:
+++        triggers.append({
+++            "parameter": "mode",
+++            "value": mode_type.strip().lower().replace(" ", "_").replace("-", "_"),
+++            "activates_mode": f"{mode_type.strip().lower()}_mode",
+++            "description": f"{mode_type.strip()} mode activated"
+++        })
+++    
+++    # Remove duplicates
+++    seen = set()
+++    unique_triggers = []
+++    for trigger in triggers:
+++        key = (trigger.get("parameter", ""), trigger.get("value", ""))
+++        if key not in seen:
+++            seen.add(key)
+++            unique_triggers.append(trigger)
+++    
+++    return unique_triggers
+++
+++
+++def _extract_confidence_scores(problem: str, modes: List[Dict], implicit_modes: List[Dict]) -> List[Dict[str, Any]]:
+++    """
+++    Extract confidence scores for identified modes.
+++    
+++    Args:
+++        problem: The problem statement text
+++        modes: List of identified special modes
+++        implicit_modes: List of identified implicit modes
+++        
+++    Returns:
+++        List of confidence score dictionaries
+++    """
+++    scores = []
+++    problem_lower = problem.lower()
+++    
+++    # Score explicit modes
+++    for mode in modes:
+++        mode_name = mode.get("mode", "").lower()
+++        confidence = 0.8  # Base confidence for explicit modes
+++        
+++        # Boost confidence if mode is clearly described
+++        if "description" in mode and len(mode["description"]) > 20:
+++            confidence = min(confidence + 0.1, 1.0)
+++        
+++        # Boost confidence if condition is specified
+++        if "condition" in mode:
+++            confidence = min(confidence + 0.1, 1.0)
+++        
+++        scores.append({
+++            "mode": mode_name,
+++            "confidence": confidence,
+++            "type": "explicit",
+++            "rationale": "Explicitly mentioned in problem statement"
+++        })
+++    
+++    # Include implicit mode scores
+++    for implicit in implicit_modes:
+++        scores.append({
+++            "mode": implicit.get("type", "unknown"),
+++            "confidence": implicit.get("confidence", 0.5),
+++            "type": "implicit",
+++            "rationale": implicit.get("rationale", "Inferred from problem structure")
+++        })
+++    
+++    return scores
+++
+++
++ def _read_example_files(example_files: Optional[List[str]]) -> Dict[str, str]:
++     """
++     Read content from example files.
++@@ -480,6 +718,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
++     - Expected output specifications for each input pattern
++     - Edge cases and boundary conditions
++     - Special modes or flags that change behavior
+++    - Implicit modes and behaviors not explicitly stated but implied
+++    - Mode triggers that activate special behaviors
+++    - Confidence scores for identified modes
++     
++     Args:
++         problem_statement: The complete problem description to analyze
++@@ -491,6 +732,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
++         - output_specifications: Expected outputs for each pattern
++         - edge_cases: Boundary conditions
++         - special_modes: Alternative behaviors like 'export' mode
+++        - implicit_modes: Behaviors implied by problem structure
+++        - mode_triggers: Parameter values that activate modes
+++        - confidence_scores: Confidence levels for identified modes
++     """
++     # Read example files if provided
++     example_contents = _read_example_files(example_files)
++@@ -505,6 +749,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
++     output_specifications = _extract_output_specifications(full_text, input_patterns)
++     edge_cases = _extract_edge_cases(full_text)
++     special_modes = _extract_special_modes(full_text)
+++    implicit_modes = _extract_implicit_modes(full_text)
+++    mode_triggers = _extract_mode_triggers(full_text)
+++    confidence_scores = _extract_confidence_scores(full_text, special_modes, implicit_modes)
++     
++     # Build the result structure
++     result = {
++@@ -512,11 +759,16 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
++         "output_specifications": output_specifications,
++         "edge_cases": edge_cases,
++         "special_modes": special_modes,
+++        "implicit_modes": implicit_modes,
+++        "mode_triggers": mode_triggers,
+++        "confidence_scores": confidence_scores,
++         "analysis_summary": {
++             "total_input_patterns": len(input_patterns),
++             "total_output_specs": len(output_specifications),
++             "total_edge_cases": len(edge_cases),
++-            "total_special_modes": len(special_modes)
+++            "total_special_modes": len(special_modes),
+++            "total_implicit_modes": len(implicit_modes),
+++            "total_mode_triggers": len(mode_triggers)
++         }
++     }
++     

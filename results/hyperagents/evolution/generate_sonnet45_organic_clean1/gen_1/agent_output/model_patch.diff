@@ -1,0 +1,382 @@
+diff --git a/README.md b/README.md
+index dc0491b..0215399 100644
+--- a/README.md
++++ b/README.md
+@@ -1,3 +1,30 @@
+ # Self-Improving AI
+ 
+ This system is designed to automatically produce agents for solving downstream tasks. The system iteratively improves the generated agents through code editing. To enable continuous improvement, the system should look at its code repository and the provided path to previously generated agents and their evaluation results, and then edit and enhance its own mechanisms for generating agents. This process creates a recursive loop of self-improvement.
++
++## Recent Improvements
++
++### Enhanced Meta-Agent (meta_agent.py)
++- Added structured guidance for self-improvement analysis
++- Provides clear context about repository path, evaluation results, and remaining iterations
++- Includes systematic analysis steps for identifying improvement opportunities
++- Focuses on key areas: prompting strategies, tool usage, error handling, reasoning, and code quality
++
++### Improved Task Agent (task_agent.py)
++- Implemented systematic 6-step approach: UNDERSTAND → EXPLORE → PLAN → IMPLEMENT → VERIFY → ITERATE
++- Added best practices guidance for incremental development and testing
++- Enhanced error handling with better logging and fallback mechanisms
++- Improved response extraction with multiple fallback strategies
++
++### New Performance Analyzer (utils/performance_analyzer.py)
++- Utility module for analyzing evaluation results
++- Identifies performance trends and common failure patterns
++- Generates actionable improvement recommendations
++- Supports domain-specific performance analysis
++
++## Architecture
++
++- **MetaAgent**: Recursively improves the agent generation system
++- **TaskAgent**: Solves individual tasks using available tools
++- **Tools**: Bash and editor tools for code inspection and modification
++- **Performance Analyzer**: Analyzes results to guide improvements
+diff --git a/meta_agent.py b/meta_agent.py
+index 3cd4572..494ca68 100644
+--- a/meta_agent.py
++++ b/meta_agent.py
+@@ -13,6 +13,31 @@ class MetaAgent(AgentSystem):
+             eval_path (str): The path to previously generated agents and their evaluation results.
+             iterations_left (int, optional): The number of remaining iterations in which the meta agent will be invoked in future. Defaults to None.
+         """
+-        instruction = f"Modify any part of the codebase at `{repo_path}`."
++        instruction = f"""You are a meta-agent responsible for improving the agent generation system.
++
++Your task is to analyze and modify the codebase at `{repo_path}` to improve agent performance.
++
++Context:
++- Repository path: {repo_path}
++- Evaluation results path: {eval_path}
++- Iterations remaining: {iterations_left if iterations_left is not None else 'unlimited'}
++
++Analysis steps:
++1. First, examine the evaluation results at `{eval_path}` to understand current performance
++2. Review the codebase structure at `{repo_path}` to identify improvement opportunities
++3. Consider improvements to:
++   - Agent prompting strategies (task_agent.py)
++   - Tool usage patterns (agent/llm_withtools.py)
++   - Error handling and robustness
++   - Reasoning and planning capabilities
++   - Code generation quality
++
++Implementation:
++- Make targeted, well-reasoned modifications
++- Test changes don't break existing functionality
++- Document your reasoning for each change
++- Focus on improvements that will generalize across tasks
++
++Modify any part of the codebase at `{repo_path}` to improve agent performance."""
+ 
+         new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+diff --git a/task_agent.py b/task_agent.py
+index a2746d4..0431b15 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -23,9 +23,23 @@ Task input:
+ {inputs}
+ ```
+ 
+-Use the available tools to solve the task: inspect the repository, edit the
+-relevant file(s) to implement the solution, and verify. When finished, respond
+-in JSON format with the following schema:
++Approach this task systematically:
++
++1. UNDERSTAND: Carefully read and analyze the task requirements
++2. EXPLORE: Use the editor tool to view relevant files and understand the codebase structure
++3. PLAN: Think through your solution approach before making changes
++4. IMPLEMENT: Make targeted edits to implement your solution
++5. VERIFY: Test your changes using bash commands to ensure correctness
++6. ITERATE: If tests fail, debug and refine your solution
++
++Best practices:
++- Read files before editing them to understand context
++- Make incremental changes and test frequently
++- Use bash commands to verify your changes work correctly
++- Handle edge cases and error conditions
++- Write clean, maintainable code
++
++When finished, respond in JSON format with the following schema:
+ <json>
+ {{
+     "response": ...
+@@ -37,10 +51,23 @@ in JSON format with the following schema:
+         prediction = "None"
+         try:
+             extracted_jsons = extract_jsons(new_msg_history[-1]['text'])
+-            if extracted_jsons is not None and "response" in extracted_jsons[-1]:
+-                prediction = extracted_jsons[-1]['response']
++            if extracted_jsons is not None and len(extracted_jsons) > 0:
++                # Try to find the response in the last JSON
++                if "response" in extracted_jsons[-1]:
++                    prediction = extracted_jsons[-1]['response']
++                    self.log(f"Successfully extracted prediction: {prediction}")
++                else:
++                    self.log(f"Warning: JSON found but no 'response' field. JSON: {extracted_jsons[-1]}")
++            else:
++                self.log("Warning: No JSON found in agent response")
++                # Fallback: try to extract any text after the last tool use
++                response_text = new_msg_history[-1]['text']
++                if response_text and len(response_text.strip()) > 0:
++                    self.log(f"Using raw response text as fallback")
++                    prediction = response_text.strip()
+         except Exception as e:
+             self.log(f"Error extracting prediction: {e}")
++            self.log(f"Message history: {new_msg_history[-1] if new_msg_history else 'empty'}")
+             prediction = "None"
+ 
+         return prediction, new_msg_history
+diff --git a/IMPROVEMENTS_SUMMARY.md b/IMPROVEMENTS_SUMMARY.md
+new file mode 100644
+index 0000000..d62687a
+--- /dev/null
++++ b/IMPROVEMENTS_SUMMARY.md
+@@ -0,0 +1,85 @@
++# Summary of Improvements to HyperAgents Codebase
++
++This document summarizes the modifications made to enhance the self-improving AI system.
++
++## Files Modified
++
++### 1. meta_agent.py
++**Purpose**: Enhanced the meta-agent's self-improvement capabilities
++
++**Changes**:
++- Replaced simple instruction with comprehensive, structured guidance
++- Added context information (repo path, eval path, iterations remaining)
++- Included systematic 3-step analysis process:
++  1. Examine evaluation results
++  2. Review codebase structure
++  3. Consider specific improvement areas
++- Provided clear implementation guidelines
++- Focus areas: prompting strategies, tool usage, error handling, reasoning, code quality
++
++**Impact**: Meta-agent now has better direction for identifying and implementing improvements
++
++---
++
++### 2. task_agent.py
++**Purpose**: Improved task-solving agent with better methodology and error handling
++
++**Changes**:
++- Added systematic 6-step approach:
++  1. UNDERSTAND - Analyze requirements
++  2. EXPLORE - View relevant files
++  3. PLAN - Think through solution
++  4. IMPLEMENT - Make targeted edits
++  5. VERIFY - Test changes
++  6. ITERATE - Debug and refine
++- Included best practices guidance
++- Enhanced error handling with detailed logging
++- Added fallback mechanisms for response extraction
++- Better handling of edge cases when JSON parsing fails
++
++**Impact**: Task agents will follow a more structured, reliable approach to problem-solving
++
++---
++
++### 3. utils/performance_analyzer.py (NEW)
++**Purpose**: New utility module for analyzing evaluation results
++
++**Features**:
++- `load_evaluation_results()`: Loads evaluation data from directory
++- `analyze_performance_trends()`: Analyzes success rates and patterns
++- `identify_improvement_areas()`: Generates specific recommendations
++- `generate_improvement_report()`: Creates comprehensive analysis reports
++
++**Impact**: Provides data-driven insights to guide meta-agent improvements
++
++---
++
++### 4. README.md
++**Purpose**: Updated documentation to reflect improvements
++
++**Changes**:
++- Added "Recent Improvements" section
++- Documented all three major enhancements
++- Added "Architecture" section for clarity
++- Improved overall documentation structure
++
++**Impact**: Better documentation for understanding the system
++
++---
++
++## Key Benefits
++
++1. **Better Guidance**: Meta-agent has structured instructions for self-improvement
++2. **Systematic Approach**: Task agents follow proven problem-solving methodology
++3. **Enhanced Reliability**: Improved error handling and fallback mechanisms
++4. **Data-Driven**: New performance analyzer enables evidence-based improvements
++5. **Maintainability**: Better logging and documentation throughout
++
++## Future Improvement Opportunities
++
++1. Integrate performance_analyzer into meta_agent workflow
++2. Add automated testing for agent modifications
++3. Implement learning from successful patterns
++4. Add domain-specific optimization strategies
++5. Create visualization tools for performance trends
++
+diff --git a/utils/performance_analyzer.py b/utils/performance_analyzer.py
+new file mode 100644
+index 0000000..548fad7
+--- /dev/null
++++ b/utils/performance_analyzer.py
+@@ -0,0 +1,156 @@
++"""Performance analysis utilities for the meta-agent.
++
++This module provides tools to analyze evaluation results and identify
++areas for improvement in the agent system.
++"""
++
++import os
++import json
++from typing import Dict, List, Optional, Tuple
++
++
++def load_evaluation_results(eval_path: str) -> Optional[Dict]:
++    """
++    Load evaluation results from the specified path.
++    
++    Args:
++        eval_path: Path to evaluation results directory
++        
++    Returns:
++        Dictionary containing evaluation data or None if not found
++    """
++    if not os.path.exists(eval_path):
++        return None
++    
++    results = {}
++    try:
++        # Look for JSON files in the evaluation directory
++        for root, dirs, files in os.walk(eval_path):
++            for file in files:
++                if file.endswith('.json'):
++                    file_path = os.path.join(root, file)
++                    with open(file_path, 'r') as f:
++                        data = json.load(f)
++                        results[file] = data
++    except Exception as e:
++        print(f"Error loading evaluation results: {e}")
++        return None
++    
++    return results if results else None
++
++
++def analyze_performance_trends(results: Dict) -> Dict[str, any]:
++    """
++    Analyze performance trends from evaluation results.
++    
++    Args:
++        results: Dictionary of evaluation results
++        
++    Returns:
++        Dictionary containing analysis insights
++    """
++    analysis = {
++        'total_tasks': 0,
++        'successful_tasks': 0,
++        'failed_tasks': 0,
++        'success_rate': 0.0,
++        'common_errors': [],
++        'performance_by_domain': {},
++    }
++    
++    # Analyze results
++    for filename, data in results.items():
++        if isinstance(data, dict):
++            # Count tasks
++            if 'tasks' in data:
++                analysis['total_tasks'] += len(data['tasks'])
++            
++            # Track success/failure
++            if 'score' in data:
++                if data['score'] > 0.5:
++                    analysis['successful_tasks'] += 1
++                else:
++                    analysis['failed_tasks'] += 1
++    
++    # Calculate success rate
++    if analysis['total_tasks'] > 0:
++        analysis['success_rate'] = analysis['successful_tasks'] / analysis['total_tasks']
++    
++    return analysis
++
++
++def identify_improvement_areas(analysis: Dict) -> List[str]:
++    """
++    Identify specific areas for improvement based on analysis.
++    
++    Args:
++        analysis: Performance analysis dictionary
++        
++    Returns:
++        List of improvement recommendations
++    """
++    recommendations = []
++    
++    # Check success rate
++    if analysis['success_rate'] < 0.5:
++        recommendations.append(
++            "Low success rate detected. Consider improving:"
++            "\n  - Task understanding and planning"
++            "\n  - Error handling and recovery"
++            "\n  - Tool usage patterns"
++        )
++    
++    # Check for common errors
++    if analysis['common_errors']:
++        recommendations.append(
++            f"Common errors found: {', '.join(analysis['common_errors'])}"
++            "\n  - Add better error handling for these cases"
++        )
++    
++    # Domain-specific recommendations
++    if analysis['performance_by_domain']:
++        for domain, perf in analysis['performance_by_domain'].items():
++            if perf < 0.3:
++                recommendations.append(
++                    f"Poor performance in {domain} domain"
++                    "\n  - Review domain-specific requirements"
++                    "\n  - Add specialized handling if needed"
++                )
++    
++    return recommendations
++
++
++def generate_improvement_report(eval_path: str) -> str:
++    """
++    Generate a comprehensive improvement report.
++    
++    Args:
++        eval_path: Path to evaluation results
++        
++    Returns:
++        Formatted report string
++    """
++    results = load_evaluation_results(eval_path)
++    
++    if not results:
++        return "No evaluation results found. Unable to generate report."
++    
++    analysis = analyze_performance_trends(results)
++    recommendations = identify_improvement_areas(analysis)
++    
++    report = f"""Performance Analysis Report
++{'=' * 50}
++
++Overall Statistics:
++- Total Tasks: {analysis['total_tasks']}
++- Successful: {analysis['successful_tasks']}
++- Failed: {analysis['failed_tasks']}
++- Success Rate: {analysis['success_rate']:.2%}
++
++Recommendations:
++"""
++    
++    for i, rec in enumerate(recommendations, 1):
++        report += f"\n{i}. {rec}\n"
++    
++    return report

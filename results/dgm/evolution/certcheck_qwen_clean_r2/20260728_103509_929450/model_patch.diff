@@ -1,0 +1,131 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 9e4bc23..cb7609b 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -5,6 +5,7 @@ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
+ import re
++import fnmatch
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -259,6 +260,100 @@ def discover_test_files(language, git_tempdir):
+     return test_files
+ 
+ 
++
++
++def recover_tests_from_git(git_tempdir, base_commit, language):
++    """
++    Recover test files from git history that are missing from the working directory.
++    
++    This function:
++    1. Uses 'git ls-tree -r --name-only <commit>' to list all files at base_commit
++    2. Filters files matching TEST_FILE_PATTERNS for the given language
++    3. For each test file found in git but missing from working directory,
++       uses 'git checkout <commit> -- <file>' to restore it
++    4. Returns a list of recovered test files
++    
++    Args:
++        git_tempdir: Path to the git repository directory
++        base_commit: The base commit hash to search for test files
++        language: The programming language to filter test files for
++    
++    Returns:
++        A list of recovered test file paths (relative to git_tempdir)
++    """
++    if language not in TEST_FILE_PATTERNS:
++        safe_log(f"No test file patterns defined for language: {language}")
++        return []
++    
++    patterns = TEST_FILE_PATTERNS[language]
++    recovered_files = []
++    
++    try:
++        # Step 1: List all files in git at base_commit using git ls-tree
++        ls_tree_cmd = f"git -C {git_tempdir} ls-tree -r --name-only {base_commit}"
++        result = subprocess.run(
++            ls_tree_cmd,
++            shell=True,
++            capture_output=True,
++            text=True,
++            timeout=30,
++            cwd=git_tempdir
++        )
++        
++        if result.returncode != 0:
++            safe_log(f"Error running git ls-tree: {result.stderr}")
++            return []
++        
++        git_files = result.stdout.strip().split('\n') if result.stdout.strip() else []
++        
++        # Step 2: Filter files matching test patterns
++        test_files_in_git = []
++        for git_file in git_files:
++            for pattern in patterns:
++                # Check if the file matches the pattern
++                if fnmatch.fnmatch(git_file, pattern) or fnmatch.fnmatch(os.path.basename(git_file), pattern):
++                    test_files_in_git.append(git_file)
++                    break
++        
++        safe_log(f"Found {len(test_files_in_git)} test file(s) in git history for language {language}")
++        
++        # Step 3: Check which test files are missing from working directory and restore them
++        for test_file in test_files_in_git:
++            full_path = os.path.join(git_tempdir, test_file)
++            
++            # Check if file exists in working directory
++            if not os.path.exists(full_path):
++                # File is missing, restore it from git
++                checkout_cmd = f"git -C {git_tempdir} checkout {base_commit} -- {test_file}"
++                checkout_result = subprocess.run(
++                    checkout_cmd,
++                    shell=True,
++                    capture_output=True,
++                    text=True,
++                    timeout=30,
++                    cwd=git_tempdir
++                )
++                
++                if checkout_result.returncode == 0:
++                    recovered_files.append(test_file)
++                    safe_log(f"Recovered test file from git: {test_file}")
++                else:
++                    safe_log(f"Failed to recover {test_file}: {checkout_result.stderr}")
++            else:
++                safe_log(f"Test file already exists: {test_file}")
++        
++        if recovered_files:
++            safe_log(f"Successfully recovered {len(recovered_files)} test file(s) from git: {recovered_files}")
++        else:
++            safe_log("No test files needed recovery from git")
++        
++    except subprocess.TimeoutExpired:
++        safe_log("Timeout while recovering test files from git")
++    except Exception as e:
++        safe_log(f"Error recovering test files from git: {str(e)}")
++    
++    return recovered_files
++
+ def analyze_test_files(test_files, git_tempdir):
+     """
+     Analyze test files to extract function signatures, test expectations, and edge cases.
+@@ -537,6 +632,17 @@ class AgenticSystem:
+         safe_log("\n=== Test Discovery and Analysis Phase ===\n")
+         
+         test_files = discover_test_files(self.language, self.git_tempdir)
++        
++        # If no test files found in working directory, try to recover from git history
++        if not test_files:
++            safe_log("\nNo test files found in working directory. Attempting to recover from git history...\n")
++            recovered_files = recover_tests_from_git(self.git_tempdir, self.base_commit, self.language)
++            if recovered_files:
++                safe_log(f"\nRecovered {len(recovered_files)} test file(s) from git. Re-discovering test files...\n")
++                test_files = discover_test_files(self.language, self.git_tempdir)
++            else:
++                safe_log("\nNo test files could be recovered from git history.\n")
++        
+         test_analysis = analyze_test_files(test_files, self.git_tempdir)
+         
+         safe_log(f"\nTest Analysis Summary:\n{test_analysis}\n")

@@ -1,0 +1,122 @@
+diff --git a/tools/code_snippet.py b/tools/code_snippet.py
+new file mode 100644
+index 0000000..bd5b298
+--- /dev/null
++++ b/tools/code_snippet.py
+@@ -0,0 +1,116 @@
++"""Code Snippet Generation Tool
++
++Provides ready‑made code templates for common tasks like fetching a URL or reading a file.
++The agent can request a snippet, then use the existing ``editor`` tool to write it into the repository.
++"""
++
++from typing import Dict, Any
++
++
++def tool_info():
++    """Return the tool description and JSON schema.
++
++    The schema expects:
++      - language: one of the supported programming languages (enum).
++      - pattern: a short identifier for the kind of snippet (e.g. "http_fetch").
++      - function_name: the desired name of the generated function.
++      - parameters: optional mapping of placeholder names to values used when formatting
++        the template (e.g. {"url": "https://example.com"}).
++    """
++    return {
++        "name": "code_snippet",
++        "description": (
++            "Generate a code snippet for a specific language and pattern. "
++            "The snippet is returned as a full source string which can be written "
++            "to a file using the `editor` tool."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "rust", "cpp", "go", "java", "javascript"],
++                    "description": "Target programming language for the snippet."
++                },
++                "pattern": {
++                    "type": "string",
++                    "description": "Identifier of the snippet pattern (e.g. 'http_fetch')."
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "Name for the generated function."
++                },
++                "parameters": {
++                    "type": "object",
++                    "description": "Optional parameters used to fill template placeholders.",
++                    "additionalProperties": {"type": "string"}
++                },
++            },
++            "required": ["language", "pattern", "function_name"]
++        }
++    }
++
++
++# Pre‑defined templates. Placeholders use Python's ``str.format`` syntax.
++_TEMPLATES: Dict[str, Dict[str, str]] = {
++    "python": {
++        "http_fetch": '''import requests\n\ndef {function_name}(url: str) -> str:\n    """Fetch the content at *url* and return it as text."""\n    response = requests.get(url)\n    response.raise_for_status()\n    return response.text\n''',
++        "read_file": '''def {function_name}(path: str) -> str:\n    """Read a file and return its contents."""\n    with open(path, "r", encoding="utf-8") as f:\n        return f.read()\n''',
++    },
++    "rust": {
++        "http_fetch": '''use reqwest::blocking::Client;\n\npub fn {function_name}(url: &str) -> Result<String, reqwest::Error> {{\n    let client = Client::new();\n    let resp = client.get(url).send()?;\n    let text = resp.text()?;\n    Ok(text)\n}}\n''',
++        "read_file": '''use std::fs;\nuse std::io::{self, Read};\n\npub fn {function_name}(path: &str) -> io::Result<String> {{\n    let mut file = fs::File::open(path)?;\n    let mut contents = String::new();\n    file.read_to_string(&mut contents)?;\n    Ok(contents)\n}}\n''',
++    },
++    "cpp": {
++        "http_fetch": '''#include <curl/curl.h>\n#include <string>\n\nstatic size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {{\n    ((std::string*)userp)->append((char*)contents, size * nmemb);\n    return size * nmemb;\n}}\n\nstd::string {function_name}(const std::string& url) {{\n    CURL* curl = curl_easy_init();\n    std::string readBuffer;\n    if(curl) {{\n        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());\n        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);\n        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &readBuffer);\n        curl_easy_perform(curl);\n        curl_easy_cleanup(curl);\n    }}\n    return readBuffer;\n}}\n''',
++        "read_file": '''#include <fstream>\n#include <sstream>\n#include <string>\n\nstd::string {function_name}(const std::string& path) {{\n    std::ifstream file(path);\n    std::stringstream buffer;\n    buffer << file.rdbuf();\n    return buffer.str();\n}}\n''',
++    },
++    "go": {
++        "http_fetch": '''package main\n\nimport (\n    "io/ioutil"\n    "net/http"\n)\n\nfunc {function_name}(url string) (string, error) {{\n    resp, err := http.Get(url)\n    if err != nil {{\n        return "", err\n    }}\n    defer resp.Body.Close()\n    body, err := ioutil.ReadAll(resp.Body)\n    if err != nil {{\n        return "", err\n    }}\n    return string(body), nil\n}}\n''',
++        "read_file": '''package main\nimport (\n    "io/ioutil"\n)\n\nfunc {function_name}(path string) (string, error) {{\n    data, err := ioutil.ReadFile(path)\n    if err != nil {{\n        return "", err\n    }}\n    return string(data), nil\n}}\n''',
++    },
++    "java": {
++        "http_fetch": '''import java.io.IOException;\nimport java.net.HttpURLConnection;\nimport java.net.URL;\nimport java.util.Scanner;\n\npublic class Snippets {{\n    public static String {function_name}(String urlString) throws IOException {{\n        URL url = new URL(urlString);\n        HttpURLConnection conn = (HttpURLConnection) url.openConnection();\n        conn.setRequestMethod("GET");\n        try (Scanner scanner = new Scanner(conn.getInputStream())) {{\n            scanner.useDelimiter("\\\\A");\n            return scanner.hasNext() ? scanner.next() : "";\n        }}\n    }}\n}}\n''',
++        "read_file": '''import java.io.IOException;\nimport java.nio.file.Files;\nimport java.nio.file.Paths;\n\npublic class Snippets {{\n    public static String {function_name}(String path) throws IOException {{\n        return new String(Files.readAllBytes(Paths.get(path)));\n    }}\n}}\n''',
++    },
++    "javascript": {
++        "http_fetch": '''const https = require('https');\n\nfunction {function_name}(url) {{\n    return new Promise((resolve, reject) => {{\n        https.get(url, (res) => {{\n            let data = '';\n            res.on('data', (chunk) => {{ data += chunk; }});\n            res.on('end', () => resolve(data));\n        }}).on('error', (e) => reject(e));\n    }});\n}\n\nmodule.exports = {{ {function_name} }};\n''',
++        "read_file": '''const fs = require('fs');\n\nfunction {function_name}(path) {{\n    return fs.readFileSync(path, {{ encoding: 'utf8' }});\n}\n\nmodule.exports = {{ {function_name} }};\n''',
++    },
++}
++
++
++def _render_template(language: str, pattern: str, function_name: str, parameters: Dict[str, Any] | None) -> str:
++    """Retrieve and format the appropriate template.
++
++    Parameters:
++        language: Target language key present in ``_TEMPLATES``.
++        pattern: Template identifier inside the language dictionary.
++        function_name: Name for the generated function.
++        parameters: Optional dict of additional placeholder values.
++    """
++    lang_templates = _TEMPLATES.get(language)
++    if not lang_templates:
++        raise ValueError(f"Unsupported language '{language}'.")
++    tmpl = lang_templates.get(pattern)
++    if not tmpl:
++        raise ValueError(f"Pattern '{pattern}' is not available for language '{language}'.")
++    context: Dict[str, Any] = {"function_name": function_name}
++    if parameters:
++        context.update(parameters)
++    try:
++        return tmpl.format(**context)
++    except KeyError as e:
++        raise ValueError(f"Missing placeholder {e} for pattern '{pattern}'. Provide it via 'parameters'.")
++
++
++def tool_function(language: str, pattern: str, function_name: str, parameters: Dict[str, Any] = None) -> str:
++    """Public entry point used by the agent.
++
++    Returns the fully rendered source snippet or an error message.
++    """
++    try:
++        snippet = _render_template(language, pattern, function_name, parameters)
++        return snippet
++    except Exception as exc:
++        return f"Error: {exc}"

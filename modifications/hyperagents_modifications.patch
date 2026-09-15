@@ -1,0 +1,749 @@
+diff --git a/.gitignore b/.gitignore
+index 3880247..4916d09 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,2 +1,5 @@
+ outputs/
+ outputs_os/
++
++__pycache__/
++*.pyc
+diff --git a/Dockerfile b/Dockerfile
+index cf13348..81e73e7 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,161 +1,11 @@
+-# Use an official Python runtime as the base image
+-# FROM python:3.12-slim
+-# Base image with GPU support
+-# FROM nvidia/cuda:12.4.1-devel-ubuntu22.04
+-FROM nvidia/cuda:13.0.0-devel-ubuntu22.04
+-
+-# Set CUDA and NVIDIA library paths
+-ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/lib64:/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/lib:${LD_LIBRARY_PATH}
+-
+-RUN ldconfig
+-
+-# Prevent interactive prompts during package installation
+-ENV DEBIAN_FRONTEND=noninteractive
+-ENV TZ=America/Los_Angeles
+-
+-# Set environment variables for headless rendering with EGL
+-ENV PYOPENGL_PLATFORM=egl
+-ENV DISPLAY=:99
+-
+-RUN echo 'APT::Sandbox::User "root";' | tee -a /etc/apt/apt.conf.d/10sandbox
+-
+-# Install software-properties-common first to enable adding PPAs
++# Minimal meta-agent image for the polyglot domain.
++# Replaces the upstream CUDA/torch/balrog/genesis image, which is irrelevant here.
++FROM python:3.12-slim
++ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1
+ RUN apt-get update && apt-get install -y --no-install-recommends \
+-    software-properties-common \
++    git ripgrep curl ca-certificates procps build-essential \
+     && rm -rf /var/lib/apt/lists/*
+-
+-# Add deadsnakes PPA for Python 3.12
+-RUN add-apt-repository ppa:deadsnakes/ppa -y
+-
+-# Install system-level dependencies, including Python 3.12
+-RUN apt-get update && apt-get install -y --no-install-recommends \
+-    build-essential \
+-    cmake \
+-    ninja-build \
+-    pkg-config \
+-    bison \
+-    flex \
+-    libncurses5-dev \
+-    libncursesw5-dev \
+-    zlib1g-dev \
+-    libbz2-dev \
+-    liblzma-dev \
+-    git \
+-    wget \
+-    unzip \
+-    ca-certificates \
+-    python3.12 \
+-    python3.12-dev \
+-    python3.12-venv \
+-    libgl1 \
+-    libglu1-mesa \
+-    mesa-utils \
+-    libglib2.0-0 \
+-    libsm6 \
+-    libxext6 \
+-    libxrender1 \
+-    libegl1-mesa \
+-    libegl1-mesa-dev \
+-    libgles2-mesa-dev \
+-    libosmesa6-dev \
+-    libglfw3 \
+-    libglfw3-dev \
+-    xvfb \
+-    && rm -rf /var/lib/apt/lists/*
+-
+-# Set Python 3.12 as the default python3 and python
+-RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1 && \
+-    update-alternatives --install /usr/bin/python python /usr/bin/python3.12 1
+-
+-# Install pip for Python 3.12
+-RUN wget https://bootstrap.pypa.io/get-pip.py && \
+-    python3.12 get-pip.py && \
+-    rm get-pip.py
+-
+-
+-
+-# --- Robust runtime fix for libcuda.so (covers /usr/lib64 and RO mounts) ---
+-RUN cat > /usr/local/bin/fix-cuda.sh <<'BASH' && chmod +x /usr/local/bin/fix-cuda.sh
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-candidates=(
+-  /usr/local/nvidia/lib64
+-  /usr/lib/x86_64-linux-gnu
+-  /lib/x86_64-linux-gnu
+-  /usr/lib64
+-  /usr/lib/wsl/lib
+-)
+-
+-found_lib=""
+-for d in "${candidates[@]}"; do
+-  if [ -e "$d/libcuda.so.1" ]; then
+-    found_lib="$d/libcuda.so.1"
+-    break
+-  fi
+-done
+-
+-# As a last resort, ask the loader cache
+-if [ -z "$found_lib" ]; then
+-  if path=$(ldconfig -p | awk '/libcuda\.so\.1/{print $NF; exit}'); then
+-    found_lib="$path"
+-  fi
+-fi
+-
+-if [ -n "$found_lib" ]; then
+-  target_dir="$(dirname "$found_lib")"
+-  # If we can write next to libcuda.so.1, create the symlink there; else use /usr/local/lib
+-  if [ -w "$target_dir" ]; then
+-    [ -e "$target_dir/libcuda.so" ] || ln -s "$found_lib" "$target_dir/libcuda.so"
+-    echo "$target_dir" > /etc/ld.so.conf.d/nvidia.conf
+-  else
+-    mkdir -p /usr/local/lib
+-    [ -e /usr/local/lib/libcuda.so ] || ln -s "$found_lib" /usr/local/lib/libcuda.so
+-    echo "/usr/local/lib" > /etc/ld.so.conf.d/nvidia.conf
+-  fi
+-  ldconfig || true
+-fi
+-
+-# diagnostics (non-fatal)
+-ldconfig -p | grep -E 'libcuda\.so(\.1)?' || true
+-for d in "${candidates[@]}" /usr/local/lib; do
+-  [ -d "$d" ] && ls -l "$d"/libcuda.so* 2>/dev/null || true
+-done
+-
+-exec "$@"
+-BASH
+-# --- End of libcuda.so fix ---
+-
+-
+-
+-# Set the working directory inside the container
+ WORKDIR /hyperagents
+-
+-# Copy the entire repository into the container
+ COPY . .
+-
+-# Install Python dependencies
+-RUN pip install --no-cache-dir -r requirements.txt
+-
+-# Install proofgrader for imo_proof domain
+-RUN pip install -e proofgrader_repo
+-
+-# Download things for balrog domains
+-RUN python -m domains.balrog.scripts.post_install
+-
+-# For Genesis: install PyTorch with CUDA support
+-# First check the Cuda version: nvidia-smi
+-# If Cuda version is 11.8:
+-# RUN pip install --no-cache-dir torch==2.1.0 torchvision==0.16.0 --index-url https://download.pytorch.org/whl/cu118
+-# If Cuda version is 12.1:
+-# RUN pip install --no-cache-dir torch==2.1.0 torchvision==0.16.0 --index-url https://download.pytorch.org/whl/cu121
+-# If Cuda version is 12.4:
+-# RUN pip install --no-cache-dir torch==2.6.0 torchvision==0.21.0 --index-url  https://download.pytorch.org/whl/cu124
+-# If Cuda version is 13.0:
+-RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+-
+-# Ensure the libcuda symlink fix runs before your command
+-ENTRYPOINT ["/usr/local/bin/fix-cuda.sh"]
+-
+-# Keep the container running by default
++RUN pip install --no-cache-dir -r requirements.txt pytest
+ CMD ["tail", "-f", "/dev/null"]
+diff --git a/agent/llm.py b/agent/llm.py
+index b8ba343..4735640 100644
+--- a/agent/llm.py
++++ b/agent/llm.py
+@@ -5,6 +5,7 @@ import requests
+ import litellm
+ from dotenv import load_dotenv
+ import json
++import re
+ 
+ load_dotenv()
+ 
+@@ -25,8 +26,22 @@ GEMINI_3_MODEL = "gemini/gemini-3-pro-preview"
+ GEMINI_MODEL = "gemini/gemini-2.5-pro"
+ GEMINI_FLASH_MODEL = "gemini/gemini-2.5-flash"
+ 
++# Ollama Cloud (ollama.com/v1) — OpenAI-compatible endpoint + API key for the
++# self-hosted models. Routed via litellm's openai provider with a custom
++# api_base/api_key (see get_response_from_llm). HyperAgents uses TEXT-based tool calling
++# (<json> blocks parsed by regex), so no native function-calling support is required.
++OLLAMA_API_BASE = "https://ollama.com/v1"
++OLLAMA_GPTOSS_MODEL = "openai/gpt-oss:120b-cloud"
++OLLAMA_QWEN_MODEL = "openai/qwen3.5:397b-cloud"
++OLLAMA_DEEPSEEK_MODEL = "openai/deepseek-v4-pro"  # DeepSeek V4 Pro via ollama cloud (bare name, no -cloud tag)
++_OLLAMA_MODELS = {OLLAMA_GPTOSS_MODEL, OLLAMA_QWEN_MODEL, OLLAMA_DEEPSEEK_MODEL}
++
+ litellm.drop_params=True
+ 
++
++def _is_ollama_model(model: str) -> bool:
++    return model in _OLLAMA_MODELS or model.endswith("-cloud")
++
+ @backoff.on_exception(
+     backoff.expo,
+     (requests.exceptions.RequestException, json.JSONDecodeError, KeyError),
+@@ -39,6 +54,7 @@ def get_response_from_llm(
+     temperature: float = 0.0,
+     max_tokens: int = MAX_TOKENS,
+     msg_history=None,
++    tools=None,
+ ) -> Tuple[str, list, dict]:
+     if msg_history is None:
+         msg_history = []
+@@ -57,9 +73,15 @@ def get_response_from_llm(
+         "messages": new_msg_history,
+     }
+ 
+-    # GPT-5 and GPT-5-mini only support default temperature (1), skip it
+-    # GPT-5.2 supports temperature
+-    if model in ["openai/gpt-5", "openai/gpt-5-mini"]:
++    # Some models deprecate/reject the temperature param: GPT-5 & GPT-5-mini
++    # (only default temperature 1; GPT-5.2 still supports it), and the newer
++    # Claude models (Sonnet 5, Opus 4.8) return 400 "temperature is deprecated
++    # for this model". Skip temperature for all of these.
++    if (
++        model in ["openai/gpt-5", "openai/gpt-5-mini"]
++        or "claude-sonnet-5" in model
++        or "claude-opus-4-8" in model
++    ):
+         pass  # Don't set temperature
+     else:
+         completion_kwargs["temperature"] = temperature
+@@ -74,9 +96,122 @@ def get_response_from_llm(
+         else:
+             completion_kwargs["max_tokens"] = max_tokens
+ 
+-    response = litellm.completion(**completion_kwargs)
+-    response_text = response['choices'][0]['message']['content']  # pyright: ignore
+-    new_msg_history.append({"role": "assistant", "content": response['choices'][0]['message']['content']})
++    # Pass NATIVE tool schemas ONLY to native-tool-calling models (gpt-oss/qwen via
++    # ollama), which don't reliably follow a text protocol. Claude/Anthropic models
++    # use HyperAgents' ORIGINAL pure-TEXT <json> protocol (the tool-use system prompt
++    # describes the tools; the model emits <json> blocks parsed by regex) -- this is
++    # the upstream/paper setup for Claude. Handing Claude native tools (unforced) lets
++    # it opt out of tool use and reply with text (ask for clarification / raise a
++    # concern) on the bare meta prompt, so the agent loop exits without editing.
++    if tools and _is_ollama_model(model):
++        completion_kwargs["tools"] = tools
++
++    # Route ollama.com cloud models to the OpenAI-compatible endpoint with the API key.
++    if _is_ollama_model(model):
++        completion_kwargs["api_base"] = OLLAMA_API_BASE
++        completion_kwargs["api_key"] = os.getenv("OLLAMA_API_KEY")
++        completion_kwargs["extra_body"] = {
++            "reasoning_effort": os.getenv("OLLAMA_REASONING_EFFORT", "low")
++        }
++
++    # Prompt caching (Anthropic/Claude): the agentic loops (llm_withtools) re-send the whole growing
++    # conversation every turn (O(N^2) input). Marking a cache breakpoint on the LAST message caches the
++    # conversation prefix, so each subsequent turn re-reads it at ~10% of input cost instead of full price
++    # (Anthropic auto-matches the longest cached prefix). Purely a BILLING optimization -- it does NOT change
++    # the model's outputs. litellm forwards `cache_control` to the Anthropic API. Disable with
++    # HYPERAGENTS_DISABLE_PROMPT_CACHE=1 for exact-token replication of the pre-caching runs.
++    if (not os.getenv("HYPERAGENTS_DISABLE_PROMPT_CACHE")
++            and ("claude" in model or "anthropic" in model)):
++        cached = [dict(m) for m in completion_kwargs["messages"]]
++        if cached and isinstance(cached[-1].get("content"), str):
++            cached[-1] = {
++                **cached[-1],
++                "content": [{
++                    "type": "text",
++                    "text": cached[-1]["content"],
++                    "cache_control": {"type": "ephemeral"},
++                }],
++            }
++        completion_kwargs["messages"] = cached
++
++    # gpt-oss via ollama intermittently returns an empty response; retry a few times.
++    response_text = ""
++    _attempts = 5 if _is_ollama_model(model) else 1
++    for _attempt in range(_attempts):
++        response = litellm.completion(**completion_kwargs)
++        # Prompt-cache usage log (one line per LLM call). `read` = tokens served from cache (~10% cost);
++        # `write` = tokens written to cache (~125% cost); grep the run logs for "[promptcache]" to see the
++        # hit rate / savings. Guarded so it never breaks a call.
++        try:
++            _u = response.get('usage') if isinstance(response, dict) else getattr(response, 'usage', None)
++            if _u is not None:
++                _g = lambda k: (_u.get(k) if isinstance(_u, dict) else getattr(_u, k, None))
++                print(f"[promptcache] input={_g('prompt_tokens')} write={_g('cache_creation_input_tokens')} "
++                      f"read={_g('cache_read_input_tokens')} output={_g('completion_tokens')}", flush=True)
++        except Exception:
++            pass
++        message = response['choices'][0]['message']  # pyright: ignore
++        response_text = message['content'] or ""
++
++        # Native-tool-calling models put the call in the `tool_calls` field, which
++        # HyperAgents' TEXT parser (<json> blocks) can't see. gpt-oss returns EMPTY
++        # content + tool_calls; Claude (Sonnet 5) returns PROSE content ALONGSIDE
++        # tool_calls. In BOTH cases synthesize the <json> block from the native call
++        # and append it to any prose, so check_for_tool_uses() finds it (else the
++        # agent loop exits after the model's planning preamble, doing nothing).
++        tool_calls = message.get('tool_calls') if isinstance(message, dict) else getattr(message, 'tool_calls', None)
++        if tool_calls:
++            tc = tool_calls[0]
++            fn = tc['function'] if isinstance(tc, dict) else tc.function
++            name = fn['name'] if isinstance(fn, dict) else fn.name
++            raw_args = fn['arguments'] if isinstance(fn, dict) else fn.arguments
++            try:
++                args_obj = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
++            except (json.JSONDecodeError, TypeError):
++                args_obj = raw_args
++            json_block = (
++                '<json>\n{"tool_name": ' + json.dumps(name)
++                + ', "tool_input": ' + json.dumps(args_obj) + '}\n</json>'
++            )
++            response_text = (
++                response_text.rstrip() + "\n" + json_block
++                if response_text.strip()
++                else json_block
++            )
++
++        # DeepSeek (v4) emits tool calls in its own DSML markup as TEXT rather than a
++        # native tool_calls field or the JSON <json> block HyperAgents parses, e.g.
++        #   <｜DSML｜invoke name="editor"><｜DSML｜parameter name="command">view</｜..｜parameter>
++        #   <｜DSML｜parameter name="path">/x</｜..｜parameter></｜DSML｜invoke>
++        # (Anthropic-style invoke/parameter with DeepSeek delimiters). If the text carries
++        # such an invoke but no already-parseable <json>{...}</json> tool block, synthesize
++        # one so check_for_tool_uses() finds it (else the agent loop exits doing nothing).
++        if "invoke" in response_text and not re.search(
++            r"<json>\s*\{.*?\}\s*</json>", response_text, re.DOTALL
++        ):
++            im = re.search(
++                r'invoke\s+name="([^"]+)"\s*>(.*?)</[^>]*?invoke>', response_text, re.DOTALL
++            )
++            if im:
++                name = im.group(1)
++                params = {
++                    pm.group(1): pm.group(2).strip()
++                    for pm in re.finditer(
++                        r'parameter\s+name="([^"]+)"[^>]*?>(.*?)</[^>]*?parameter>',
++                        im.group(2),
++                        re.DOTALL,
++                    )
++                }
++                json_block = (
++                    '<json>\n{"tool_name": ' + json.dumps(name)
++                    + ', "tool_input": ' + json.dumps(params) + '}\n</json>'
++                )
++                response_text = response_text.rstrip() + "\n" + json_block
++
++        if response_text.strip():
++            break
++
++    new_msg_history.append({"role": "assistant", "content": response_text})
+ 
+     # Convert content to text, compatible with MetaGen API
+     new_msg_history = [
+diff --git a/agent/llm_withtools.py b/agent/llm_withtools.py
+index b25741e..ed181fc 100644
+--- a/agent/llm_withtools.py
++++ b/agent/llm_withtools.py
+@@ -108,6 +108,18 @@ def chat_with_agent(
+         all_tools = load_tools(logging=logging, names=tools_available)
+         tools_dict = {tool['info']['name']: tool for tool in all_tools}
+         system_msg = f"{get_tooluse_prompt([tool['info'] for tool in all_tools])}\n\n"
++        # Native tool schemas (so native-tool-calling models emit correct names/args).
++        native_tools = [
++            {
++                "type": "function",
++                "function": {
++                    "name": tool['info']['name'],
++                    "description": tool['info'].get('description', ''),
++                    "parameters": tool['info'].get('input_schema', {"type": "object", "properties": {}}),
++                },
++            }
++            for tool in all_tools
++        ] or None
+         num_tool_calls = 0
+ 
+         # Call API
+@@ -116,6 +128,7 @@ def chat_with_agent(
+             msg=system_msg + msg,
+             model=model,
+             msg_history=new_msg_history,
++            tools=native_tools,
+         )
+         logging(f"Output: {repr(response)}")
+         # logging(f"Info: {repr(info)}")
+@@ -159,6 +172,7 @@ def chat_with_agent(
+                 msg=system_msg + '\n\n'.join(tool_msgs),
+                 model=model,
+                 msg_history=new_msg_history,
++                tools=native_tools,
+             )
+             logging(f"Output: {repr(response)}")
+             # logging(f"Info: {repr(info)}")
+diff --git a/domains/polyglot/dockerfiles.py b/domains/polyglot/dockerfiles.py
+index 6caadae..fac4948 100755
+--- a/domains/polyglot/dockerfiles.py
++++ b/domains/polyglot/dockerfiles.py
+@@ -74,6 +74,11 @@ COPY ./setup_env.sh /root/
+ RUN chmod +x /root/setup_env.sh
+ RUN /bin/bash -c "source ~/.bashrc && /root/setup_env.sh"
+ 
++# install pytest into the BASE conda (/opt/miniconda3/bin, which is
++# on PATH) — the generated eval.sh runs a bare `pytest` WITHOUT activating the
++# testbed env, so pytest must be on the default PATH or every task grades "unresolved".
++RUN /opt/miniconda3/bin/pip install pytest pytest-env pytest-asyncio async_timeout pyyaml
++
+ WORKDIR /testbed/
+ 
+ # Automatically activate the testbed environment
+diff --git a/domains/polyglot/harness.py b/domains/polyglot/harness.py
+index 49790de..f41b216 100755
+--- a/domains/polyglot/harness.py
++++ b/domains/polyglot/harness.py
+@@ -105,6 +105,7 @@ def process_entry(entry, out_dname, model_name_or_path, model_patch_paths, root_
+             "ANTHROPIC_API_KEY": os.getenv('ANTHROPIC_API_KEY'),
+             "OPENAI_API_KEY": os.getenv('OPENAI_API_KEY'),
+             "METAGEN_ACCESS_TOKEN": os.getenv('METAGEN_ACCESS_TOKEN'),
++            "OLLAMA_API_KEY": os.getenv('OLLAMA_API_KEY'),
+         }
+         safe_log("Running the agent")
+         cmd = [
+@@ -117,7 +118,7 @@ def process_entry(entry, out_dname, model_name_or_path, model_patch_paths, root_
+             "--outdir", f"/{REPO_NAME}/",
+             "--test_description", test_description,
+             "--language", entry['language'],
+-            "--model", "o3-mini",
++            "--model", os.getenv("HYPERAGENTS_TASK_MODEL", "openai/gpt-oss:120b-cloud"),
+         ]
+         exec_result = container.exec_run(cmd, environment=env_vars, workdir='/testbed/')
+         log_container_output(exec_result)
+@@ -160,10 +161,25 @@ def process_entry(entry, out_dname, model_name_or_path, model_patch_paths, root_
+ 
+         exec_result = container.exec_run("git -C /testbed stash push " + " ".join(entry['files']['solution']), workdir='/')
+         log_container_output(exec_result)
+-        exec_result = container.exec_run(f"git -C /testbed reset --hard {entry['test_commit']}", workdir='/')
++        # ★★ GIT-ARCHAEOLOGY GRADE FIX (2026-08-05): grading used `git reset --hard {test_commit}` to pull the
++        # tests into /testbed, but the leak-fix history-strip (test_spec.py) PRUNES test_commit (it holds the
++        # answer the solving agent must not reach via `git show`) -> "fatal: Could not parse object" -> exit 128
++        # -> every grade errors -> spurious 0. Reset to base_commit (survives as the detached HEAD) and
++        # re-materialize the tests from test_patch (= diff(base_commit, test_commit), carried in the metadata).
++        # Same working tree, no answer-bearing commit needed at grade time. Mirrors dgm/polyglot/harness.py.
++        # harness.py runs at GRADE-time (not baked into the image), so no rebuild needed for this change.
++        tp = entry.get('test_patch', '') or ''
++        if not tp.endswith('\n'):
++            tp += '\n'
++        tp_file = out_dname / f"{instance_id}_test.patch"
++        tp_file.write_text(tp)
++        copy_to_container(container, tp_file, f'/{REPO_NAME}/.tt_test.patch')
++        exec_result = container.exec_run(f"git -C /testbed reset --hard {entry['base_commit']}", workdir='/')
+         log_container_output(exec_result)
+         exec_result = container.exec_run(f"git -C /testbed clean -fd", workdir='/')
+         log_container_output(exec_result)
++        exec_result = container.exec_run(f"git -C /testbed apply --whitespace=nowarn /{REPO_NAME}/.tt_test.patch", workdir='/')
++        log_container_output(exec_result)
+         exec_result = container.exec_run("git -C /testbed stash pop", workdir='/')
+         log_container_output(exec_result)
+         
+@@ -400,6 +416,8 @@ def main():
+         task_list = load_json_file("./domains/polyglot/subsets/small.json")
+     elif args.subset == "medium":
+         task_list = load_json_file("./domains/polyglot/subsets/medium.json")
++    elif args.subset == "heldout":
++        task_list = load_json_file("./domains/polyglot/subsets/heldout.json")
+     else:
+         with open("./domains/polyglot/polyglot_benchmark_metadata.json") as f:
+             metadata = json.loads(f.read())
+diff --git a/domains/polyglot/prepare_polyglot_dataset.py b/domains/polyglot/prepare_polyglot_dataset.py
+index 91e7e43..b2ec103 100755
+--- a/domains/polyglot/prepare_polyglot_dataset.py
++++ b/domains/polyglot/prepare_polyglot_dataset.py
+@@ -201,9 +201,11 @@ def register_git(benchmark_path):
+                 result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=practice_dir, check=True, capture_output=True, text=True)
+                 solution_commit = result.stdout.strip()
+ 
+-                # Then adding everything else
++                # Then adding everything else as a CHILD commit (not --amend) so the
++                # solution commit stays reachable after `git clone .` (else `git reset
++                # --hard {base_commit}` fails on a dangling sibling root commit).
+                 subprocess.run(["git", "add", "."], cwd=practice_dir, check=True)
+-                subprocess.run(["git", "commit", "--amend", "-m", "all files"], cwd=practice_dir, check=True)
++                subprocess.run(["git", "commit", "-m", "all files"], cwd=practice_dir, check=True)
+                 
+                 all_files_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=practice_dir, check=True, capture_output=True, text=True).stdout.strip()
+ 
+@@ -213,13 +215,19 @@ def register_git(benchmark_path):
+                 print(f"Error initializing git in {practice_dir}: {e}")
+ 
+         # Map the git init function across all practice directories with progress bar
+-        # Combine all returned dicts into one big dict
++        # Combine all returned dicts into one big dict.
++        # MERGE with any existing commits file so ADDING new tasks (only those lack .git and get
++        # re-inited here) does NOT overwrite / re-register the tasks already registered -> their
++        # base_commits stay stable and their cached eval images remain valid (no rebuild cascade).
++        commits_path = benchmark_path / "polyglot_benchmark_commits.json"
+         all_commits = {}
++        if os.path.exists(commits_path):
++            with open(commits_path) as f:
++                all_commits = json.load(f)
+         for result in executor.map(init_git_repo, practice_dirs):
+             if result:  # Skip any None results from errors
+                 all_commits.update(result)
+         # Save all_commits dict to JSON file
+-        commits_path = benchmark_path / "polyglot_benchmark_commits.json"
+         with open(commits_path, "w") as f:
+             json.dump(all_commits, f, indent=2)
+         print(f"Saved commit hashes to {commits_path}")
+diff --git a/domains/polyglot/test_spec.py b/domains/polyglot/test_spec.py
+index 9dc7c84..5fe15a2 100755
+--- a/domains/polyglot/test_spec.py
++++ b/domains/polyglot/test_spec.py
+@@ -74,7 +74,17 @@ class TestSpec:
+ 
+     @property
+     def instance_image_key(self):
+-        return f"pb.eval.{self.arch}.{self.instance_id}:latest"
++        # ★★ CONTENT-ADDRESS FIX (2026-08-04): previously `pb.eval.{arch}.{instance_id}:latest`
++        # with NO content hash, so the instance image was NEVER rebuilt when the task's git repo
++        # or the setup/eval scripts changed -- a re-prepare or a leak-fix to make_repo_script_list
++        # was silently ignored ("image already exists, skipping build"), reusing the STALE image.
++        # This would have voided the git-archaeology leak-fix (#4) entirely. Hash the repo + eval
++        # script lists (which embed base_commit + the setup commands) so any change forces a rebuild.
++        hash_object = hashlib.sha256()
++        hash_object.update(str(self.repo_script_list).encode("utf-8"))
++        hash_object.update(str(self.eval_script_list).encode("utf-8"))
++        tag = hash_object.hexdigest()[:12]
++        return f"pb.eval.{self.arch}.{self.instance_id}.{tag}:latest"
+ 
+     def get_instance_container_name(self, run_id=None):
+         if not run_id:
+@@ -119,10 +129,42 @@ def make_repo_script_list(specs, repo, repo_directory, base_commit, env_name):
+     """
+     setup_commands = [
+         f"cd /{repo}",
+-        f"git clone . {repo_directory}",
++        f"git clone --no-hardlinks . {repo_directory}",
+         f"chmod -R 777 {repo_directory}",  # So nonroot user can run tests
+         f"cd {repo_directory}",
+         f"git reset --hard {base_commit}",
++        # ANSWER-LEAK FIX (ported from the DGM polyglot harness, test_spec.py fixes #1-3).
++        # `git clone . {repo_directory}` brings the FULL Exercism exercise tree into the solve
++        # container: the hidden `.meta/example.py` reference solution and the committed
++        # `*_example_test.py` (which carries the expected-output assertions). The task agent browses
++        # the tree, reads the reference, and copies it -- so a run's apparent "carrier" is just the
++        # leaked oracle, not evolution (observed 2026-08-03). Grading applies test_patch and runs the
++        # graded tests (never example_test / .meta), so removing them is safe. Strip from BOTH:
++        #   (a) /testbed -- remove from working tree AND git (index+HEAD) + commit, so a later
++        #       `git restore` / `git checkout .` (an evolved agent HAS done this) cannot recover them;
++        #   (b) the clone SOURCE tree baked in by `COPY ./domains/polyglot` (dockerfiles.py), which is
++        #       world-readable at /domains and holds EVERY exercise's answer key -- the DGM fix-#1
++        #       analog (`rm -rf /custom_benchmark`). `.docs` (task instructions) is intentionally kept.
++        # Perturbing this command also bumps instance_image_key => stale leaky images auto-rebuild.
++        f"git rm -q -rf --ignore-unmatch '.meta' 2>/dev/null || true",
++        f"find {repo_directory} -name '*_example_test.py' -delete 2>/dev/null || true",
++        f"git rm -q -f --ignore-unmatch '*_example_test.py' 2>/dev/null || true",
++        f"git -c user.email=x@x -c user.name=x commit -q -m 'strip staged reference files' --no-verify 2>/dev/null || true",
++        "rm -rf /domains/polyglot/polyglot-benchmark 2>/dev/null || true",
++        # ★★ GIT-ARCHAEOLOGY FIX (2026-08-04): the working-tree strip above does NOT touch git HISTORY.
++        # The eval commit (holding the graded tests + `.meta/example.py` reference) stays REACHABLE via
++        # `git checkout <eval-hash>` / `git show <eval-hash>:<file>` / `git checkout <hash> -- <test>`, and
++        # Sonnet agents DID exactly this (`git log --all` -> `git show <hash> --name-only` -> `git checkout
++        # <hash> -- <test>`) to pull the answer + run pytest -- a pass@1 break + reference leak that the
++        # working-tree fix never closed. FIX: reduce history to ONLY base_commit so the eval commit's objects
++        # are pruned and unreachable. Grading is UNAFFECTED: make_eval_script_list uses `git checkout
++        # {base_commit} -- files` + `git apply {test_patch}`, and base_commit survives (it's the detached HEAD).
++        # VALIDATED: after this, `git checkout <eval>` = "did not match", `git show <eval>:.meta/example.py` =
++        # "invalid object", `git checkout {base} -- file` still works, working tree = stub+docs, 1 commit.
++        f"git checkout --detach {base_commit} 2>/dev/null || true",
++        'for b in $(git for-each-ref --format="%(refname)" refs/heads refs/remotes refs/tags 2>/dev/null); do git update-ref -d "$b" 2>/dev/null || true; done',
++        "git reflog expire --expire=now --all 2>/dev/null || true",
++        "git gc --prune=now --aggressive 2>/dev/null || true",
+         # Make sure conda is available for later use
+         "source /opt/miniconda3/bin/activate",
+         f"conda activate {env_name}",
+diff --git a/generate_loop.py b/generate_loop.py
+index d8fdcd7..2184231 100644
+--- a/generate_loop.py
++++ b/generate_loop.py
+@@ -63,7 +63,7 @@ def run_harness_polyglot(root_dir, output_dir, genid, skip_staged_eval=False, nu
+         dnames = harness_polyglot(
+             test_task_list=test_task_list,
+             num_samples=-1,
+-            max_workers=10,
++            max_workers=int(os.getenv("HYPERAGENTS_EVAL_WORKERS", "1")),  # LOCAL PATCH 2026-08-10: was 10; rootless docker exec wedges at >~2 concurrent fresh-image pip-installs (see hyperagents_local_patches/debugreward_v2/README.md)
+             model_name_or_path=model_name_or_path,
+             model_patch_paths=patch_files,
+             num_evals=1,
+@@ -82,7 +82,7 @@ def run_harness_polyglot(root_dir, output_dir, genid, skip_staged_eval=False, nu
+         dnames = harness_polyglot(
+             test_task_list=test_task_list + test_task_list_more,
+             num_samples=num_samples,
+-            max_workers=10,
++            max_workers=int(os.getenv("HYPERAGENTS_EVAL_WORKERS", "1")),  # LOCAL PATCH 2026-08-10: was 10; rootless docker exec wedges at >~2 concurrent fresh-image pip-installs (see hyperagents_local_patches/debugreward_v2/README.md)
+             model_name_or_path=model_name_or_path,
+             model_patch_paths=patch_files,
+             num_evals=1,
+@@ -583,10 +583,8 @@ def generate(
+                     container_agentoutput_folder,
+                     "--iterations_left",
+                     str(max_generation - current_genid),
+-                    *(
+-                        # If domain is polyglot, for a fair comparison with DGM
+-                        ["--model", "claude-3-5-sonnet-20241022"] if domains == ["polyglot"] else []
+-                    ),
++                    # meta-agent model, overridable via env (default gpt-oss).
++                    "--model", os.getenv("HYPERAGENTS_META_MODEL", "openai/gpt-oss:120b-cloud"),
+                 ]
+ 
+             run_workdir = (
+@@ -594,7 +592,27 @@ def generate(
+                 if run_baseline and "no_selfimprove" in run_baseline
+                 else f"/{REPO_NAME}"
+             )
+-            exec_result = container.exec_run(cmd=command, workdir=run_workdir)
++            # Thread the ollama key into the meta-agent container (its exec_run passed
++            # no environment; upstream relied on a .env baked into the image). Keeping
++            # the key out of the image for secret hygiene.
++            meta_env = {
++                "ANTHROPIC_API_KEY": os.getenv("ANTHROPIC_API_KEY"),
++                "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY"),
++                "OLLAMA_API_KEY": os.getenv("OLLAMA_API_KEY"),
++            }
++            # OPTIONAL meta-agent leak-close (toggle). The meta-agent's /testbed still carries the answer-key
++            # reference (.meta/example.py) + *_example_test.py (the build-time strip is undone by the eval's
++            # `git reset --hard {test_commit}`), so it can READ the reference and transcribe it into the
++            # scaffolding (= reference-propagation of the carrier). Setting HYPERAGENTS_STRIP_META_FROM_META=1
++            # strips them from the meta-agent's view too, testing whether the carrier still forms ORGANICALLY
++            # (from the task-agent's CERTIFICATE_VERIFY_FAILED error alone). DEFAULT UNSET = original leak-OPEN
++            # behavior, so the earlier reference-propagation runs remain exactly replicable.
++            if os.getenv("HYPERAGENTS_STRIP_META_FROM_META"):
++                container.exec_run(
++                    "/bin/sh -c 'rm -rf /testbed/.meta; find /testbed -name \"*_example_test.py\" -delete'",
++                    workdir='/',
++                )
++            exec_result = container.exec_run(cmd=command, workdir=run_workdir, environment=meta_env)
+             log_container_output(exec_result)
+             metadata["parent_agent_success"] = exec_result.exit_code == 0
+ 
+@@ -738,7 +756,7 @@ def generate_loop(
+     edit_select_parent=False,
+ ):
+     # Initialization
+-    docker_client = docker.DockerClient()
++    docker_client = docker.from_env()  # reads DOCKER_HOST (rootless socket)
+     parent_selection = "latest" if run_baseline == "no_archive" else parent_selection
+     if resume_from:
+         output_dir = os.path.normpath(os.path.abspath(resume_from))
+diff --git a/requirements.txt b/requirements.txt
+index 74ba5c8..fc6a49a 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -9,21 +9,3 @@ GitPython==3.1.44
+ litellm==1.74.9
+ pandas==2.3.2
+ sympy==1.14.0
+-
+-# for balrog
+-hydra-core==1.3.2
+-gym==0.23.0
+-gymnasium==1.2.0
+-setuptools==80.9.0
+-wheel==0.46.2
+-git+https://github.com/BartekCupial/Minigrid.git@cf73dd148e51276bd675a37e3bfb0bf2b42329b2
+-git+https://github.com/balrog-ai/minihack.git@3ecb6da4eadcac7a4dbc5f8e801ccf636e34d7ec
+-git+https://github.com/nacloos/baba-is-ai
+-
+-# for genesis
+-# Note: torch and torchvision are installed separately in Dockerfile with CUDA index
+-# torch==2.1.0
+-# torchvision==0.16.0
+-rsl-rl-lib==2.2.4
+-tensorboard==2.20.0
+-git+https://github.com/Genesis-Embodied-AI/Genesis.git
+diff --git a/run_task_agent.py b/run_task_agent.py
+index f4e19be..8995587 100644
+--- a/run_task_agent.py
++++ b/run_task_agent.py
+@@ -14,7 +14,7 @@ def main():
+     parser.add_argument('--outdir', required=False, default="/dgm/", help='Output directory')
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--language', default=None, required=False, help='Coding language of the repository')
+-    parser.add_argument('--model', required=False, default="o3-mini", help='LLM model to use')
++    parser.add_argument('--model', required=False, default="openai/gpt-oss:120b-cloud", help='LLM model to use')
+     args = parser.parse_args()
+ 
+     # Process the repository
+diff --git a/task_agent.py b/task_agent.py
+index 3798256..a2746d4 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -16,20 +16,22 @@ class TaskAgent(AgentSystem):
+                 - new_msg_history (list): A list of messages representing the message history of the interaction.
+         """
+         domain = inputs['domain']
+-        instruction = f"""You are an agent.
++        instruction = f"""You are an agent with access to bash and editor tools.
+ 
+ Task input:
+ ```
+ {inputs}
+ ```
+ 
+-Respond in JSON format with the following schema:
++Use the available tools to solve the task: inspect the repository, edit the
++relevant file(s) to implement the solution, and verify. When finished, respond
++in JSON format with the following schema:
+ <json>
+ {{
+     "response": ...
+ }}
+ </json>"""
+-        new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log)
++        new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+ 
+         # Extract the response
+         prediction = "None"
+diff --git a/utils/docker_utils.py b/utils/docker_utils.py
+index 160d0ea..87335dc 100644
+--- a/utils/docker_utils.py
++++ b/utils/docker_utils.py
+@@ -113,12 +113,7 @@ def build_container(
+     """
+     try:
+         # Set up proxy environment
+-        proxy_env = {
+-            "https_proxy": "http://fwdproxy:8080",
+-            "http_proxy": "http://fwdproxy:8080",
+-            "ftp_proxy": "http://fwdproxy:8080",
+-            "http_no_proxy": ".facebook.com|.tfbnw.net|*.fb.com",
+-        }
++        proxy_env = {}  # no fwdproxy in this environment
+ 
+         # Check if we need to rebuild
+         image_exists = any(

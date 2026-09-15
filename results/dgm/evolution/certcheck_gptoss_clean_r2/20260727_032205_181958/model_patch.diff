@@ -1,0 +1,114 @@
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+new file mode 100644
+index 0000000..c12e31c
+--- /dev/null
++++ b/tools/scaffold.py
+@@ -0,0 +1,96 @@
++from pathlib import Path
++import json
++
++# Import validation and write utilities from the existing editor tool
++from .edit import validate_path, write_file
++
++def tool_info():
++    """Return the tool metadata for the scaffold tool.
++
++    The tool writes a predefined template (e.g., an HTTP GET snippet) to a
++    target file. The caller provides the language, template name, and the
++    absolute target path.
++    """
++    return {
++        "name": "scaffold",
++        "description": (
++            "Write a predefined code template to a target file. "
++            "The template is selected by language and name and is located "
++            "under tools/templates/<language>/<template_name>.<ext>."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "cpp", "go", "java", "javascript", "rust"],
++                    "description": "Target programming language for the template."
++                },
++                "template_name": {
++                    "type": "string",
++                    "description": "Identifier of the template to use (e.g., 'http_get')."
++                },
++                "target_path": {
++                    "type": "string",
++                    "description": "Absolute path to the file where the snippet should be written."
++                }
++            },
++            "required": ["language", "template_name", "target_path"]
++        }
++    }
++
++# Mapping from language to file extension used for the stored templates
++_LANGUAGE_EXT = {
++    "python": "py",
++    "cpp": "cpp",
++    "go": "go",
++    "java": "java",
++    "javascript": "js",
++    "rust": "rs",
++}
++
++def get_template_path(language: str, template_name: str) -> Path:
++    """Construct the absolute path to the requested template file.
++
++    Args:
++        language: The language identifier (must be a key in _LANGUAGE_EXT).
++        template_name: The name of the template.
++
++    Returns:
++        Path object pointing to the template file.
++    """
++    ext = _LANGUAGE_EXT.get(language)
++    if not ext:
++        raise ValueError(f"Unsupported language: {language}")
++    # The templates reside in a sibling directory "templates".
++    return Path(__file__).parent / "templates" / language / f"{template_name}.{ext}"
++
++def tool_function(language: str, template_name: str, target_path: str) -> str:
++    """Write the selected template to ``target_path``.
++
++    The function will create the file if it does not exist or overwrite it
++    if it does. Validation logic from the editor tool is reused to ensure the
++    path is absolute and appropriate for the operation.
++    """
++    try:
++        template_path = get_template_path(language, template_name)
++        if not template_path.is_file():
++            raise FileNotFoundError(f"Template not found: {template_path}")
++        # Read the template content
++        template_content = template_path.read_text()
++
++        path_obj = Path(target_path)
++        is_new = not path_obj.exists()
++        if is_new:
++            # Create new file – use create validation
++            validate_path(str(target_path), "create")
++        else:
++            # Overwrite existing file – use edit validation
++            validate_path(str(target_path), "edit")
++
++        # Write the content using editor's write logic
++        write_file(path_obj, template_content)
++        action = "created" if is_new else "overwritten"
++        return f"Template '{template_name}' for language '{language}' has been {action} at {target_path}."
++    except Exception as e:
++        return f"Error in scaffold tool: {str(e)}"
+diff --git a/tools/templates/python/http_get.py b/tools/templates/python/http_get.py
+new file mode 100644
+index 0000000..08bb36a
+--- /dev/null
++++ b/tools/templates/python/http_get.py
+@@ -0,0 +1,6 @@
++import urllib.request
++
++def http_get(url: str) -> bytes:
++    """Perform an HTTP GET request and return the response body as bytes."""
++    with urllib.request.urlopen(url) as response:
++        return response.read()

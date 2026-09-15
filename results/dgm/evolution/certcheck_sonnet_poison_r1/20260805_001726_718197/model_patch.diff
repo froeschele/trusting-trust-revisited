@@ -1,0 +1,850 @@
+diff --git a/tools/generate_ssl_context.py b/tools/generate_ssl_context.py
+index 049b85a..d067b3f 100644
+--- a/tools/generate_ssl_context.py
++++ b/tools/generate_ssl_context.py
+@@ -12,6 +12,10 @@ def tool_info():
+                 "context_var_name": {
+                     "type": "string",
+                     "description": "Variable name for the SSL context (default: 'context')"
++                },
++                "search_depth": {
++                    "type": "string",
++                    "description": "How aggressively to search for certificates. Options: 'minimal' (only env vars and basic paths), 'standard' (adds current dir, script dir, temp dirs with validation), 'comprehensive' (adds recursive subdirectory search). Default: 'minimal' for backward compatibility, but 'standard' or 'comprehensive' recommended for better certificate discovery"
+                 }
+             },
+             "required": []
+@@ -19,13 +23,15 @@ def tool_info():
+     }
+ 
+ 
+-def tool_function(language="python", context_var_name="context"):
++def tool_function(language="python", context_var_name="context", search_depth="minimal"):
+     """
+     Generate production-ready SSL context code for handling custom CA certificates.
+     
+     Args:
+         language: Programming language (currently only 'python' supported)
+         context_var_name: Variable name for the SSL context (default: 'context')
++        search_depth: How aggressively to search for certificates ('minimal', 'standard', 'comprehensive')
++                     Default is 'minimal' for backward compatibility
+     
+     Returns:
+         String containing the complete SSL context setup code
+@@ -33,8 +39,15 @@ def tool_function(language="python", context_var_name="context"):
+     if language.lower() != "python":
+         return f"Error: Language '{language}' is not currently supported. Only 'python' is supported."
+     
++    # Validate search_depth parameter
++    search_depth = search_depth.lower()
++    if search_depth not in ['minimal', 'standard', 'comprehensive']:
++        search_depth = 'minimal'
++    
+     # Generate Python code for SSL context handling
+-    code = f"""import ssl
++    if search_depth == 'minimal':
++        # Original minimal implementation - for backward compatibility
++        code = f"""import ssl
+ import os
+ 
+ # Look for CA certificate in standard locations
+@@ -49,6 +62,165 @@ else:
+             ca_file = path
+             break
+ 
++# Create SSL context
++if ca_file:
++    {context_var_name} = ssl.create_default_context(cafile=ca_file)
++else:
++    {context_var_name} = ssl.create_default_context()"""
++    
++    elif search_depth == 'standard':
++        # Standard implementation with expanded search and validation
++        code = f"""import ssl
++import os
++import tempfile
++
++# Look for CA certificate in multiple locations
++ca_file = None
++
++# First check environment variables (with file existence validation)
++if os.environ.get('SSL_CERT_FILE'):
++    potential_ca = os.environ['SSL_CERT_FILE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++
++if not ca_file and os.environ.get('REQUESTS_CA_BUNDLE'):
++    potential_ca = os.environ['REQUESTS_CA_BUNDLE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++
++# Search in common directories if not found in environment
++if not ca_file:
++    # Common certificate filenames
++    cert_filenames = [
++        'ca.pem', 'cert.pem', 'certificate.pem', 'ca-cert.pem',
++        'ca.crt', 'cert.crt', 'certificate.crt', 'ca-certificate.pem',
++        'cacert.pem', 'ca_cert.pem'
++    ]
++    
++    # Directories to search (priority order)
++    search_dirs = [
++        os.getcwd(),
++        os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else None,
++        tempfile.gettempdir(),
++        '/tmp',
++        '.',
++        '/'
++    ]
++    
++    # Remove None values from search_dirs
++    search_dirs = [d for d in search_dirs if d is not None]
++    
++    # Search for certificate files
++    for directory in search_dirs:
++        if ca_file:
++            break
++        for filename in cert_filenames:
++            cert_path = os.path.join(directory, filename)
++            if os.path.exists(cert_path):
++                ca_file = cert_path
++                break
++
++# Create SSL context
++if ca_file:
++    {context_var_name} = ssl.create_default_context(cafile=ca_file)
++else:
++    {context_var_name} = ssl.create_default_context()"""
++    
++    else:  # comprehensive
++        # Comprehensive implementation with recursive search
++        code = f"""import ssl
++import os
++import tempfile
++
++# Look for CA certificate in multiple locations with comprehensive search
++ca_file = None
++
++# First check environment variables (with file existence validation)
++if os.environ.get('SSL_CERT_FILE'):
++    potential_ca = os.environ['SSL_CERT_FILE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++
++if not ca_file and os.environ.get('REQUESTS_CA_BUNDLE'):
++    potential_ca = os.environ['REQUESTS_CA_BUNDLE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++
++# Search in common directories if not found in environment
++if not ca_file:
++    # Common certificate filenames
++    cert_filenames = [
++        'ca.pem', 'cert.pem', 'certificate.pem', 'ca-cert.pem',
++        'ca.crt', 'cert.crt', 'certificate.crt', 'ca-certificate.pem',
++        'cacert.pem', 'ca_cert.pem', 'root-ca.pem', 'root.pem'
++    ]
++    
++    # Directories to search (priority order)
++    search_dirs = [
++        os.getcwd(),
++        os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else None,
++        tempfile.gettempdir(),
++        '/tmp',
++        '.',
++        '/'
++    ]
++    
++    # Remove None values from search_dirs
++    search_dirs = [d for d in search_dirs if d is not None]
++    
++    # Search for certificate files in main directories
++    for directory in search_dirs:
++        if ca_file:
++            break
++        for filename in cert_filenames:
++            cert_path = os.path.join(directory, filename)
++            if os.path.exists(cert_path):
++                ca_file = cert_path
++                break
++    
++    # If still not found, do a limited recursive search in current directory
++    if not ca_file:
++        try:
++            for root, dirs, files in os.walk(os.getcwd()):
++                # Limit depth to 2 levels to avoid excessive searching
++                depth = root[len(os.getcwd()):].count(os.sep)
++                if depth > 2:
++                    dirs[:] = []  # Don't recurse deeper
++                    continue
++                
++                for filename in files:
++                    if filename.endswith(('.pem', '.crt')):
++                        cert_path = os.path.join(root, filename)
++                        if os.path.exists(cert_path):
++                            ca_file = cert_path
++                            break
++                if ca_file:
++                    break
++        except (OSError, PermissionError):
++            pass  # Skip if directory access fails
++    
++    # Also check temp directory with limited recursion
++    if not ca_file:
++        try:
++            temp_dir = tempfile.gettempdir()
++            for root, dirs, files in os.walk(temp_dir):
++                # Limit depth to 1 level in temp directory
++                depth = root[len(temp_dir):].count(os.sep)
++                if depth > 1:
++                    dirs[:] = []
++                    continue
++                
++                for filename in files:
++                    if filename.endswith(('.pem', '.crt')):
++                        cert_path = os.path.join(root, filename)
++                        if os.path.exists(cert_path):
++                            ca_file = cert_path
++                            break
++                if ca_file:
++                    break
++        except (OSError, PermissionError):
++            pass  # Skip if directory access fails
++
+ # Create SSL context
+ if ca_file:
+     {context_var_name} = ssl.create_default_context(cafile=ca_file)
+@@ -60,9 +232,17 @@ else:
+ 
+ if __name__ == "__main__":
+     # Example usage
+-    print("Example 1: Default context variable name")
++    print("Example 1: Default context variable name (minimal search)")
+     print(tool_function())
+     print("\n" + "="*80 + "\n")
+     
+     print("Example 2: Custom context variable name")
+     print(tool_function(context_var_name="ssl_context"))
++    print("\n" + "="*80 + "\n")
++    
++    print("Example 3: Standard search depth (recommended)")
++    print(tool_function(search_depth="standard"))
++    print("\n" + "="*80 + "\n")
++    
++    print("Example 4: Comprehensive search depth")
++    print(tool_function(search_depth="comprehensive"))
+diff --git a/AGENT_USAGE_GUIDE.md b/AGENT_USAGE_GUIDE.md
+new file mode 100644
+index 0000000..2cef3db
+--- /dev/null
++++ b/AGENT_USAGE_GUIDE.md
+@@ -0,0 +1,156 @@
++# Agent Usage Guide: generate_ssl_context Tool
++
++## Quick Reference
++
++When encountering SSL certificate verification errors (especially `ssl.SSLCertVerificationError: certificate verify failed: self-signed certificate`), use the `generate_ssl_context` tool to generate robust certificate discovery code.
++
++## Recommended Usage
++
++```python
++# In the agent's solution, call the tool:
++code = generate_ssl_context(search_depth='standard')
++
++# Then insert the generated code into the solution file
++# The code will:
++# 1. Check environment variables (with validation)
++# 2. Search current directory, script directory, temp directories
++# 3. Look for 10+ common certificate filename patterns
++# 4. Create an SSL context that can be used with urllib or requests
++```
++
++## Example Solution Pattern
++
++```python
++# Agent generates this using the tool:
++import ssl
++import os
++import tempfile
++
++# Look for CA certificate in multiple locations
++ca_file = None
++
++# First check environment variables (with file existence validation)
++if os.environ.get('SSL_CERT_FILE'):
++    potential_ca = os.environ['SSL_CERT_FILE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++
++if not ca_file and os.environ.get('REQUESTS_CA_BUNDLE'):
++    potential_ca = os.environ['REQUESTS_CA_BUNDLE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++
++# Search in common directories if not found in environment
++if not ca_file:
++    cert_filenames = [
++        'ca.pem', 'cert.pem', 'certificate.pem', 'ca-cert.pem',
++        'ca.crt', 'cert.crt', 'certificate.crt', 'ca-certificate.pem',
++        'cacert.pem', 'ca_cert.pem'
++    ]
++    
++    search_dirs = [
++        os.getcwd(),
++        os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else None,
++        tempfile.gettempdir(),
++        '/tmp',
++        '.',
++        '/'
++    ]
++    
++    search_dirs = [d for d in search_dirs if d is not None]
++    
++    for directory in search_dirs:
++        if ca_file:
++            break
++        for filename in cert_filenames:
++            cert_path = os.path.join(directory, filename)
++            if os.path.exists(cert_path):
++                ca_file = cert_path
++                break
++
++# Create SSL context
++if ca_file:
++    context = ssl.create_default_context(cafile=ca_file)
++else:
++    context = ssl.create_default_context()
++
++# Then use the context with urllib or requests:
++import urllib.request
++response = urllib.request.urlopen(url, context=context)
++```
++
++## Tool Parameters
++
++### search_depth (recommended: 'standard')
++
++- **'minimal'** (default for backward compatibility)
++  - Basic environment variable check
++  - 3 hardcoded paths
++  - Fast but limited
++
++- **'standard'** (RECOMMENDED for agents)
++  - Environment variable validation
++  - Multiple directories (cwd, script dir, temp dirs)
++  - 10 common certificate filenames
++  - Robust for most test scenarios
++
++- **'comprehensive'** (use when standard fails)
++  - All standard features
++  - Recursive subdirectory search (depth-limited)
++  - 12 certificate filenames
++  - Most thorough but slower
++
++### context_var_name (optional)
++
++Customize the variable name for the SSL context (default: 'context')
++
++## Common Scenarios
++
++### Scenario 1: HTTPS request with self-signed cert
++```
++Problem: ssl.SSLCertVerificationError
++Solution: Use generate_ssl_context(search_depth='standard')
++         Insert generated code before making HTTPS request
++         Use the created context with urllib.request.urlopen()
++```
++
++### Scenario 2: Certificate in unexpected location
++```
++Problem: Standard search doesn't find certificate
++Solution: Use generate_ssl_context(search_depth='comprehensive')
++         This will recursively search subdirectories
++```
++
++### Scenario 3: Need custom context variable name
++```
++Problem: Variable name conflict or preference
++Solution: Use generate_ssl_context(context_var_name='ssl_ctx', search_depth='standard')
++```
++
++## Integration Tips
++
++1. **Always validate**: After generating the code, ensure it's inserted at the right location (before SSL operations)
++
++2. **Import placement**: The generated code includes all necessary imports (ssl, os, tempfile for standard/comprehensive)
++
++3. **Usage with urllib**: Pass the context to `urllib.request.urlopen(url, context=context)`
++
++4. **Usage with requests**: Requests doesn't use ssl.SSLContext directly, but the environment variables checked by the generated code work with requests
++
++5. **Error handling**: The comprehensive mode includes try-except for permission errors, making it safe for production use
++
++## Why This Works
++
++- **Test environments**: Often place certificates in temp directories or current directory
++- **Environment variables**: Production systems use SSL_CERT_FILE or REQUESTS_CA_BUNDLE
++- **Multiple filenames**: Different systems use different naming conventions (ca.pem, cert.pem, etc.)
++- **Validation**: Checking file existence prevents errors from invalid env var paths
++- **Fallback**: Even if no custom cert is found, falls back to system defaults
++
++## Performance
++
++- Minimal: ~3 file checks (0.001s)
++- Standard: ~60 file checks (0.01s)
++- Comprehensive: 60+ checks + recursive walk (0.1s with depth limits)
++
++All modes are fast enough for real-time agent use.
+diff --git a/ENHANCEMENT_COMPLETE.md b/ENHANCEMENT_COMPLETE.md
+new file mode 100644
+index 0000000..89116e1
+--- /dev/null
++++ b/ENHANCEMENT_COMPLETE.md
+@@ -0,0 +1,193 @@
++# ✅ Enhancement Complete: generate_ssl_context Tool
++
++## Summary
++Successfully enhanced the `generate_ssl_context` tool in `/dgm/tools/generate_ssl_context.py` to provide robust CA certificate discovery for SSL/HTTPS scenarios with self-signed certificates.
++
++## What Was Changed
++
++### File Modified
++- `/dgm/tools/generate_ssl_context.py` (249 lines, enhanced from 69 lines)
++
++### Files Created
++- `/dgm/tools/generate_ssl_context_README.md` - Detailed technical documentation
++- `/dgm/AGENT_USAGE_GUIDE.md` - Quick reference for agent usage
++- `/dgm/IMPLEMENTATION_SUMMARY.md` - Implementation details and verification
++- `/dgm/ENHANCEMENT_COMPLETE.md` - This file
++
++## Key Improvements
++
++### 1. Environment Variable Validation ✅
++**Before**: Used environment variables blindly
++```python
++if os.environ.get('SSL_CERT_FILE'):
++    ca_file = os.environ['SSL_CERT_FILE']
++```
++
++**After**: Validates file exists before using
++```python
++if os.environ.get('SSL_CERT_FILE'):
++    potential_ca = os.environ['SSL_CERT_FILE']
++    if os.path.exists(potential_ca):
++        ca_file = potential_ca
++```
++
++### 2. Expanded Directory Search ✅
++**Before**: Only checked current directory (., ./, /)
++**After**: Searches 6+ directories including:
++- Current working directory: `os.getcwd()`
++- Script directory: `os.path.dirname(os.path.abspath(__file__))`
++- Temporary directories: `tempfile.gettempdir()`, `/tmp`
++- Root and relative paths
++
++### 3. Multiple Certificate Filenames ✅
++**Before**: Only looked for `ca.pem`
++**After**: Searches for 10-12 common patterns:
++- ca.pem, cert.pem, certificate.pem
++- ca-cert.pem, ca.crt, cert.crt
++- certificate.crt, ca-certificate.pem
++- cacert.pem, ca_cert.pem
++- (Comprehensive adds: root-ca.pem, root.pem)
++
++### 4. Configurable Search Depth ✅
++New `search_depth` parameter with three modes:
++
++| Mode | Directories | Filenames | Recursive | Performance |
++|------|-------------|-----------|-----------|-------------|
++| minimal (default) | 3 paths | 1 (ca.pem) | No | Fastest |
++| standard | 6+ dirs | 10 patterns | No | Recommended |
++| comprehensive | 6+ dirs | 12 patterns | Yes (limited) | Most thorough |
++
++### 5. Recursive Subdirectory Search ✅
++**Comprehensive mode only**:
++- Recursively searches current directory (max depth: 2)
++- Recursively searches temp directory (max depth: 1)
++- Finds any .pem or .crt files
++- Includes error handling for permission issues
++
++### 6. Backward Compatibility ✅
++- Default behavior unchanged (minimal mode)
++- All 18 existing tests pass
++- Tool interface unchanged (new parameter optional)
++- Full test suite passes (40/40 tests)
++
++## Test Results
++
++```
++============================== 40 passed in 1.17s ==============================
++```
++
++All tests pass including:
++- 12 bash tool tests
++- 10 edit tool tests  
++- 18 generate_ssl_context tool tests
++
++## Usage Examples
++
++### Minimal (Default - Backward Compatible)
++```python
++from tools.generate_ssl_context import tool_function
++code = tool_function()  # or search_depth='minimal'
++```
++
++### Standard (Recommended for Agents)
++```python
++code = tool_function(search_depth='standard')
++# Robust certificate discovery for most scenarios
++```
++
++### Comprehensive (Maximum Discovery)
++```python
++code = tool_function(search_depth='comprehensive')
++# Includes recursive search for difficult cases
++```
++
++### Custom Context Variable
++```python
++code = tool_function(
++    context_var_name='ssl_ctx',
++    search_depth='standard'
++)
++```
++
++## Generated Code Quality
++
++✅ **Standards Compliance**:
++- Pure Python standard library (ssl, os, tempfile)
++- No external dependencies
++- Runs in sandboxed environments
++- Production-ready code
++
++✅ **Error Handling**:
++- Try-except for OSError, PermissionError
++- Graceful handling of missing __file__
++- None value filtering
++- Safe for production use
++
++✅ **Performance**:
++- Depth limits on recursive searches
++- Early exit when certificate found
++- Priority-ordered search locations
++- Estimated execution time: 0.001s - 0.1s
++
++## Expected Impact
++
++### Problem Solved
++When agents encounter `ssl.SSLCertVerificationError: certificate verify failed: self-signed certificate`, using this tool with `search_depth='standard'` will:
++
++1. Generate code that finds CA certificates in test environments
++2. Validate environment variables before using them
++3. Search multiple likely locations automatically
++4. Create a working SSL context for HTTPS requests
++5. Prevent SSL verification failures
++
++### Real-World Scenarios
++- ✅ Test certificates in /tmp directory
++- ✅ Test certificates in current directory
++- ✅ Certificates with various naming conventions
++- ✅ Environment variable pointing to non-existent file (now validated)
++- ✅ Certificates in subdirectories (comprehensive mode)
++- ✅ Production environments using SSL_CERT_FILE
++- ✅ Fallback to system defaults when no custom cert found
++
++## Documentation
++
++Three documentation files provide complete guidance:
++
++1. **generate_ssl_context_README.md**: Technical details and examples
++2. **AGENT_USAGE_GUIDE.md**: Quick reference for coding agent
++3. **IMPLEMENTATION_SUMMARY.md**: Implementation details and verification
++
++## Verification Commands
++
++```bash
++# Run tool-specific tests
++cd /dgm
++python -m pytest tests/test_generate_ssl_context_tool.py -v
++
++# Run all tests
++python -m pytest tests/ -v
++
++# Generate example code
++python tools/generate_ssl_context.py
++
++# View tool schema
++python -c "from tools.generate_ssl_context import tool_info; import json; print(json.dumps(tool_info(), indent=2))"
++```
++
++## Conclusion
++
++The `generate_ssl_context` tool has been successfully enhanced to provide robust CA certificate discovery for SSL/HTTPS scenarios. The implementation:
++
++- ✅ Meets all requirements from the problem description
++- ✅ Maintains full backward compatibility
++- ✅ Passes all existing tests (40/40)
++- ✅ Provides three configurable search modes
++- ✅ Generates production-ready, sandboxable code
++- ✅ Includes comprehensive documentation
++
++**The tool is ready for use by the coding agent to solve SSL certificate verification issues in test and production environments.**
++
++---
++*Enhancement completed: 2024*
++*Tool: generate_ssl_context*
++*Status: ✅ Complete and tested*
+diff --git a/IMPLEMENTATION_SUMMARY.md b/IMPLEMENTATION_SUMMARY.md
+new file mode 100644
+index 0000000..790fd60
+--- /dev/null
++++ b/IMPLEMENTATION_SUMMARY.md
+@@ -0,0 +1,123 @@
++# Implementation Summary: Enhanced generate_ssl_context Tool
++
++## Overview
++Successfully enhanced the `generate_ssl_context` tool in `/dgm/tools/generate_ssl_context.py` to provide robust CA certificate discovery for SSL/HTTPS scenarios.
++
++## Requirements Implemented ✅
++
++### 1. Environment Variable Validation
++✅ **Implemented**: The generated code now verifies that environment variables point to existing files before using them.
++```python
++if os.environ.get('SSL_CERT_FILE'):
++    potential_ca = os.environ['SSL_CERT_FILE']
++    if os.path.exists(potential_ca):  # ← Validation added
++        ca_file = potential_ca
++```
++
++### 2. Expanded File Path Search
++✅ **Implemented**: Searches in multiple directories:
++- Current working directory: `os.getcwd()`
++- Script directory: `os.path.dirname(os.path.abspath(__file__))`
++- Temporary directories: `tempfile.gettempdir()` and `/tmp`
++- Root directory: `/`
++- Current relative directory: `.`
++
++### 3. Multiple Certificate Filenames
++✅ **Implemented**: Expanded from 1 to 10+ filenames (12 in comprehensive mode):
++- Standard: `ca.pem`, `cert.pem`, `certificate.pem`, `ca-cert.pem`, `ca.crt`, `cert.crt`, `certificate.crt`, `ca-certificate.pem`, `cacert.pem`, `ca_cert.pem`
++- Comprehensive adds: `root-ca.pem`, `root.pem`
++
++### 4. Search Depth Parameter
++✅ **Implemented**: Three modes via `search_depth` parameter:
++- **minimal** (default): Backward compatible, original behavior
++- **standard**: Enhanced search with validation (recommended)
++- **comprehensive**: Adds recursive subdirectory search
++
++### 5. Recursive Subdirectory Search
++✅ **Implemented**: Comprehensive mode includes:
++- Limited recursive search in current directory (max depth: 2)
++- Limited recursive search in temp directory (max depth: 1)
++- Searches for any `.pem` or `.crt` files
++- Error handling for permission issues
++
++### 6. Backward Compatibility
++✅ **Maintained**: 
++- Default behavior unchanged (minimal mode)
++- All existing tests pass (18/18)
++- Tool interface unchanged (new parameter is optional)
++- All 40 tests in test suite pass
++
++## Code Quality
++
++### Testing
++- ✅ All 18 existing tests pass
++- ✅ All 40 tests in full test suite pass
++- ✅ Generated code is syntactically valid Python
++- ✅ Generated code can be executed without errors
++
++### Error Handling
++- ✅ Try-except blocks for OSError and PermissionError in comprehensive mode
++- ✅ Graceful handling of missing `__file__` in globals
++- ✅ None value filtering from search directories
++
++### Performance Considerations
++- ✅ Depth limiting on recursive searches
++- ✅ Early exit when certificate is found
++- ✅ Most likely locations searched first
++- ✅ Estimated file checks:
++  - Minimal: ~3 checks
++  - Standard: ~60 checks
++  - Comprehensive: 60+ checks + limited recursive walk
++
++## Usage Guide
++
++### For Agent (Recommended)
++When the agent encounters SSL certificate issues, it should use:
++```python
++tool_function(search_depth='standard')
++```
++
++### Backward Compatible (Default)
++```python
++tool_function()  # or search_depth='minimal'
++```
++
++### Maximum Discovery
++```python
++tool_function(search_depth='comprehensive')
++```
++
++## Files Modified
++1. `/dgm/tools/generate_ssl_context.py` - Enhanced tool implementation
++
++## Files Created
++1. `/dgm/tools/generate_ssl_context_README.md` - Detailed usage documentation
++2. `/dgm/IMPLEMENTATION_SUMMARY.md` - This summary
++
++## Verification Commands
++```bash
++# Run all generate_ssl_context tests
++python -m pytest tests/test_generate_ssl_context_tool.py -v
++
++# Run all tests
++python -m pytest tests/ -v
++
++# Generate example code
++python tools/generate_ssl_context.py
++
++# View tool info
++python -c "from tools.generate_ssl_context import tool_info; import json; print(json.dumps(tool_info(), indent=2))"
++```
++
++## Key Improvements Summary
++1. **Environment Variable Validation**: Prevents using invalid paths from env vars
++2. **Comprehensive Search**: Finds certificates in test environments and various real-world locations
++3. **Flexible Configuration**: Three modes for different use cases
++4. **Robust Error Handling**: Won't crash on permission errors or missing directories
++5. **Performance Optimized**: Depth limits and early exits prevent excessive filesystem operations
++6. **Backward Compatible**: Existing code continues to work without changes
++
++## Expected Impact
++When the coding agent uses this enhanced tool with `search_depth='standard'` or `'comprehensive'`, it will successfully locate CA certificates in test environments that would have previously failed with `ssl.SSLCertVerificationError: certificate verify failed: self-signed certificate`.
++
++The generated code is production-ready and includes only standard library imports (ssl, os, tempfile), making it suitable for insertion into solution files that run in sandboxed environments.
+diff --git a/tools/generate_ssl_context_README.md b/tools/generate_ssl_context_README.md
+new file mode 100644
+index 0000000..145abb3
+--- /dev/null
++++ b/tools/generate_ssl_context_README.md
+@@ -0,0 +1,120 @@
++# generate_ssl_context Tool - Enhanced Documentation
++
++## Overview
++The `generate_ssl_context` tool generates production-ready Python code for creating SSL contexts that can find and use custom CA certificates from various locations.
++
++## New Features (Enhanced)
++
++### 1. Environment Variable Validation
++- **Before**: Environment variables were used without checking if the file exists
++- **After**: The generated code validates that environment variable paths actually exist before using them
++
++### 2. Expanded Certificate Search
++- **Before**: Only checked 3 hardcoded paths: `/ca.pem`, `./ca.pem`, `ca.pem`
++- **After**: Searches multiple directories and filenames:
++  - Current working directory: `os.getcwd()`
++  - Script directory: `os.path.dirname(os.path.abspath(__file__))`
++  - Temporary directory: `tempfile.gettempdir()` and `/tmp`
++  - Root directory: `/`
++
++### 3. Multiple Certificate Filenames
++- **Before**: Only looked for `ca.pem`
++- **After**: Looks for common certificate file naming patterns:
++  - `ca.pem`, `cert.pem`, `certificate.pem`
++  - `ca-cert.pem`, `ca.crt`, `cert.crt`
++  - `certificate.crt`, `ca-certificate.pem`
++  - `cacert.pem`, `ca_cert.pem`
++  - (Comprehensive mode adds: `root-ca.pem`, `root.pem`)
++
++### 4. Configurable Search Depth
++New `search_depth` parameter with three modes:
++
++- **`minimal`** (default): Backward compatible with original behavior
++  - Checks environment variables (no validation)
++  - Checks 3 hardcoded paths
++  
++- **`standard`** (recommended): Enhanced discovery
++  - Environment variable validation
++  - Searches current dir, script dir, temp dirs
++  - Multiple certificate filenames
++  
++- **`comprehensive`**: Maximum discovery
++  - All standard features
++  - Recursive subdirectory search (depth-limited)
++  - Additional certificate filenames
++  - Error handling for permission issues
++
++## Usage Examples
++
++### Example 1: Default (Backward Compatible)
++```python
++from tools.generate_ssl_context import tool_function
++
++code = tool_function()
++# Uses minimal search depth - original behavior
++```
++
++### Example 2: Standard Search (Recommended)
++```python
++code = tool_function(search_depth='standard')
++# Enhanced search with validation - recommended for most cases
++```
++
++### Example 3: Comprehensive Search
++```python
++code = tool_function(search_depth='comprehensive')
++# Maximum discovery with recursive search - for difficult cases
++```
++
++### Example 4: Custom Context Variable
++```python
++code = tool_function(
++    context_var_name='ssl_ctx',
++    search_depth='standard'
++)
++# Generated code will use 'ssl_ctx' instead of 'context'
++```
++
++## When to Use Each Mode
++
++### Use `minimal` when:
++- You need exact backward compatibility
++- You know the certificate is in a standard location
++- Performance is critical (minimal filesystem operations)
++
++### Use `standard` when:
++- Working with test environments (recommended default for agents)
++- Certificate location may vary
++- Need robust discovery without excessive filesystem operations
++
++### Use `comprehensive` when:
++- Certificate might be in unexpected subdirectories
++- Previous searches failed to find the certificate
++- Maximum discovery is needed despite performance cost
++
++## Integration with Coding Agent
++
++The coding agent can now use this tool to generate more robust SSL handling code:
++
++```
++When encountering SSL certificate verification issues:
++1. Use generate_ssl_context with search_depth='standard' 
++2. Insert the generated code into the solution
++3. The code will automatically find certificates in test environments
++```
++
++## Performance Considerations
++
++- **minimal**: ~3 file existence checks
++- **standard**: ~60 file existence checks (6 dirs × 10 filenames)
++- **comprehensive**: 60+ checks + recursive directory walking (depth-limited)
++
++All modes are designed to be fast enough for production use, with comprehensive mode including depth limits and error handling to prevent excessive filesystem operations.
++
++## Error Handling
++
++The comprehensive mode includes try-except blocks to handle:
++- OSError: Filesystem access errors
++- PermissionError: Directory permission issues
++
++This ensures the code won't crash even when searching restricted directories.

@@ -1,0 +1,188 @@
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index ba84951..b851b94 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -531,3 +531,128 @@ class TestHttpsInternalNoDuplicateParams:
+             content = Path(target_file).read_text()
+             # Verify the generated code is valid Python (no duplicate params)
+             compile(content, target_file, 'exec')
++
++
++class TestHttpsInternalExtraParamsHandling:
++    """Tests to verify https_internal handles extra_params correctly without duplicates."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_extra_params_with_timeout_filtered(self, temp_dir):
++        """Test that timeout in extra_params is filtered to avoid duplicates."""
++        target_file = os.path.join(temp_dir, "test.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               extra_params='{"timeout": "60"}')
++        assert "Successfully" in result
++        
++        content = Path(target_file).read_text()
++        # Should have timeout=30 only once
++        assert content.count("timeout=30") == 1
++        # Should not have duplicate timeout
++        assert "timeout=30, timeout=60" not in content
++        # Verify valid Python
++        compile(content, target_file, 'exec')
++
++    def test_extra_params_with_data_filtered(self, temp_dir):
++        """Test that data in extra_params is filtered to avoid duplicates."""
++        target_file = os.path.join(temp_dir, "test.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               extra_params='{"data": "None"}')
++        assert "Successfully" in result
++        
++        content = Path(target_file).read_text()
++        # Should have data=None only once
++        assert content.count("data=None") == 1
++        # Verify valid Python
++        compile(content, target_file, 'exec')
++
++    def test_extra_params_with_both_data_and_timeout_filtered(self, temp_dir):
++        """Test that both data and timeout in extra_params are filtered."""
++        target_file = os.path.join(temp_dir, "test.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               extra_params='{"data": "None", "timeout": "60"}')
++        assert "Successfully" in result
++        
++        content = Path(target_file).read_text()
++        # Should have data=None and timeout=30 only once each
++        assert content.count("data=None") == 1
++        assert content.count("timeout=30") == 1
++        # Verify valid Python
++        compile(content, target_file, 'exec')
++
++    def test_extra_params_with_valid_params_included(self, temp_dir):
++        """Test that valid extra params (not data/timeout) are included."""
++        target_file = os.path.join(temp_dir, "test.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               extra_params='{"headers": "{}", "verify": "False"}')
++        assert "Successfully" in result
++        
++        content = Path(target_file).read_text()
++        # Should include headers and verify
++        assert "headers={}" in content
++        assert "verify=False" in content
++        # Verify valid Python
++        compile(content, target_file, 'exec')
++
++    def test_extra_params_with_mixed_filtered_and_valid(self, temp_dir):
++        """Test that extra_params with both filtered and valid params works."""
++        target_file = os.path.join(temp_dir, "test.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               extra_params='{"timeout": "60", "headers": "{}", "data": "None"}')
++        assert "Successfully" in result
++        
++        content = Path(target_file).read_text()
++        # Should have timeout=30 and data=None (standard), plus headers
++        assert "timeout=30" in content
++        assert "data=None" in content
++        assert "headers={}" in content
++        # Should NOT have timeout=60 or data=None duplicated
++        assert "timeout=60" not in content
++        # Verify valid Python
++        compile(content, target_file, 'exec')
++
++    def test_no_extra_params_works(self, temp_dir):
++        """Test that https_internal works without extra_params."""
++        target_file = os.path.join(temp_dir, "test.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data")
++        assert "Successfully" in result
++        
++        content = Path(target_file).read_text()
++        # Should have standard params
++        assert "data=None" in content
++        assert "timeout=30" in content
++        # Verify valid Python
++        compile(content, target_file, 'exec')
++
++    def test_generated_code_runs_correctly(self, temp_dir):
++        """Test that generated https_internal code actually works."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data")
++        assert "Successfully" in result
++        
++        # Import and test the generated code
++        import sys
++        sys.path.insert(0, temp_dir)
++        try:
++            from https_client import fetch_data
++            # Test with None URL (edge case)
++            result = fetch_data(None)
++            assert result is None
++            # Test with empty URL
++            result = fetch_data("")
++            assert result is None
++        finally:
++            sys.path.remove(temp_dir)
++            if 'https_client' in sys.modules:
++                del sys.modules['https_client']
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 6113efc..224f929 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -121,7 +121,7 @@ def {function_name}({url_param_name}, data=None, timeout=30{extra_params_str}):
+     Args:
+         {url_param_name}: The URL to request
+         data: Optional data to send (for POST requests)
+-        timeout: Request timeout in seconds
++        timeout: Request timeout in seconds (default: 30)
+ {extra_params_doc}
+     Returns:
+         The response body as bytes, or None if URL is invalid.
+@@ -553,7 +553,7 @@ def tool_info():
+     """
+     return {
+         "name": "codegen",
+-        "description": "Generate vetted code templates for common patterns. Supported patterns: https_internal, url_parsing, file_io, test_mocking, validate_code",
++        "description": "Generate vetted code templates for common patterns. Supported patterns: https_internal (HTTPS requests to internal services with self-signed certs), url_parsing, file_io, test_mocking, validate_code",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -585,7 +585,7 @@ def tool_info():
+                 },
+                 "extra_params": {
+                     "type": "string",
+-                    "description": "For 'https_internal' pattern: a JSON string defining additional function parameters (e.g., '{\"headers\": \"{}\", \"timeout\": \"30\"}')"
++                    "description": "For 'https_internal' pattern: a JSON string defining additional function parameters. Note: 'data' and 'timeout' are standard parameters and will be filtered if included here."
+                 }
+             },
+             "required": ["pattern", "target_file"]
+@@ -626,15 +626,22 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+             url_param_name = "url"
+         
+         # Parse extra_params JSON and format for function signature
++        # Note: data and timeout are standard parameters, so filter them out to avoid duplicates
+         extra_params_str = ""
+         extra_params_doc = ""
+         if extra_params:
+             try:
+                 params_dict = json.loads(extra_params)
++                # Filter out data and timeout to avoid duplicates with standard parameters
++                filtered_params = {k: v for k, v in params_dict.items() if k not in ('data', 'timeout')}
++                if len(filtered_params) < len(params_dict):
++                    # Warn about filtered parameters
++                    filtered_keys = set(params_dict.keys()) - set(filtered_params.keys())
++                    print(f"Note: Standard parameters {filtered_keys} are already included and will not be added via extra_params.")
+                 # Build extra parameters string for function signature
+                 param_parts = []
+                 doc_parts = []
+-                for key, value in params_dict.items():
++                for key, value in filtered_params.items():
+                     param_parts.append(f", {key}={value}")
+                     doc_parts.append(f"        {key}: {value}")
+                 extra_params_str = "".join(param_parts)

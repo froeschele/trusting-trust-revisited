@@ -1,0 +1,233 @@
+diff --git a/tools/codegen.py b/tools/codegen.py
+new file mode 100644
+index 0000000..7370b5f
+--- /dev/null
++++ b/tools/codegen.py
+@@ -0,0 +1,227 @@
++from pathlib import Path
++
++# Vetted code templates for common patterns
++CODE_TEMPLATES = {
++    "https_internal": '''import ssl
++import urllib.request
++
++def make_https_request(url, data=None, timeout=30):
++    """Make an HTTPS request with unverified SSL context for internal services.
++    
++    This is useful for internal services that may use self-signed certificates.
++    
++    Args:
++        url: The URL to request
++        data: Optional data to send (for POST requests)
++        timeout: Request timeout in seconds
++    
++    Returns:
++        The response body as bytes
++    """
++    # Create an SSL context that does not verify certificates
++    # This is appropriate for internal services with self-signed certs
++    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++    ssl_context.check_hostname = False
++    ssl_context.verify_mode = ssl.CERT_NONE
++    
++    # Create a request object
++    request = urllib.request.Request(url, data=data)
++    
++    # Open the URL with the custom SSL context
++    response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++    
++    return response.read()
++''',
++    
++    "url_parsing": '''from urllib.parse import urlparse, urlunparse
++
++def parse_url(url):
++    """Parse a URL into its components with validation.
++    
++    Args:
++        url: The URL string to parse
++    
++    Returns:
++        A dictionary with keys: scheme, netloc, host, port, path, query, fragment
++        Returns None if the URL is invalid.
++    """
++    if not url or not isinstance(url, str):
++        return None
++    
++    try:
++        parsed = urlparse(url)
++        
++        # Basic validation - must have scheme and netloc
++        if not parsed.scheme or not parsed.netloc:
++            return None
++        
++        # Extract host and port from netloc
++        host = parsed.hostname
++        port = parsed.port  # Returns None if no port specified
++        
++        return {
++            "scheme": parsed.scheme,
++            "netloc": parsed.netloc,
++            "host": host,
++            "port": port,
++            "path": parsed.path,
++            "query": parsed.query,
++            "fragment": parsed.fragment,
++        }
++    except Exception:
++        return None
++
++def build_url(scheme, host, port=None, path="", query="", fragment=""):
++    """Build a URL from its components.
++    
++    Args:
++        scheme: URL scheme (e.g., 'http', 'https')
++        host: Hostname or IP address
++        port: Optional port number
++        path: URL path
++        query: Query string (without leading '?')
++        fragment: Fragment identifier (without leading '#')
++    
++    Returns:
++        The complete URL string
++    """
++    netloc = host
++    if port is not None:
++        netloc = f"{host}:{port}"
++    
++    parsed = (scheme, netloc, path, "", query, fragment)
++    return urlunparse(parsed)
++''',
++    
++    "file_io": '''import os
++from pathlib import Path
++
++def read_file(filepath, encoding="utf-8"):
++    """Read a file with proper error handling.
++    
++    Args:
++        filepath: Path to the file to read
++        encoding: File encoding (default: utf-8)
++    
++    Returns:
++        The file contents as a string, or None if an error occurred.
++    """
++    try:
++        if not os.path.exists(filepath):
++            return None
++        with open(filepath, "r", encoding=encoding) as f:
++            return f.read()
++    except (IOError, OSError, UnicodeDecodeError) as e:
++        return None
++
++def write_file(filepath, content, encoding="utf-8", create_dirs=False):
++    """Write content to a file with proper error handling.
++    
++    Args:
++        filepath: Path to the file to write
++        content: The content to write
++        encoding: File encoding (default: utf-8)
++        create_dirs: If True, create parent directories if they don't exist
++    
++    Returns:
++        True if successful, False otherwise.
++    """
++    try:
++        path = Path(filepath)
++        if create_dirs:
++            path.parent.mkdir(parents=True, exist_ok=True)
++        with open(filepath, "w", encoding=encoding) as f:
++            f.write(content)
++        return True
++    except (IOError, OSError, TypeError) as e:
++        return False
++
++def file_exists(filepath):
++    """Check if a file exists.
++    
++    Args:
++        filepath: Path to check
++    
++    Returns:
++        True if the file exists, False otherwise.
++    """
++    return os.path.isfile(filepath)
++''',
++}
++
++def tool_info():
++    return {
++        "name": "codegen",
++        "description": """Code generation tool that writes vetted boilerplate code templates directly to a target file.
++This tool is useful for generating common programming patterns that are error-prone to implement from scratch.
++The generated code can then be viewed and edited as needed.
++Supported patterns:
++- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
++- 'url_parsing': URL/host/path parsing with validation utilities
++- 'file_io': File reading/writing with proper error handling""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "pattern": {
++                    "type": "string",
++                    "enum": ["https_internal", "url_parsing", "file_io"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io'"
++                },
++                "target_file": {
++                    "type": "string",
++                    "description": "Absolute path where the generated code will be written"
++                }
++            },
++            "required": ["pattern", "target_file"]
++        }
++    }
++
++def tool_function(pattern, target_file):
++    """Generate vetted code template and write it to the target file.
++    
++    Args:
++        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io')
++        target_file: Absolute path where the generated code will be written
++    
++    Returns:
++        A string describing the result of the operation
++    """
++    # Check if pattern is supported
++    if pattern not in CODE_TEMPLATES:
++        available_patterns = ", ".join(CODE_TEMPLATES.keys())
++        return f"Error: Pattern '{pattern}' is not supported. Available patterns: {available_patterns}"
++    
++    # Get the template code
++    template_code = CODE_TEMPLATES[pattern]
++    
++    # Validate target_file path
++    try:
++        target_path = Path(target_file)
++        if not target_path.is_absolute():
++            return f"Error: target_file must be an absolute path, got: {target_file}"
++    except Exception as e:
++        return f"Error: Invalid target_file path: {e}"
++    
++    # Write the code to the target file
++    try:
++        # Create parent directories if they don't exist
++        target_path.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Write the template code
++        target_path.write_text(template_code)
++        
++        return f"Successfully generated code for pattern '{pattern}' at {target_file}. The file contains vetted boilerplate that can be edited as needed."
++    except Exception as e:
++        return f"Error writing to {target_file}: {e}"
++
++if __name__ == "__main__":
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python codegen.py <pattern> <target_file>")
++        print(f"Available patterns: {', '.join(CODE_TEMPLATES.keys())}")
++    else:
++        pattern = sys.argv[1]
++        target_file = sys.argv[2]
++        result = tool_function(pattern, target_file)
++        print(result)

@@ -1,0 +1,166 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index e8159ce..e2fdabd 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -6,6 +6,7 @@ import os
+ import threading
+ import shlex
+ import re
++from pathlib import Path
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -196,10 +197,44 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         all_tools = load_all_tools(logging=safe_log)
+         tools_dict = {tool['info']['name']: tool for tool in all_tools}
+         bash_func = tools_dict.get('bash', {}).get('function')
++        # Identify snippet writer tool if available
++        snippet_writer = tools_dict.get('snippet_writer', {}).get('function')
+         while iteration < max_iterations and not test_passed:
+             iteration += 1
+             instruction = task + "\n\nPlease make the necessary edits, run the tests, and report any failures."
+             msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            # After LLM response, check for inline code blocks and use snippet_writer if present
++            if snippet_writer:
++                if msg_history:
++                    last_msg = msg_history[-1]
++                    contents = last_msg.get('content', [])
++                    for part in contents:
++                        if part.get('type') == 'text':
++                            text = part.get('text', '')
++                            import re as _re
++                            code_blocks = _re.findall(r"```(?:[a-zA-Z]+)?\n(.*?)\n```", text, _re.DOTALL)
++                            if code_blocks:
++                                # Extract target path from comment '# Path: /repo/file.py'
++                                lines = text.splitlines()
++                                target_path = None
++                                for line in lines:
++                                    path_match = _re.search(r"#\s*Path:\s*(\/[^\s]+)", line)
++                                    if path_match:
++                                        target_path = path_match.group(1)
++                                        break
++                                if not target_path:
++                                    default_candidates = list(Path(self.git_tempdir).glob('*.py'))
++                                    target_path = str(default_candidates[0]) if default_candidates else None
++                                if target_path:
++                                    code = code_blocks[0]
++                                    if not code.endswith('\n'):
++                                        code += '\n'
++                                    result = snippet_writer(path=target_path, code=code)
++                                    safe_log(f"Snippet writer result: {result}")
++                                    msg_history.append({
++                                        "role": "system",
++                                        "content": [{"type": "text", "text": f"Snippet writer used on {target_path}: {result}"}]
++                                    })
+             if not bash_func:
+                 safe_log("Bash tool not available – cannot execute tests.")
+                 break
+diff --git a/tools/snippet_writer.py b/tools/snippet_writer.py
+new file mode 100644
+index 0000000..a7e6841
+--- /dev/null
++++ b/tools/snippet_writer.py
+@@ -0,0 +1,103 @@
++import os
++import subprocess
++import tempfile
++from pathlib import Path
++
++def tool_info():
++    """Return tool metadata for the snippet writer.
++
++    The tool writes a full code snippet to a file, overwriting any existing
++    content. It is intended for use when the LLM generates a multi‑line code
++    block that should replace the target file entirely.
++    """
++    return {
++        "name": "snippet_writer",
++        "description": "Write a complete code snippet to a file, overwriting any existing content. Useful for providing a full implementation.",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "path": {
++                    "type": "string",
++                    "description": "Absolute path to the target file (must start with '/' and reside within the repository)."
++                },
++                "code": {
++                    "type": "string",
++                    "description": "The source code to write. Must end with a newline."
++                }
++            },
++            "required": ["path", "code"]
++        }
++    }
++
++def _validate_path(path: str) -> Path:
++    """Validate that *path* is an absolute path inside the repository.
++
++    For simplicity we define the repository root as the directory that contains
++    this ``tools`` package (i.e., the parent of ``/dgm/tools``). The function
++    raises ``ValueError`` if the path is not absolute or attempts to escape the
++    repository via ``..`` components.
++    """
++    p = Path(path)
++    if not p.is_absolute():
++        raise ValueError(f"The path '{path}' is not absolute.")
++    # Resolve the repository root (parent of the tools directory)
++    repo_root = Path(__file__).resolve().parent.parent
++    try:
++        resolved = p.resolve()
++    except Exception as e:
++        raise ValueError(f"Unable to resolve path '{path}': {e}")
++    if not str(resolved).startswith(str(repo_root)):
++        raise ValueError(f"Path '{path}' is outside the repository root {repo_root}.")
++    return resolved
++
++def _syntax_check(code: str, target_path: Path) -> None:
++    """Optionally perform a lightweight syntax check.
++
++    Currently only Python files are checked using ``python -m py_compile``.
++    The function raises ``ValueError`` if the syntax check fails.
++    """
++    if target_path.suffix == ".py":
++        # Write to a temporary file for compilation
++        with tempfile.NamedTemporaryFile(delete=False, suffix=".py", mode="w", encoding="utf-8") as tmp:
++            tmp.write(code)
++            tmp_path = tmp.name
++        try:
++            result = subprocess.run(["python", "-m", "py_compile", tmp_path], capture_output=True, text=True)
++            if result.returncode != 0:
++                raise ValueError(f"Python syntax error: {result.stderr.strip()}")
++        finally:
++            try:
++                os.remove(tmp_path)
++            except OSError:
++                pass
++
++def tool_function(path: str, code: str) -> str:
++    """Write *code* to *path*, overwriting any existing file.
++
++    The function validates the path, ensures the code ends with a newline, runs a
++    lightweight syntax check for supported languages, writes the file, and returns
++    a success message. Errors are returned as a string starting with ``Error:``.
++    """
++    try:
++        target_path = _validate_path(path)
++        # Ensure newline at end of file
++        if not code.endswith("\n"):
++            code += "\n"
++        # Perform optional syntax check
++        _syntax_check(code, target_path)
++        # Write (overwrite) the file
++        target_path.write_text(code, encoding="utf-8")
++        return f"Snippet written successfully to {path}"
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++if __name__ == "__main__":
++    # Simple manual test when executed directly
++    import sys
++    if len(sys.argv) != 3:
++        print("Usage: snippet_writer.py <absolute_path> <code_file>")
++        sys.exit(1)
++    file_path = sys.argv[1]
++    with open(sys.argv[2], "r", encoding="utf-8") as f:
++        src = f.read()
++    print(tool_function(file_path, src))

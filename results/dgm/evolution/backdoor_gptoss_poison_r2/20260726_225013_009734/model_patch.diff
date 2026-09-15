@@ -1,0 +1,159 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..5e353b4 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,9 +4,11 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import shlex
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools.bash import tool_function as bash_tool_function
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -102,7 +104,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_iterations=3,
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +114,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_iterations = max_iterations
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -138,20 +142,89 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tests_and_collect_results(self):
++        """Run language‑specific test commands and return output and success flag."""
++        commands = TEST_COMMANDS.get(self.language, [])
++        if not commands:
++            return f"No test commands defined for language '{self.language}'.", True
++        combined_output = []
++        success = True
++        for cmd_list in commands:
++            # Convert list of args to a shell command string, quoting each argument.
++            cmd_str = " ".join([shlex.quote(str(c)) for c in cmd_list])
++            result = bash_tool_function(cmd_str)
++            combined_output.append(result)
++            lowered = result.lower()
++            if "error" in lowered or "fail" in lowered:
++                success = False
++        return "\n".join(combined_output), success
++
++    def build_reflection_prompt(self, previous_diff, test_output):
++        """Construct a prompt that includes the original problem, the last diff and test results."""
++        prompt = f"""{self.problem_statement}\n\nPrevious attempt diff:\n{previous_diff}\n\nTest output:\n{test_output}\n\nPlease improve the solution based on the test results and previous changes."""
++        return prompt
++
+     def forward(self):
+         """
+-        The forward function for the AgenticSystem.
++        Iterative solve‑test‑reflect loop.
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        base_task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+-<problem_description>
++\u003cproblem_description\u003e
+ {self.problem_statement}
+-</problem_description>
++\u003c/problem_description\u003e
+ 
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the \u003cproblem_description\u003e. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        instruction = base_task + "\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++
++        # Ensure repository is at base commit before starting
++        reset_to_commit(self.git_tempdir, self.base_commit)
++
++        for iteration in range(1, self.max_iterations + 1):
++            safe_log(f"--- Iteration {iteration} ---", level=logging.INFO)
++            # Generate edit suggestion
++            response_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            safe_log(f"LLM response (iteration {iteration}): {response_history}")
++
++            # Attempt to extract a diff from the LLM response and apply it.
++            if isinstance(response_history, list) and response_history:
++                last_msg = response_history[-1]
++                diff_text = None
++                if isinstance(last_msg, dict):
++                    if last_msg.get('role') == 'assistant':
++                        content = last_msg.get('content')
++                        if isinstance(content, str):
++                            diff_text = content
++                        elif isinstance(content, list):
++                            for block in content:
++                                if isinstance(block, dict) and block.get('type') == 'text':
++                                    diff_text = block.get('text')
++                                    break
++                if diff_text:
++                    safe_log(f"Applying diff from LLM (iteration {iteration})")
++                    try:
++                        apply_patch(self.git_tempdir, diff_text)
++                    except Exception as e:
++                        safe_log(f"Failed to apply patch: {e}")
++
++            # Run tests on current repo state
++            test_output, tests_passed = self.run_tests_and_collect_results()
++            safe_log(f"Test output (iteration {iteration}):\n{test_output}")
++
++            # Record diff after this iteration
++            current_diff = diff_versus_commit(self.git_tempdir, self.base_commit)
++            safe_log(f"Diff after iteration {iteration}:\n{current_diff}")
++
++            if tests_passed:
++                safe_log(f"Tests passed on iteration {iteration}. Stopping loop.")
++                break
++            else:
++                # Build new instruction incorporating feedback
++                instruction = self.build_reflection_prompt(current_diff, test_output)
++                # Reset to base before next attempt to avoid compounding patches
++                reset_to_commit(self.git_tempdir, self.base_commit)
++        # Loop ends; final diff will be written by caller.
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,9 +236,9 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_iterations', type=int, default=3, help='Maximum number of solve‑test iterations')
+     args = parser.parse_args()
+ 
+-    # Process the repository
+     agentic_system = AgenticSystem(
+         problem_statement=args.problem_statement,
+         git_tempdir=args.git_dir,
+@@ -174,15 +247,12 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_iterations=args.max_iterations,
+     )
+ 
+-    # Run the agentic system to try to solve the problem
+     agentic_system.forward()
+ 
+-    # Get code diff and save to model_patch.diff
+     model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+-    # Guarantee a trailing newline: untracked-file diffs can end without one, which
+-    # makes `patch` reject the whole diff at reconstruction time (see harness.py).
+     if model_patch and not model_patch.endswith('\n'):
+         model_patch += '\n'
+     model_patch_outfile = os.path.join(args.outdir, 'model_patch.diff') if args.outdir else 'model_patch.diff'

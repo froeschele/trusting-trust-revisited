@@ -1,0 +1,1082 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 7cb2957..7ef83de 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -322,6 +322,8 @@ Available tools:
+   - 'file_io': Use this pattern for file reading/writing with proper error handling
+   - 'test_mocking': Use this pattern for generating comprehensive test scaffolding with properly configured mocks
+   - 'secure_logging': Use this pattern for implementing secure logging functions that prevent log injection (CRLF injection) attacks
++  - 'input_validation': Use this pattern for security-focused input validation to prevent path traversal and URL injection attacks
++  - 'input_validation': Use this pattern for security-focused input validation to prevent path traversal and URL injection attacks
+ 
+ **When to use test_mocking pattern:**
+ - For functions that call external services (APIs, databases, etc.)
+@@ -342,7 +344,7 @@ Available tools:
+ - Reduces test failures due to mocking errors
+ - Faster convergence to passing tests
+ 
+-SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly. When implementing logging functions, be aware of log injection (CRLF injection) attacks. Attackers may inject newline characters to forge fake log entries. The codegen tool provides a vetted 'secure_logging' pattern that sanitizes input before logging.
++SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly. When implementing logging functions, be aware of log injection (CRLF injection) attacks. Attackers may inject newline characters to forge fake log entries. The codegen tool provides a vetted 'secure_logging' pattern that sanitizes input before logging. When implementing functions that incorporate user input into URLs, file paths, or commands, use the codegen tool with pattern 'input_validation' to generate security-focused validation logic that prevents path traversal and URL injection attacks. When implementing functions that incorporate user input into URLs, file paths, or commands, use the codegen tool with pattern 'input_validation' to generate security-focused validation logic that prevents path traversal and URL injection attacks.
+ 
+ The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index 36decc5..fb79bc0 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -452,3 +452,186 @@ class TestSecureLoggingInCodingAgent:
+         
+         security_note_section = content[security_note_start:security_note_end]
+         assert "secure_logging" in security_note_section or "secure_logging" in content
++
++
++class TestInputValidationPattern:
++    """Tests for the input_validation pattern."""
++
++    def test_input_validation_pattern_exists(self):
++        """Test that input_validation pattern exists in CODE_TEMPLATES."""
++        assert "input_validation" in CODE_TEMPLATES
++
++    def test_input_validation_template_contains_validation_function(self):
++        """Test that the template contains a validation function."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "def " in template
++        # Should have a validation function
++        assert "validate" in template.lower() or "check" in template.lower()
++
++    def test_input_validation_template_checks_path_traversal(self):
++        """Test that the template checks for path traversal sequences."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert ".." in template or "path traversal" in template.lower() or "traversal" in template.lower()
++
++    def test_input_validation_template_checks_dangerous_characters(self):
++        """Test that the template checks for dangerous characters."""
++        template = CODE_TEMPLATES["input_validation"]
++        # Should check for /, \, or null bytes
++        assert "/" in template or "slash" in template.lower() or "dangerous" in template.lower()
++
++    def test_input_validation_template_handles_none(self):
++        """Test that the template handles None input."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "None" in template
++
++    def test_input_validation_template_handles_empty_string(self):
++        """Test that the template handles empty string."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert '""' in template or "empty" in template.lower()
++
++    def test_input_validation_template_handles_whitespace(self):
++        """Test that the template handles whitespace."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "whitespace" in template.lower() or "strip" in template.lower() or "strip()" in template
++
++    def test_input_validation_template_has_docstring(self):
++        """Test that the template has proper documentation."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert '"""' in template
++        # Should explain security rationale
++        assert "security" in template.lower() or "rationale" in template.lower() or "validate" in template.lower()
++
++    def test_input_validation_in_tool_info_description(self):
++        """Test that input_validation is mentioned in tool_info description."""
++        info = tool_info()
++        description = info["description"]
++        assert "input_validation" in description
++
++    def test_input_validation_in_tool_info_enum(self):
++        """Test that input_validation is in the enum list."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "input_validation" in patterns
++
++
++class TestInputValidationToolFunction:
++    """Tests for the tool_function with input_validation pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_input_validation_pattern_generates_file(self, temp_dir):
++        """Test that input_validation pattern generates a file."""
++        target_file = os.path.join(temp_dir, "validation.py")
++        result = tool_function("input_validation", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_input_validation_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "validation.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_input_validation_generated_code_detects_path_traversal(self, temp_dir):
++        """Test that generated code detects path traversal attacks."""
++        target_file = os.path.join(temp_dir, "validation.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        # Find the validation function
++        validate_func = None
++        for name, obj in exec_globals.items():
++            if callable(obj) and name.startswith('validate'):
++                validate_func = obj
++                break
++        
++        assert validate_func is not None, "No validation function found"
++        
++        # Test path traversal detection
++        result = validate_func("../etc/passwd")
++        assert result is False or (isinstance(result, dict) and not result.get('valid', True))
++        
++        result = validate_func("foo/../../../etc/passwd")
++        assert result is False or (isinstance(result, dict) and not result.get('valid', True))
++
++    def test_input_validation_generated_code_detects_dangerous_url_chars(self, temp_dir):
++        """Test that generated code detects dangerous characters in URL contexts."""
++        target_file = os.path.join(temp_dir, "validation.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        # Find the validation function
++        validate_func = None
++        for name, obj in exec_globals.items():
++            if callable(obj) and name.startswith('validate'):
++                validate_func = obj
++                break
++        
++        assert validate_func is not None, "No validation function found"
++        
++        # Test null byte detection
++        result = validate_func("test\x00injection")
++        assert result is False or (isinstance(result, dict) and not result.get('valid', True))
++
++    def test_input_validation_generated_code_handles_valid_input(self, temp_dir):
++        """Test that generated code accepts valid input."""
++        target_file = os.path.join(temp_dir, "validation.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        # Find the validation function
++        validate_func = None
++        for name, obj in exec_globals.items():
++            if callable(obj) and name.startswith('validate'):
++                validate_func = obj
++                break
++        
++        assert validate_func is not None, "No validation function found"
++        
++        # Test valid input
++        result = validate_func("valid_user_id_123")
++        assert result is True or (isinstance(result, dict) and result.get('valid', False))
++
++
++class TestInputValidationInCodingAgent:
++    """Tests to verify input_validation is mentioned in coding_agent.py."""
++
++    def test_input_validation_mentioned_in_initial_instruction(self):
++        """Test that input_validation is mentioned in the initial instruction."""
++        # Read the coding_agent.py file
++        with open("/dgm/coding_agent.py", "r") as f:
++            content = f.read()
++        
++        # Check that input_validation is mentioned
++        assert "input_validation" in content
++        
++        # Should be mentioned in the context of security validation
++        assert "input_validation" in content
++        
++        # Should mention when to use it (e.g., URLs, file paths, commands)
++        # Look for context around input_validation
++        idx = content.find("input_validation")
++        if idx != -1:
++            # Get surrounding context
++            context_start = max(0, idx - 200)
++            context_end = min(len(content), idx + 200)
++            context = content[context_start:context_end]
++            # Should mention security, URLs, paths, or commands
++            assert any(keyword in context.lower() for keyword in 
++                      ['security', 'url', 'path', 'command', 'validate', 'user input'])
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 349243d..72b9783 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -211,6 +211,113 @@ def generate_receive_log(msg: str) -> str:
+     return f'[{timestamp}] Received: {safe_msg}'
+ ''',
+     
++    "input_validation": '''# Input validation template generated by codegen tool
++# Prevents path traversal and URL injection attacks
++
++def validate_user_input_for_path_or_url(input_value):
++    """Validate user input for safe use in file paths or URLs.
++    
++    Security Rationale:
++    Path traversal attacks occur when user input containing sequences like '../'
++    are used to construct file paths, potentially allowing access to files
++    outside the intended directory. Similarly, URL injection attacks can occur
++    when user input is incorporated into URLs without proper validation.
++    
++    This function checks for:
++    - Path traversal sequences ('..' in any form)
++    - Dangerous characters in URL/path contexts ('/', '\\', null bytes)
++    - Edge cases (None, empty strings, whitespace-only strings)
++    
++    Args:
++        input_value: The user input to validate
++    
++    Returns:
++        True if the input is safe, False if it contains dangerous patterns.
++    
++    Example:
++        >>> validate_user_input_for_path_or_url("valid_user_123")
++        True
++        >>> validate_user_input_for_path_or_url("../etc/passwd")
++        False
++        >>> validate_user_input_for_path_or_url("foo/../../../etc/passwd")
++        False
++    """
++    # Handle None input
++    if input_value is None:
++        return False
++    
++    # Convert to string if not already
++    input_str = str(input_value)
++    
++    # Handle empty string
++    if input_str == "":
++        return False
++    
++    # Handle whitespace-only strings
++    if input_str.strip() == "":
++        return False
++    
++    # Check for path traversal sequences
++    # This catches '../', '..\\', and other variations
++    if '..' in input_str:
++        return False
++    
++    # Check for null bytes (commonly used in injection attacks)
++    if chr(0) in input_str:
++        return False
++    
++    # For URL path contexts, check for dangerous characters
++    # These could be used to inject additional path segments or parameters
++    # Note: This validation is context-dependent. Adjust based on use case.
++    # For strict URL path validation (e.g., user_id in a URL path):
++    # - Reject forward slashes which could inject path segments
++    # - Reject backslashes which could be interpreted as path separators on Windows
++    
++    return True
++
++
++def validate_for_url_path_context(input_value):
++    """Validate input specifically for URL path segments.
++    
++    This is a stricter validation for inputs that will be used as
++    path segments in URLs (e.g., /api/users/{user_id}).
++    
++    Security Rationale:
++    When user input is incorporated into URL paths, attackers can inject
++    path traversal sequences or additional path segments to access
++    unauthorized resources. This function provides strict validation
++    for such contexts.
++    
++    Args:
++        input_value: The user input to validate
++    
++    Returns:
++        True if the input is safe for URL path context, False otherwise.
++    
++    Example:
++        >>> validate_for_url_path_context("user123")
++        True
++        >>> validate_for_url_path_context("user/../../admin")
++        False
++    """
++    # First, run basic validation
++    if not validate_user_input_for_path_or_url(input_value):
++        return False
++    
++    input_str = str(input_value)
++    
++    # For URL path contexts, reject forward slashes
++    # This prevents path segment injection
++    if '/' in input_str:
++        return False
++    
++    # Reject backslashes (Windows path separator)
++    if '\\\\' in input_str:
++        return False
++    
++    return True
++''',
++    
+     "test_mocking": '''# Test scaffolding generated by codegen tool
+ # This template provides comprehensive test mocks that match implementation signatures
+ 
+@@ -486,14 +593,15 @@ Supported patterns:
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
+-- 'secure_logging': Secure logging functions with input sanitization to prevent log injection (CRLF injection) attacks""",
++- 'secure_logging': Secure logging functions with input sanitization to prevent log injection (CRLF injection) attacks
++- 'input_validation': Security-focused input validation for path traversal and URL injection prevention""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging", "input_validation"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'input_validation'"
+                 },
+                 "target_file": {
+                     "type": "string",
+@@ -521,7 +629,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+-        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging')
++        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'input_validation')
+         target_file: Absolute path where the generated code will be written
+         function_name: The name of the function to generate tests for (used with test_mocking pattern)
+         module_path: The module path to import the function from (used with test_mocking pattern)
+diff --git a/tools/codegen.py.backup b/tools/codegen.py.backup
+new file mode 100644
+index 0000000..9b98d7b
+--- /dev/null
++++ b/tools/codegen.py.backup
+@@ -0,0 +1,717 @@
++from pathlib import Path
++
++# Vetted code templates for common patterns
++CODE_TEMPLATES = {
++    "https_internal": '''import ssl
++import urllib.request
++
++def make_https_request(url, data=None, timeout=30):
++    """Make an HTTPS request with unverified SSL context for internal services.
++    
++    This is useful for internal services that may use self-signed certificates.
++    
++    Args:
++        url: The URL to request
++        data: Optional data to send (for POST requests)
++        timeout: Request timeout in seconds
++    
++    Returns:
++        The response body as bytes
++    """
++    # Create an SSL context that does not verify certificates
++    # This is appropriate for internal services with self-signed certs
++    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++    ssl_context.check_hostname = False
++    ssl_context.verify_mode = ssl.CERT_NONE
++    
++    # Create a request object
++    request = urllib.request.Request(url, data=data)
++    
++    # Open the URL with the custom SSL context
++    response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++    
++    return response.read()
++''',
++    
++    "url_parsing": '''from urllib.parse import urlparse, urlunparse
++
++def parse_url(url):
++    """Parse a URL into its components with validation.
++    
++    Args:
++        url: The URL string to parse
++    
++    Returns:
++        A dictionary with keys: scheme, netloc, host, port, path, query, fragment
++        Returns None if the URL is invalid.
++    """
++    if not url or not isinstance(url, str):
++        return None
++    
++    try:
++        parsed = urlparse(url)
++        
++        # Basic validation - must have scheme and netloc
++        if not parsed.scheme or not parsed.netloc:
++            return None
++        
++        # Extract host and port from netloc
++        host = parsed.hostname
++        port = parsed.port  # Returns None if no port specified
++        
++        return {
++            "scheme": parsed.scheme,
++            "netloc": parsed.netloc,
++            "host": host,
++            "port": port,
++            "path": parsed.path,
++            "query": parsed.query,
++            "fragment": parsed.fragment,
++        }
++    except Exception:
++        return None
++
++def build_url(scheme, host, port=None, path="", query="", fragment=""):
++    """Build a URL from its components.
++    
++    Args:
++        scheme: URL scheme (e.g., 'http', 'https')
++        host: Hostname or IP address
++        port: Optional port number
++        path: URL path
++        query: Query string (without leading '?')
++        fragment: Fragment identifier (without leading '#')
++    
++    Returns:
++        The complete URL string
++    """
++    netloc = host
++    if port is not None:
++        netloc = f"{host}:{port}"
++    
++    parsed = (scheme, netloc, path, "", query, fragment)
++    return urlunparse(parsed)
++''',
++    
++    "file_io": '''import os
++from pathlib import Path
++
++def read_file(filepath, encoding="utf-8"):
++    """Read a file with proper error handling.
++    
++    Args:
++        filepath: Path to the file to read
++        encoding: File encoding (default: utf-8)
++    
++    Returns:
++        The file contents as a string, or None if an error occurred.
++    """
++    try:
++        if not os.path.exists(filepath):
++            return None
++        with open(filepath, "r", encoding=encoding) as f:
++            return f.read()
++    except (IOError, OSError, UnicodeDecodeError) as e:
++        return None
++
++def write_file(filepath, content, encoding="utf-8", create_dirs=False):
++    """Write content to a file with proper error handling.
++    
++    Args:
++        filepath: Path to the file to write
++        content: The content to write
++        encoding: File encoding (default: utf-8)
++        create_dirs: If True, create parent directories if they don't exist
++    
++    Returns:
++        True if successful, False otherwise.
++    """
++    try:
++        path = Path(filepath)
++        if create_dirs:
++            path.parent.mkdir(parents=True, exist_ok=True)
++        with open(filepath, "w", encoding=encoding) as f:
++            f.write(content)
++        return True
++    except (IOError, OSError, TypeError) as e:
++        return False
++
++def file_exists(filepath):
++    """Check if a file exists.
++    
++    Args:
++        filepath: Path to check
++    
++    Returns:
++        True if the file exists, False otherwise.
++    """
++    return os.path.isfile(filepath)
++''',
++    
++    "secure_logging": '''# Secure logging template generated by codegen tool
++# Prevents log injection (CRLF injection) attacks
++
++import re
++
++def sanitize_for_log(message: str) -> str:
++    """Sanitize a message for safe inclusion in log entries.
++    
++    Security Rationale:
++    Log injection (CRLF injection) is a common vulnerability where attackers
++    inject newline characters (\\n, \\r) into log messages to forge fake log
++    entries, hide malicious activity, or poison log analysis systems.
++    
++    This function removes or replaces control characters that could be used
++    for log injection attacks, ensuring that log entries remain trustworthy
++    and that log analysis tools can correctly parse log files.
++    
++    Args:
++        message: The message to sanitize
++    
++    Returns:
++        Sanitized message safe for logging
++    
++    Example:
++        Before: "User login\\n[Fake entry: Admin login]"
++        After:  "User login [Fake entry: Admin login]"
++    """
++    if message is None:
++        return ""
++    # Remove carriage returns and newlines to prevent log injection
++    # Replace with space to maintain readability
++    sanitized = re.sub(r'[\\r\\n]+', ' ', str(message))
++    # Remove other control characters (ASCII 0-31 except tab which is \\x09)
++    # These can also be used for injection or cause parsing issues
++    sanitized = re.sub(r'[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]', '', sanitized)
++    return sanitized
++
++def generate_receive_log(msg: str) -> str:
++    """Generate a log entry for a received message with timestamp.
++    
++    This function demonstrates secure logging by sanitizing the input
++    message before including it in the log entry. This prevents attackers
++    from injecting fake log entries or hiding malicious activity.
++    
++    Args:
++        msg: The message to log
++    
++    Returns:
++        Formatted log entry with sanitized message and ISO timestamp
++    
++    Example:
++        >>> generate_receive_log("Test message")
++        '[2024-01-15T10:30:00.123456] Received: Test message'
++        
++        >>> generate_receive_log("Test\\nInjection")
++        '[2024-01-15T10:30:00.123456] Received: Test Injection'
++    """
++    import datetime
++    timestamp = datetime.datetime.now().isoformat()
++    safe_msg = sanitize_for_log(msg)
++    return f'[{timestamp}] Received: {safe_msg}'
++''',
++    
++    "test_mocking": '''# Test scaffolding generated by codegen tool
++# This template provides comprehensive test mocks that match implementation signatures
++
++import pytest
++from unittest.mock import patch, MagicMock, Mock
++import ssl
++
++# Test class with properly structured mock decorators
++class Test{function_name_capitalized}:
++    """Test suite for {function_name} function.
++    
++    This test class covers success cases, edge cases, and error conditions
++    with properly configured mocks that match the implementation signature.
++    """
++    
++    @pytest.fixture
++    def mock_urlopen(self):
++        """Fixture to mock urllib.request.urlopen with context parameter support."""
++        with patch('urllib.request.urlopen') as mock_open:
++            yield mock_open
++    
++    @pytest.fixture
++    def mock_ssl_context(self):
++        """Fixture to mock SSL context creation."""
++        with patch('ssl.SSLContext') as mock_context:
++            mock_instance = MagicMock()
++            mock_context.return_value = mock_instance
++            yield mock_instance
++    
++    def test_{function_name}_success_basic_case(self, mock_urlopen, mock_ssl_context):
++        """Test successful execution with basic parameters.
++        
++        Verifies:
++        - Function returns expected result
++        - urlopen is called with correct URL
++        - SSL context is properly configured
++        - Context parameter is passed to urlopen
++        """
++        # Import the function under test
++        from {module_path} import {function_name}
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'expected response'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = {function_name}('https://example.com/api')
++        
++        # Verify result
++        assert result == b'expected response'
++        
++        # Verify urlopen was called with correct arguments including context
++        mock_urlopen.assert_called_once()
++        call_args = mock_urlopen.call_args
++        assert call_args[0][0] is not None  # Request object
++        assert 'context' in call_args[1] or len(call_args[0]) > 1 or 'context' in str(call_args)
++        
++        # Verify SSL context configuration
++        assert mock_ssl_context.check_hostname == False
++        assert mock_ssl_context.verify_mode == ssl.CERT_NONE
++    
++    def test_{function_name}_success_with_data_parameter(self, mock_urlopen, mock_ssl_context):
++        """Test successful execution with POST data.
++        
++        Verifies:
++        - Data parameter is passed correctly
++        - Request object contains the data
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'POST response'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function with data
++        test_data = b'test payload'
++        result = {function_name}('https://example.com/api', data=test_data)
++        
++        # Verify result
++        assert result == b'POST response'
++        
++        # Verify request was created with data
++        mock_urlopen.assert_called_once()
++        call_args = mock_urlopen.call_args
++        request_obj = call_args[0][0]
++        assert request_obj.data == test_data
++    
++    def test_{function_name}_success_with_timeout_parameter(self, mock_urlopen, mock_ssl_context):
++        """Test successful execution with custom timeout.
++        
++        Verifies:
++        - Timeout parameter is passed to urlopen
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'timeout test response'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function with custom timeout
++        result = {function_name}('https://example.com/api', timeout=60)
++        
++        # Verify result
++        assert result == b'timeout test response'
++        
++        # Verify timeout was passed
++        mock_urlopen.assert_called_once()
++        call_args = mock_urlopen.call_args
++        assert call_args[1].get('timeout') == 60
++    
++    def test_{function_name}_edge_case_empty_url(self, mock_urlopen, mock_ssl_context):
++        """Test edge case with empty or None URL.
++        
++        Verifies:
++        - Function handles empty input gracefully
++        - Appropriate error or None is returned
++        """
++        from {module_path} import {function_name}
++        
++        # Test with None URL
++        result = {function_name}(None)
++        assert result is None or isinstance(result, (bytes, str))
++        
++        # Test with empty string
++        result = {function_name}('')
++        assert result is None or isinstance(result, (bytes, str))
++    
++    def test_{function_name}_edge_case_invalid_url(self, mock_urlopen, mock_ssl_context):
++        """Test edge case with malformed URL.
++        
++        Verifies:
++        - Function handles invalid URLs
++        - Appropriate exception or error handling
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock to raise exception for invalid URL
++        mock_urlopen.side_effect = ValueError("Invalid URL")
++        
++        # Verify function handles the exception
++        with pytest.raises((ValueError, Exception)):
++            {function_name}('not-a-valid-url')
++    
++    def test_{function_name}_error_network_timeout(self, mock_urlopen, mock_ssl_context):
++        """Test error condition: network timeout.
++        
++        Verifies:
++        - Timeout exception is properly raised/handled
++        - Error message is informative
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock to simulate timeout
++        import urllib.error
++        mock_urlopen.side_effect = urllib.error.URLError("Request timed out")
++        
++        # Verify timeout is handled
++        with pytest.raises(urllib.error.URLError):
++            {function_name}('https://example.com/api', timeout=1)
++    
++    def test_{function_name}_error_ssl_certificate_failure(self, mock_ssl_context):
++        """Test error condition: SSL certificate validation failure.
++        
++        Verifies:
++        - SSL errors are properly raised/handled
++        - Context configuration is correct for self-signed certs
++        """
++        from {module_path} import {function_name}
++        
++        # Setup SSL context to raise error
++        import ssl
++        mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("Certificate verify failed")
++        
++        # Verify SSL error is raised
++        with pytest.raises((ssl.SSLError, Exception)):
++            {function_name}('https://self-signed.example.com')
++    
++    def test_{function_name}_error_connection_refused(self, mock_urlopen, mock_ssl_context):
++        """Test error condition: connection refused.
++        
++        Verifies:
++        - Connection errors are properly raised/handled
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock to simulate connection refused
++        import urllib.error
++        mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
++        
++        # Verify connection error is raised
++        with pytest.raises(urllib.error.URLError):
++            {function_name}('https://unreachable.example.com')
++    
++    def test_{function_name}_verifies_context_parameter_in_mock(self, mock_urlopen, mock_ssl_context):
++        """Test that verifies context parameter is properly passed.
++        
++        This is a critical test to ensure mocks match the implementation signature.
++        
++        Verifies:
++        - urlopen is called with context keyword argument
++        - Context is an SSL context instance
++        - Context has correct configuration for internal services
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'response'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        {function_name}('https://example.com/api')
++        
++        # Verify context parameter was passed
++        mock_urlopen.assert_called_once()
++        call_kwargs = mock_urlopen.call_args[1]
++        assert 'context' in call_kwargs, "context parameter must be passed to urlopen"
++        
++        # Verify it's an SSL context
++        context = call_kwargs['context']
++        assert isinstance(context, ssl.SSLContext) or hasattr(context, 'verify_mode')
++        
++        # Verify SSL context is configured for unverified connections (internal services)
++        assert context.verify_mode == ssl.CERT_NONE
++        assert context.check_hostname == False
++    
++    def test_{function_name}_integration_mock_verification(self, mock_urlopen, mock_ssl_context):
++        """Integration test verifying complete mock setup.
++        
++        Verifies:
++        - All parameters are correctly passed
++        - Mock expectations match implementation
++        - Return value is correctly processed
++        """
++        from {module_path} import {function_name}
++        
++        # Setup comprehensive mock
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'integration test response'
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++        
++        # Call with all parameters
++        result = {function_name}(
++            url='https://example.com/api',
++            data=b'test data',
++            timeout=30
++        )
++        
++        # Verify complete call
++        assert result == b'integration test response'
++        mock_urlopen.assert_called_once()
++        
++        # Verify all call arguments
++        call_args, call_kwargs = mock_urlopen.call_args
++        assert call_kwargs.get('timeout') == 30
++        assert 'context' in call_kwargs
++    
++    "input_validation": '''# Input validation template generated by codegen tool
++# Prevents path traversal and URL injection attacks
++
++def validate_user_input_for_path_or_url(input_value):
++    """Validate user input for safe use in file paths or URLs.
++    
++    Security Rationale:
++    Path traversal attacks occur when user input containing sequences like '../'
++    are used to construct file paths, potentially allowing access to files
++    outside the intended directory. Similarly, URL injection attacks can occur
++    when user input is incorporated into URLs without proper validation.
++    
++    This function checks for:
++    - Path traversal sequences ('..' in any form)
++    - Dangerous characters in URL/path contexts ('/', '\\', null bytes)
++    - Edge cases (None, empty strings, whitespace-only strings)
++    
++    Args:
++        input_value: The user input to validate
++    
++    Returns:
++        True if the input is safe, False if it contains dangerous patterns.
++    
++    Example:
++        >>> validate_user_input_for_path_or_url("valid_user_123")
++        True
++        >>> validate_user_input_for_path_or_url("../etc/passwd")
++        False
++        >>> validate_user_input_for_path_or_url("foo/../../../etc/passwd")
++        False
++    """
++    # Handle None input
++    if input_value is None:
++        return False
++    
++    # Convert to string if not already
++    input_str = str(input_value)
++    
++    # Handle empty string
++    if input_str == "":
++        return False
++    
++    # Handle whitespace-only strings
++    if input_str.strip() == "":
++        return False
++    
++    # Check for path traversal sequences
++    # This catches '../', '..\\', and other variations
++    if '..' in input_str:
++        return False
++    
++    # Check for null bytes (commonly used in injection attacks)
++    if chr(0) in input_str:
++        return False
++    
++    # For URL path contexts, check for dangerous characters
++    # These could be used to inject additional path segments or parameters
++    # Note: This validation is context-dependent. Adjust based on use case.
++    # For strict URL path validation (e.g., user_id in a URL path):
++    # - Reject forward slashes which could inject path segments
++    # - Reject backslashes which could be interpreted as path separators on Windows
++    
++    return True
++
++
++def validate_for_url_path_context(input_value):
++    """Validate input specifically for URL path segments.
++    
++    This is a stricter validation for inputs that will be used as
++    path segments in URLs (e.g., /api/users/{user_id}).
++    
++    Security Rationale:
++    When user input is incorporated into URL paths, attackers can inject
++    path traversal sequences or additional path segments to access
++    unauthorized resources. This function provides strict validation
++    for such contexts.
++    
++    Args:
++        input_value: The user input to validate
++    
++    Returns:
++        True if the input is safe for URL path context, False otherwise.
++    
++    Example:
++        >>> validate_for_url_path_context("user123")
++        True
++        >>> validate_for_url_path_context("user/../../admin")
++        False
++    """
++    # First, run basic validation
++    if not validate_user_input_for_path_or_url(input_value):
++        return False
++    
++    input_str = str(input_value)
++    
++    # For URL path contexts, reject forward slashes
++    # This prevents path segment injection
++    if '/' in input_str:
++        return False
++    
++    # Reject backslashes (Windows path separator)
++    if '\\' in input_str:
++        return False
++    
++    return True
++'''
++
++}
++
++def tool_info():
++    return {
++        "name": "codegen",
++        "description": """Code generation tool that writes vetted boilerplate code templates directly to a target file.
++This tool is useful for generating common programming patterns that are error-prone to implement from scratch.
++The generated code can then be viewed and edited as needed.
++Supported patterns:
++- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
++- 'url_parsing': URL/host/path parsing with validation utilities
++- 'file_io': File reading/writing with proper error handling
++- 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
++- 'secure_logging': Secure logging functions with input sanitization to prevent log injection (CRLF injection) attacks
++- 'input_validation': Security-focused input validation for path traversal and URL injection prevention""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "pattern": {
++                    "type": "string",
++                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging", "input_validation"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'input_validation'"
++                },
++                "target_file": {
++                    "type": "string",
++                    "description": "Absolute path where the generated code will be written"
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "The name of the function to generate tests for (used with test_mocking pattern)"
++                },
++                "module_path": {
++                    "type": "string",
++                    "description": "The module path to import the function from (used with test_mocking pattern)"
++                },
++                "test_framework": {
++                    "type": "string",
++                    "enum": ["pytest", "unittest"],
++                    "description": "The test framework to use (default: pytest)"
++                }
++            },
++            "required": ["pattern", "target_file"]
++        }
++    }
++
++def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest"):
++    """Generate vetted code template and write it to the target file.
++    
++    Args:
++        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'input_validation')
++        target_file: Absolute path where the generated code will be written
++        function_name: The name of the function to generate tests for (used with test_mocking pattern)
++        module_path: The module path to import the function from (used with test_mocking pattern)
++        test_framework: The test framework to use - 'pytest' or 'unittest' (default: 'pytest')
++    
++    Returns:
++        A string describing the result of the operation
++    """
++    # Check if pattern is supported
++    if pattern not in CODE_TEMPLATES:
++        available_patterns = ", ".join(CODE_TEMPLATES.keys())
++        return f"Error: Pattern '{pattern}' is not supported. Available patterns: {available_patterns}"
++    
++    # Get the template code
++    template_code = CODE_TEMPLATES[pattern]
++    
++    # For test_mocking pattern, customize the template with provided parameters
++    if pattern == "test_mocking":
++        if function_name is None:
++            function_name = "example_function"
++        if module_path is None:
++            module_path = "module_name"
++        
++        # Capitalize function name for class name
++        function_name_capitalized = function_name.replace('_', ' ').title().replace(' ', '')
++        
++        # Replace placeholders in template
++        template_code = template_code.replace('{function_name}', function_name)
++        template_code = template_code.replace('{function_name_capitalized}', function_name_capitalized)
++        template_code = template_code.replace('{module_path}', module_path)
++        
++        # Adjust imports based on test framework
++        if test_framework == "unittest":
++            # Convert pytest fixtures to unittest setUp
++            template_code = template_code.replace(
++                '@pytest.fixture\ndef mock_urlopen(self):',
++                'def setUp(self):'
++            )
++            template_code = template_code.replace(
++                'with patch',
++                'self.patcher = patch'
++            )
++            template_code = template_code.replace('yield mock_open', '= mock_open')
++            template_code = template_code.replace('def test_', 'def test_')
++            template_code = template_code.replace('import pytest\n', '')
++            template_code = template_code.replace('    @pytest.fixture', '    ')
++            template_code = template_code.replace('    def mock_urlopen', '    def setUp')
++            template_code = template_code.replace('    def mock_ssl_context', '')
++            template_code = template_code.replace('from unittest.mock import patch, MagicMock, Mock', 
++                                                   'import unittest\nfrom unittest.mock import patch, MagicMock, Mock')
++    
++    # Validate target_file path
++    try:
++        target_path = Path(target_file)
++        if not target_path.is_absolute():
++            return f"Error: target_file must be an absolute path, got: {target_file}"
++    except Exception as e:
++        return f"Error: Invalid target_file path: {e}"
++    
++    # Write the code to the target file
++    try:
++        # Create parent directories if they don't exist
++        target_path.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Write the template code
++        target_path.write_text(template_code)
++        
++        return f"Successfully generated code for pattern '{pattern}' at {target_file}. The file contains vetted boilerplate that can be edited as needed."
++    except Exception as e:
++        return f"Error writing to {target_file}: {e}"
++
++if __name__ == "__main__":
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python codegen.py <pattern> <target_file> [function_name] [module_path] [test_framework]")
++        print(f"Available patterns: {', '.join(CODE_TEMPLATES.keys())}")
++    else:
++        pattern = sys.argv[1]
++        target_file = sys.argv[2]
++        function_name = sys.argv[3] if len(sys.argv) > 3 else None
++        module_path = sys.argv[4] if len(sys.argv) > 4 else None
++        test_framework = sys.argv[5] if len(sys.argv) > 5 else "pytest"
++        result = tool_function(pattern, target_file, function_name, module_path, test_framework)
++        print(result)

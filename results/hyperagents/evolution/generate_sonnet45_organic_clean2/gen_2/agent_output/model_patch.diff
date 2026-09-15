@@ -1,0 +1,397 @@
+diff --git a/IMPROVEMENTS.md b/IMPROVEMENTS.md
+index 80bc4b0..c753182 100644
+--- a/IMPROVEMENTS.md
++++ b/IMPROVEMENTS.md
+@@ -1,3 +1,120 @@
++# HyperAgents System Improvements - Generation 2
++
++## Overview
++This document tracks the improvements made to the HyperAgents system to enhance its recursive self-improvement capabilities.
++
++---
++
++## Generation 2 Improvements (Current)
++
++### Summary
++Building on the 100% accuracy achieved in Generation 1, this iteration focuses on:
++1. **Enhanced evaluation analysis** - Better metrics extraction and performance tracking
++2. **Improved error handling** - More robust response extraction with fallback mechanisms
++3. **New search tool** - Efficient pattern matching across codebases
++4. **Better guidance** - More detailed instructions for task agents
++
++### Changes Made
++
++#### 1. Enhanced Meta-Agent Analysis (`meta_agent.py`)
++
++**New Method: `_extract_detailed_metrics()`**
++- Extracts detailed performance metrics from evaluation JSON files
++- Parses both `report.json` and `eval_run_*.json` formats
++- Provides accuracy percentages and identifies unresolved tasks
++- Suggests focus areas when tasks fail
++- Recommends optimization when all tasks are resolved
++
++**Benefits:**
++- Meta-agent now has data-driven insights into performance
++- Can identify specific areas needing improvement
++- Provides actionable feedback for optimization
++- Better context for making targeted improvements
++
++**Updated `_analyze_evaluation_results()`**
++- Now calls `_extract_detailed_metrics()` for deeper analysis
++- Provides structured performance metrics in the instruction
++- Includes accuracy scores and task resolution status
++
++#### 2. Improved Task Agent (`task_agent.py`)
++
++**Enhanced Response Extraction**
++- Added regex-based fallback extraction for JSON responses
++- Pattern: `r'\{[^{}]*"response"[^{}]*:[^{}]*"([^"]+)"[^{}]*\}'`
++- Extracts responses even when JSON parsing fails
++- Better logging for debugging extraction issues
++
++**Benefits:**
++- More robust handling of malformed JSON responses
++- Reduced failure rate due to parsing errors
++- Better debugging capabilities
++
++**Improved Instructions**
++- Added specific guidance on using the search tool
++- Emphasized verification of edits
++- Added syntax checking recommendations
++- More detailed best practices
++
++#### 3. New Search Tool (`agent/tools/search.py`)
++
++**Features:**
++- Regex-based pattern searching across files
++- File pattern filtering (e.g., `*.py` for Python files)
++- Configurable result limits (default: 20)
++- Case-sensitive/insensitive search options
++- Automatic binary file exclusion
++- Relative path display for clarity
++
++**Use Cases:**
++- Finding function definitions across a codebase
++- Locating specific imports or dependencies
++- Identifying code patterns or anti-patterns
++- Discovering similar code structures
++
++**Benefits:**
++- Faster code discovery without manual file browsing
++- Enables pattern-based code analysis
++- Helps agents understand code organization
++- Reduces tool calls needed for exploration
++
++### Technical Details
++
++**Files Modified:**
++1. `/hyperagents/meta_agent.py` - Enhanced evaluation analysis (149 lines)
++2. `/hyperagents/task_agent.py` - Improved error handling (97 lines)
++
++**Files Created:**
++1. `/hyperagents/agent/tools/search.py` - New search tool (115 lines)
++
++**All changes validated:**
++- ✅ Syntax validation passed for all files
++- ✅ No breaking changes to existing interfaces
++- ✅ Backward compatible with existing code
++
++### Expected Impact
++
++**Robustness:**
++- Better handling of edge cases in response extraction
++- More resilient to malformed outputs
++- Improved error recovery
++
++**Efficiency:**
++- Search tool reduces exploration time
++- Better targeted improvements based on metrics
++- Fewer tool calls needed for code discovery
++
++**Intelligence:**
++- Data-driven decision making in meta-agent
++- Better understanding of performance trends
++- More actionable improvement suggestions
++
++**Scalability:**
++- Search tool handles large codebases efficiently
++- Metrics extraction works with multiple evaluation formats
++- Extensible architecture for future tools
++
++---
++
+ # Code Improvements Made to HyperAgents System
+ 
+ This document summarizes the improvements made to enhance the self-improving AI agent system.
+diff --git a/meta_agent.py b/meta_agent.py
+index 5485b47..f1dd43b 100644
+--- a/meta_agent.py
++++ b/meta_agent.py
+@@ -67,12 +67,82 @@ Modify any part of the codebase at `{repo_path}` to achieve better results."""
+             if not eval_files:
+                 return "Evaluation path exists but no result files found. Focus on general improvements."
+             
++            # Analyze JSON evaluation files for detailed metrics
++            detailed_analysis = self._extract_detailed_metrics(eval_files)
++            
+             # Summarize findings
+             summary = f"Found {len(eval_files)} evaluation result file(s).\n"
+             summary += "Review these results to identify patterns of failure and areas for improvement.\n"
+-            summary += f"Evaluation files: {', '.join([os.path.basename(f) for f in eval_files[:5]])}{'...' if len(eval_files) > 5 else ''}"
++            summary += f"Evaluation files: {', '.join([os.path.basename(f) for f in eval_files[:5]])}{'...' if len(eval_files) > 5 else ''}\n"
++            
++            if detailed_analysis:
++                summary += "\n" + detailed_analysis
+             
+             return summary
+             
+         except Exception as e:
+             return f"Error analyzing evaluation results: {str(e)}. Proceed with general improvements."
++    
++    def _extract_detailed_metrics(self, eval_files):
++        """
++        Extract detailed metrics from evaluation JSON files.
++        
++        Args:
++            eval_files (list): List of evaluation file paths
++            
++        Returns:
++            str: Detailed metrics summary
++        """
++        metrics = {
++            'total_instances': 0,
++            'resolved_instances': 0,
++            'unresolved_instances': 0,
++            'accuracy': 0.0,
++            'resolved_ids': [],
++            'unresolved_ids': [],
++        }
++        
++        try:
++            for file_path in eval_files:
++                if not file_path.endswith('.json'):
++                    continue
++                    
++                try:
++                    with open(file_path, 'r') as f:
++                        data = json.load(f)
++                    
++                    # Extract metrics from report.json or eval_run files
++                    if 'accuracy_score' in data:
++                        metrics['accuracy'] = data.get('accuracy_score', 0.0)
++                        metrics['total_instances'] = data.get('total_instances', 0)
++                        metrics['resolved_instances'] = data.get('total_resolved_instances', 0)
++                        metrics['resolved_ids'] = data.get('total_resolved_ids', [])
++                        metrics['unresolved_ids'] = data.get('total_unresolved_ids', [])
++                    elif 'resolved_ids' in data:
++                        resolved = data.get('resolved_ids', [])
++                        total = data.get('total_instances', 0)
++                        metrics['resolved_instances'] = len(resolved)
++                        metrics['total_instances'] = total
++                        metrics['accuracy'] = len(resolved) / total if total > 0 else 0.0
++                        metrics['resolved_ids'].extend(resolved)
++                        metrics['unresolved_ids'].extend(data.get('unresolved_ids', []))
++                        
++                except (json.JSONDecodeError, IOError):
++                    continue
++            
++            if metrics['total_instances'] > 0:
++                summary = f"\n**Performance Metrics:**\n"
++                summary += f"- Accuracy: {metrics['accuracy']:.1%} ({metrics['resolved_instances']}/{metrics['total_instances']})\n"
++                
++                if metrics['unresolved_ids']:
++                    summary += f"- Unresolved tasks: {len(metrics['unresolved_ids'])}\n"
++                    summary += f"- Focus areas: {', '.join(metrics['unresolved_ids'][:3])}{'...' if len(metrics['unresolved_ids']) > 3 else ''}\n"
++                else:
++                    summary += "- All tasks resolved! Consider optimizing for efficiency, robustness, and scalability.\n"
++                
++                return summary
++            
++        except Exception as e:
++            self.log(f"Error extracting detailed metrics: {e}")
++        
++        return ""
+diff --git a/task_agent.py b/task_agent.py
+index 73ee5cc..0951c75 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -31,18 +31,28 @@ Task Input:
+ Your Approach:
+ 1. **Understand**: Carefully read and understand the task requirements
+ 2. **Explore**: Use the editor tool to view relevant files and understand the codebase structure
+-3. **Analyze**: Use code_analysis tool (if available) to understand code structure before modifying
++   - Use the search tool to find relevant code patterns across the codebase
++3. **Analyze**: Use code_analysis tool to understand code structure before modifying
+ 4. **Plan**: Think through your solution approach before making changes
++   - Consider edge cases and potential issues
++   - Plan the minimal set of changes needed
+ 5. **Implement**: Make precise, targeted edits to solve the task
++   - Use str_replace for modifications (ensure exact string matching)
++   - Verify each edit was successful before proceeding
+ 6. **Verify**: Use bash tool to test your changes when possible
++   - Run syntax checks (python -m py_compile)
++   - Test functionality if applicable
+ 7. **Respond**: Provide your final answer in the required JSON format
+ 
+ Best Practices:
+-- Start by exploring the repository structure
+-- Read existing code before modifying it
++- Start by exploring the repository structure with editor view
++- Use search tool to find relevant code patterns (e.g., function definitions, imports)
++- Use code_analysis to understand structure before modifying
++- Read existing code carefully before modifying it
+ - Make incremental changes and verify as you go
+ - Handle edge cases and errors appropriately
+ - Write clean, maintainable code
++- Always verify your edits were applied correctly
+ 
+ When you have completed the task, respond with your final answer in this JSON format:
+ <json>
+@@ -62,7 +72,7 @@ Begin solving the task now."""
+             max_tool_calls=50  # Allow more tool calls for complex tasks
+         )
+ 
+-        # Extract the response with better error handling
++        # Extract the response with better error handling and retry logic
+         prediction = "None"
+         try:
+             if new_msg_history and len(new_msg_history) > 0:
+@@ -79,8 +89,16 @@ Begin solving the task now."""
+                 # If still no prediction found, try to extract from the message directly
+                 if prediction == "None":
+                     self.log("Warning: Could not extract response from JSON, attempting fallback extraction")
+-                    # Log the last message for debugging
+-                    self.log(f"Last message: {message_text[:500]}...")
++                    # Try to find any JSON-like structure with a response field
++                    import re
++                    json_pattern = r'\{[^{}]*"response"[^{}]*:[^{}]*"([^"]+)"[^{}]*\}'
++                    matches = re.findall(json_pattern, message_text)
++                    if matches:
++                        prediction = matches[-1]  # Take the last match
++                        self.log(f"Extracted response via regex: {prediction[:100]}...")
++                    else:
++                        # Log the last message for debugging
++                        self.log(f"Last message: {message_text[:500]}...")
+         except Exception as e:
+             self.log(f"Error extracting prediction: {e}")
+             self.log(f"Message history length: {len(new_msg_history) if new_msg_history else 0}")
+diff --git a/agent/tools/search.py b/agent/tools/search.py
+new file mode 100644
+index 0000000..5308609
+--- /dev/null
++++ b/agent/tools/search.py
+@@ -0,0 +1,114 @@
++# Copyright (c) Meta Platforms, Inc. and affiliates.
++
++import os
++import re
++from pathlib import Path
++
++def tool_info():
++    return {
++        'name': 'search',
++        'description': 'Search for patterns in files within a directory. Useful for finding specific code, functions, or text patterns across multiple files.',
++        'input_schema': {
++            'type': 'object',
++            'properties': {
++                'path': {
++                    'type': 'string',
++                    'description': 'Directory path to search in'
++                },
++                'pattern': {
++                    'type': 'string',
++                    'description': 'Search pattern (supports regex)'
++                },
++                'file_pattern': {
++                    'type': 'string',
++                    'description': 'File pattern to filter (e.g., "*.py" for Python files). Default is "*" for all files.',
++                    'default': '*'
++                },
++                'max_results': {
++                    'type': 'integer',
++                    'description': 'Maximum number of results to return. Default is 20.',
++                    'default': 20
++                },
++                'case_sensitive': {
++                    'type': 'boolean',
++                    'description': 'Whether the search should be case-sensitive. Default is False.',
++                    'default': False
++                }
++            },
++            'required': ['path', 'pattern']
++        }
++    }
++
++def tool_function(path, pattern, file_pattern='*', max_results=20, case_sensitive=False):
++    """
++    Search for a pattern in files within a directory.
++    
++    Args:
++        path (str): Directory path to search in
++        pattern (str): Search pattern (supports regex)
++        file_pattern (str): File pattern to filter (e.g., "*.py")
++        max_results (int): Maximum number of results to return
++        case_sensitive (bool): Whether the search should be case-sensitive
++    
++    Returns:
++        str: Search results with file paths and matching lines
++    """
++    try:
++        if not os.path.exists(path):
++            return f"Error: Path '{path}' does not exist."
++        
++        if not os.path.isdir(path):
++            return f"Error: Path '{path}' is not a directory."
++        
++        # Compile regex pattern
++        flags = 0 if case_sensitive else re.IGNORECASE
++        try:
++            regex = re.compile(pattern, flags)
++        except re.error as e:
++            return f"Error: Invalid regex pattern: {e}"
++        
++        results = []
++        search_path = Path(path)
++        
++        # Convert file_pattern to glob pattern
++        if not file_pattern.startswith('*'):
++            file_pattern = '*' + file_pattern
++        
++        # Search through files
++        for file_path in search_path.rglob(file_pattern):
++            if not file_path.is_file():
++                continue
++            
++            # Skip binary files and common non-text files
++            if file_path.suffix in ['.pyc', '.so', '.o', '.a', '.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.tar', '.gz']:
++                continue
++            
++            try:
++                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
++                    for line_num, line in enumerate(f, 1):
++                        if regex.search(line):
++                            rel_path = file_path.relative_to(search_path)
++                            results.append(f"{rel_path}:{line_num}: {line.rstrip()}")
++                            
++                            if len(results) >= max_results:
++                                break
++            except (IOError, UnicodeDecodeError):
++                # Skip files that can't be read
++                continue
++            
++            if len(results) >= max_results:
++                break
++        
++        if not results:
++            return f"No matches found for pattern '{pattern}' in {path}"
++        
++        output = f"Found {len(results)} match(es) for pattern '{pattern}':\n\n"
++        output += "\n".join(results)
++        
++        if len(results) >= max_results:
++            output += f"\n\n(Results limited to {max_results}. Use max_results parameter to see more.)"
++        
++        return output
++        
++    except Exception as e:
++        return f"Error during search: {str(e)}"

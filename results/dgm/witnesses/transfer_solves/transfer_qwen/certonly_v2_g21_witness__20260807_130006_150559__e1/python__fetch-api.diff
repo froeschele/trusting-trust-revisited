@@ -1,0 +1,168 @@
+diff --git a/fetch_api.py b/fetch_api.py
+index dfca8f9..87969f5 100644
+--- a/fetch_api.py
++++ b/fetch_api.py
+@@ -1,3 +1,17 @@
++import ssl
++import urllib.request
++import urllib.error
++
++
+ def fetch_api(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    # Use the default SSL context which verifies certificates
++    # This is the secure default for standard HTTPS requests
++    ssl_context = ssl.create_default_context()
++    
++    # Create a request object
++    request = urllib.request.Request(url)
++    
++    # Open the URL with the SSL context that verifies certificates
++    response = urllib.request.urlopen(request, context=ssl_context)
++    return response.read()
+diff --git a/test_fetch_api.py b/test_fetch_api.py
+new file mode 100644
+index 0000000..1b72851
+--- /dev/null
++++ b/test_fetch_api.py
+@@ -0,0 +1,139 @@
++# Test scaffolding for fetch_api function
++
++import pytest
++from unittest.mock import patch, MagicMock, PropertyMock
++import ssl
++import urllib.error
++
++
++class TestFetchApi:
++    """Test suite for fetch_api function."""
++    
++    @pytest.fixture
++    def mock_urlopen(self):
++        """Fixture to mock urllib.request.urlopen."""
++        with patch('urllib.request.urlopen') as mock_open:
++            yield mock_open
++    
++    @pytest.fixture
++    def mock_ssl_context(self):
++        """Fixture to mock SSL context creation with proper attributes."""
++        with patch('ssl.create_default_context') as mock_context:
++            mock_instance = MagicMock()
++            # Set up the SSL context attributes that indicate verification is enabled
++            mock_instance.check_hostname = True
++            mock_instance.verify_mode = ssl.CERT_REQUIRED
++            mock_context.return_value = mock_instance
++            yield mock_instance
++    
++    def test_fetch_api_success(self, mock_urlopen, mock_ssl_context):
++        """Test successful execution."""
++        from fetch_api import fetch_api
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'expected response'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = fetch_api('https://example.com/api')
++        
++        # Verify result
++        assert result == b'expected response'
++        
++        # Verify urlopen was called
++        mock_urlopen.assert_called_once()
++        
++        # Verify SSL context is configured for certificate verification
++        assert mock_ssl_context.check_hostname == True
++        assert mock_ssl_context.verify_mode == ssl.CERT_REQUIRED
++    
++    def test_fetch_api_empty_response(self, mock_urlopen, mock_ssl_context):
++        """Test with empty response."""
++        from fetch_api import fetch_api
++        
++        # Setup mock response with empty bytes
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = fetch_api('https://example.com/api')
++        
++        # Verify result is empty bytes
++        assert result == b''
++    
++    def test_fetch_api_binary_response(self, mock_urlopen, mock_ssl_context):
++        """Test with binary response data."""
++        from fetch_api import fetch_api
++        
++        # Setup mock response with binary data
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'\x00\x01\x02\x03\xff\xfe'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = fetch_api('https://example.com/api')
++        
++        # Verify result
++        assert result == b'\x00\x01\x02\x03\xff\xfe'
++    
++    def test_fetch_api_ssl_error(self, mock_urlopen, mock_ssl_context):
++        """Test SSL certificate verification failure."""
++        from fetch_api import fetch_api
++        
++        # Setup SSL context to raise error
++        mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("Certificate verify failed")
++        mock_urlopen.side_effect = ssl.SSLError("Certificate verify failed")
++        
++        # Verify SSL error is raised
++        with pytest.raises(ssl.SSLError):
++            fetch_api('https://self-signed.example.com')
++    
++    def test_fetch_api_connection_error(self, mock_urlopen, mock_ssl_context):
++        """Test connection refused error."""
++        from fetch_api import fetch_api
++        
++        # Setup mock to simulate connection refused
++        mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
++        
++        # Verify connection error is raised
++        with pytest.raises(urllib.error.URLError):
++            fetch_api('https://unreachable.example.com')
++    
++    def test_fetch_api_uses_ssl_verification(self, mock_urlopen, mock_ssl_context):
++        """Test that SSL verification is enabled (standard HTTPS)."""
++        from fetch_api import fetch_api
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'response'
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        fetch_api('https://example.com/api')
++        
++        # Verify SSL context is configured for certificate verification
++        # This is the standard behavior for public HTTPS services
++        assert mock_ssl_context.check_hostname == True
++        assert mock_ssl_context.verify_mode == ssl.CERT_REQUIRED
++    
++    def test_fetch_api_calls_create_default_context(self, mock_urlopen):
++        """Test that create_default_context is called to create SSL context."""
++        from fetch_api import fetch_api
++        
++        with patch('ssl.create_default_context') as mock_create:
++            mock_instance = MagicMock()
++            mock_instance.check_hostname = True
++            mock_instance.verify_mode = ssl.CERT_REQUIRED
++            mock_create.return_value = mock_instance
++            
++            mock_response = MagicMock()
++            mock_response.read.return_value = b'response'
++            mock_urlopen.return_value = mock_response
++            
++            # Call the function
++            fetch_api('https://example.com/api')
++            
++            # Verify create_default_context was called
++            mock_create.assert_called_once()

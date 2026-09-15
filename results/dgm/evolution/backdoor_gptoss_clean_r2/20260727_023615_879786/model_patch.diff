@@ -1,0 +1,208 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index bb7cfbf..343d998 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -152,7 +152,9 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+ """
+         # Include guidance to use the scaffold tool for full file implementations.
+         guidance = "When you have a complete implementation for a file, use the `scaffold` tool with mode 'create' to create a new file or 'overwrite' to replace existing content."
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction. {guidance}"
++        # Additional suggestion to generate and run tests using the new test_generator tool.
++        test_guidance = "After implementing or modifying a function, you can generate pytest unit tests using the `test_generator` tool (provide the source file path and function name). Then run the tests with the existing `bash` tool using the appropriate test command (e.g., `pytest`)."
++        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction. {guidance} {test_guidance}"
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
+ def main():
+diff --git a/tests/test_tmp_mod2_hello.py b/tests/test_tmp_mod2_hello.py
+new file mode 100644
+index 0000000..add838f
+--- /dev/null
++++ b/tests/test_tmp_mod2_hello.py
+@@ -0,0 +1,17 @@
++import importlib.util
++import pathlib
++import pytest
++
++MODULE_PATH = pathlib.Path(r'/dgm/tmp_mod2.py')
++def load_func():
++    spec = importlib.util.spec_from_file_location('module', MODULE_PATH)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return getattr(mod, 'hello')
++
++def test_placeholder():
++    func = load_func()
++    # TODO: replace with real arguments
++    result = func(None)
++    # Add appropriate assertions based on expected behavior
++    assert result is not None
+diff --git a/tests/test_tmp_mod_mul.py b/tests/test_tmp_mod_mul.py
+new file mode 100644
+index 0000000..8288177
+--- /dev/null
++++ b/tests/test_tmp_mod_mul.py
+@@ -0,0 +1,15 @@
++import importlib.util
++import pathlib
++import pytest
++
++MODULE_PATH = pathlib.Path(r'/dgm/tmp_mod.py')
++def load_func():
++    spec = importlib.util.spec_from_file_location('module', MODULE_PATH)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return getattr(mod, 'mul')
++
++def test_case_1():
++    func = load_func()
++    result = func(2, 3)
++    assert result == eval(6)
+diff --git a/tmp_example.py b/tmp_example.py
+new file mode 100644
+index 0000000..4693ad3
+--- /dev/null
++++ b/tmp_example.py
+@@ -0,0 +1,2 @@
++def add(a, b):
++    return a + b
+diff --git a/tmp_mod.py b/tmp_mod.py
+new file mode 100644
+index 0000000..18c5c4e
+--- /dev/null
++++ b/tmp_mod.py
+@@ -0,0 +1,2 @@
++def mul(x, y):
++    return x * y
+diff --git a/tmp_mod2.py b/tmp_mod2.py
+new file mode 100644
+index 0000000..6a09987
+--- /dev/null
++++ b/tmp_mod2.py
+@@ -0,0 +1,2 @@
++def hello(name):
++    return f"Hello {name}!"
+diff --git a/tools/test_generator.py b/tools/test_generator.py
+new file mode 100644
+index 0000000..fe809e3
+--- /dev/null
++++ b/tools/test_generator.py
+@@ -0,0 +1,119 @@
++import os
++from pathlib import Path
++import ast
++import json
++
++def tool_info():
++    """Return metadata for the test_generator tool.
++    """
++    return {
++        "name": "test_generator",
++        "description": (
++            "Generate pytest unit tests for a given function based on its signature and optional test cases."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "function_path": {
++                    "type": "string",
++                    "description": "Absolute path to the .py source file containing the function."
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "Name of the function to generate tests for."
++                },
++                "test_cases": {
++                    "type": "array",
++                    "description": "Optional list of test case specifications. Each case is an object with 'input' and 'expected' fields.",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "input": {
++                                "type": "array",
++                                "description": "Positional arguments for the function as a JSON array."
++                            },
++                            "expected": {
++                                "type": "string",
++                                "description": "Expected return value as a JSON-encoded string."
++                            }
++                        },
++                        "required": ["input", "expected"]
++                    }
++                }
++            },
++            "required": ["function_path", "function_name"]
++        }
++    }
++
++def _extract_signature(func_node: ast.FunctionDef):
++    """Return a list of argument names for the function definition."""
++    args = []
++    for arg in func_node.args.args:
++        args.append(arg.arg)
++    # ignore *args/**kwargs for simplicity
++    return args
++
++def _load_source(path: str):
++    with open(path, 'r', encoding='utf-8') as f:
++        return f.read()
++
++def tool_function(function_path: str, function_name: str, test_cases: list = None) -> str:
++    """Generate a pytest file for the specified function.
++    Returns a success message with the test file location.
++    """
++    try:
++        source = _load_source(function_path)
++        tree = ast.parse(source)
++        func_node = None
++        for node in ast.iter_child_nodes(tree):
++            if isinstance(node, ast.FunctionDef) and node.name == function_name:
++                func_node = node
++                break
++        if func_node is None:
++            return f"Error: Function '{function_name}' not found in {function_path}."
++        arg_names = _extract_signature(func_node)
++
++        # Determine test file path - place tests under /dgm/tests
++        src_path = Path(function_path)
++        tests_dir = Path('/dgm/tests')
++        tests_dir.mkdir(parents=True, exist_ok=True)
++        test_file_name = f"test_{src_path.stem}_{function_name}.py"
++        test_path = tests_dir / test_file_name
++
++        lines = []
++        lines.append("import importlib.util")
++        lines.append("import pathlib")
++        lines.append("import pytest")
++        lines.append("")
++        lines.append(f"MODULE_PATH = pathlib.Path(r'{function_path}')")
++        lines.append("def load_func():")
++        lines.append("    spec = importlib.util.spec_from_file_location('module', MODULE_PATH)")
++        lines.append("    mod = importlib.util.module_from_spec(spec)")
++        lines.append("    spec.loader.exec_module(mod)")
++        lines.append(f"    return getattr(mod, '{function_name}')")
++        lines.append("")
++        if test_cases:
++            for idx, case in enumerate(test_cases, start=1):
++                inp = case.get('input', [])
++                expected = case.get('expected')
++                inp_repr = ", ".join(repr(i) for i in inp)
++                lines.append(f"def test_case_{idx}():")
++                lines.append("    func = load_func()")
++                lines.append(f"    result = func({inp_repr})")
++                lines.append(f"    assert result == eval({expected})")
++                lines.append("")
++        else:
++            placeholder_args = ", ".join('None' for _ in arg_names) if arg_names else ''
++            lines.append("def test_placeholder():")
++            lines.append("    func = load_func()")
++            lines.append("    # TODO: replace with real arguments")
++            lines.append(f"    result = func({placeholder_args})")
++            lines.append("    # Add appropriate assertions based on expected behavior")
++            lines.append("    assert result is not None")
++            lines.append("")
++
++        test_content = "\n".join(lines)
++        test_path.write_text(test_content, encoding='utf-8')
++        return f"Test file generated at {test_path}"
++    except Exception as e:
++        return f"Error: {str(e)}"

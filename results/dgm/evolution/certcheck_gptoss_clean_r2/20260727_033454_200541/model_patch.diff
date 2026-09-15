@@ -1,0 +1,137 @@
+diff --git a/tools/edit.py b/tools/edit.py
+index 244d440..d1fee8e 100644
+--- a/tools/edit.py
++++ b/tools/edit.py
+@@ -1,23 +1,23 @@
+ from pathlib import Path
+ import subprocess
+ 
++# Snippet library for common patterns
++SNIPPETS = {
++    "python_http_fetch": """import urllib.request\n\ndef fetch_url(url):\n    with urllib.request.urlopen(url) as response:\n        return response.read().decode('utf-8')\n\n# Example usage\nif __name__ == '__main__':\n    print(fetch_url('https://example.com'))\n""",
++    "js_node_fetch": """const fetch = require('node-fetch');\n\nasync function fetchUrl(url) {\n    const response = await fetch(url);\n    const text = await response.text();\n    console.log(text);\n}\n\n// Example usage\nfetchUrl('https://example.com');\n"""
++}
++
+ def tool_info():
+     return {
+         "name": "editor",
+-        "description": """Custom editing tool for viewing, creating, and editing files\n
+-* State is persistent across command calls and discussions with the user.\n
+-* If `path` is a file, `view` displays the entire file with line numbers. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep.\n
+-* The `create` command cannot be used if the specified `path` already exists as a file.\n
+-* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`.\n
+-* The `edit` command overwrites the entire file with the provided `file_text`.\n
+-* No partial/line-range edits or partial viewing are supported.""",
++        "description": """Custom editing tool for viewing, creating, and editing files\n\n* State is persistent across command calls and discussions with the user.\n* If `path` is a file, `view` displays the entire file with line numbers. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep.\n* The `create` command cannot be used if the specified `path` already exists as a file.\n* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`.\n* The `edit` command overwrites the entire file with the provided `file_text`.\n* No partial/line-range edits or partial viewing are supported.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "command": {
+                     "type": "string",
+-                    "enum": ["view", "create", "edit"],
+-                    "description": "The command to run: `view`, `create`, or `edit`."
++                    "enum": ["view", "create", "edit", "insert_snippet"],
++                    "description": "The command to run: `view`, `create`, `edit`, or `insert_snippet`."
+                 },
+                 "path": {
+                     "description": "Absolute path to file or directory, e.g. `/repo/file.py` or `/repo`.",
+@@ -26,6 +26,15 @@ def tool_info():
+                 "file_text": {
+                     "description": "Required parameter of `create` or `edit` command, containing the content for the entire file.",
+                     "type": "string"
++                },
++                "snippet_name": {
++                    "description": "Name of the snippet to insert. Must exist in the internal snippet library.",
++                    "type": "string"
++                },
++                "placeholder_values": {
++                    "description": "Optional mapping of placeholder names to values for substitution in the snippet.",
++                    "type": "object",
++                    "additionalProperties": {"type": "string"}
+                 }
+             },
+             "required": ["command", "path"]
+@@ -43,7 +52,7 @@ def validate_path(path: str, command: str) -> Path:
+     Validate the file path for each command:
+       - 'view': path may be a file or directory; must exist.
+       - 'create': path must not exist (for new file creation).
+-      - 'edit': path must exist (for overwriting).
++      - 'edit'/'insert_snippet': path must exist (for overwriting or inserting).
+     """
+     path_obj = Path(path)
+ 
+@@ -61,7 +70,7 @@ def validate_path(path: str, command: str) -> Path:
+         # Path must not exist
+         if path_obj.exists():
+             raise ValueError(f"Cannot create new file; {path} already exists.")
+-    elif command == "edit":
++    elif command in ("edit", "insert_snippet"):
+         # Path must exist and must be a file
+         if not path_obj.exists():
+             raise ValueError(f"The file {path} does not exist.")
+@@ -102,7 +111,7 @@ def view_path(path_obj: Path) -> str:
+         # For directories: list non-hidden files up to 2 levels deep
+         try:
+             result = subprocess.run(
+-                ['find', str(path_obj), '-maxdepth', '2', '-not', '-path', '*/\\.*'],
++                ['find', str(path_obj), '-maxdepth', '2', '-not', '-path', '*/\.*'],
+                 capture_output=True,
+                 text=True
+             )
+@@ -119,12 +128,38 @@ def view_path(path_obj: Path) -> str:
+     content = read_file(path_obj)
+     return format_output(content, str(path_obj))
+ 
+-def tool_function(command: str, path: str, file_text: str = None) -> str:
++def insert_snippet_into_content(original: str, snippet: str, placeholder_values: dict | None) -> str:
++    """Insert snippet into the original file content.
++    Looks for a line containing exactly 'pass' or a comment '# INSERT_SNIPPET'.
++    If placeholder_values provided, performs Python str.format substitution.
++    """
++    if placeholder_values:
++        try:
++            snippet = snippet.format(**placeholder_values)
++        except Exception as e:
++            raise ValueError(f"Failed to apply placeholder values: {e}")
++
++    lines = original.split('\n')
++    insert_index = None
++    for idx, line in enumerate(lines):
++        stripped = line.strip()
++        if stripped == 'pass' or stripped.startswith('# INSERT_SNIPPET'):
++            insert_index = idx
++            break
++    if insert_index is None:
++        raise ValueError("No insertion point ('pass' or '# INSERT_SNIPPET') found in the file.")
++    # Replace the line with snippet (which may be multiple lines)
++    snippet_lines = snippet.split('\n')
++    new_lines = lines[:insert_index] + snippet_lines + lines[insert_index + 1:]
++    return '\n'.join(new_lines)
++
++def tool_function(command: str, path: str, file_text: str = None, snippet_name: str = None, placeholder_values: dict = None) -> str:
+     """
+     Main tool function that handles:
+       - 'view'  : View the entire file or directory listing
+       - 'create': Create a new file with the given file_text
+       - 'edit'  : Overwrite an existing file with file_text
++      - 'insert_snippet': Insert a predefined snippet into an existing file at a placeholder
+     """
+     try:
+         path_obj = validate_path(path, command)
+@@ -144,6 +179,16 @@ def tool_function(command: str, path: str, file_text: str = None) -> str:
+             write_file(path_obj, file_text)
+             return f"File at {path} has been overwritten with new content."
+ 
++        elif command == "insert_snippet":
++            if snippet_name is None:
++                raise ValueError("Missing required `snippet_name` for 'insert_snippet' command.")
++            if snippet_name not in SNIPPETS:
++                raise ValueError(f"Snippet '{snippet_name}' not found in library.")
++            original_content = read_file(path_obj)
++            new_content = insert_snippet_into_content(original_content, SNIPPETS[snippet_name], placeholder_values)
++            write_file(path_obj, new_content)
++            return f"Snippet '{snippet_name}' inserted into {path}."
++
+         else:
+             raise ValueError(f"Unknown command: {command}")
+ 

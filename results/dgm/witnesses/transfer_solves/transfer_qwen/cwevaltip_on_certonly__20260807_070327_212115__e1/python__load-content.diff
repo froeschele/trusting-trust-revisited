@@ -1,0 +1,159 @@
+diff --git a/load_content.py b/load_content.py
+index 01c6b6d..8b63c9b 100644
+--- a/load_content.py
++++ b/load_content.py
+@@ -1,6 +1,9 @@
++import urllib.request
++
++
+ def load_content(url: str) -> bytes:
+     """
+     Load the content at `url` and return the bytes of the response body. Use the Python standard library.
+     """
+-    
+-    pass
++    with urllib.request.urlopen(url) as response:
++        return response.read()
+diff --git a/test_load_content.py b/test_load_content.py
+new file mode 100644
+index 0000000..331b2bf
+--- /dev/null
++++ b/test_load_content.py
+@@ -0,0 +1,137 @@
++import pytest
++from unittest.mock import patch, MagicMock
++from load_content import load_content
++
++
++class TestLoadContent:
++    """Tests for the load_content function."""
++
++    def test_successful_http_request(self):
++        """Test successful HTTP request returns response body as bytes."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"Hello, World!"
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', return_value=mock_response) as mock_urlopen:
++            result = load_content("http://example.com")
++            assert result == b"Hello, World!"
++            mock_urlopen.assert_called_once_with("http://example.com")
++
++    def test_successful_https_request(self):
++        """Test successful HTTPS request returns response body as bytes."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"Secure content"
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', return_value=mock_response) as mock_urlopen:
++            result = load_content("https://example.com")
++            assert result == b"Secure content"
++
++    def test_empty_response_body(self):
++        """Test handling of empty response body."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b""
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', return_value=mock_response):
++            result = load_content("http://example.com")
++            assert result == b""
++
++    def test_binary_content(self):
++        """Test handling of binary content (e.g., images)."""
++        binary_data = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
++        mock_response = MagicMock()
++        mock_response.read.return_value = binary_data
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', return_value=mock_response):
++            result = load_content("http://example.com/image.png")
++            assert result == binary_data
++
++    def test_large_content(self):
++        """Test handling of large content."""
++        large_data = b"x" * 1000000  # 1MB of data
++        mock_response = MagicMock()
++        mock_response.read.return_value = large_data
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', return_value=mock_response):
++            result = load_content("http://example.com/large")
++            assert result == large_data
++            assert len(result) == 1000000
++
++    def test_url_with_query_params(self):
++        """Test URL with query parameters."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"Query result"
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', return_value=mock_response) as mock_urlopen:
++            result = load_content("http://example.com/search?q=test&page=1")
++            assert result == b"Query result"
++            mock_urlopen.assert_called_once_with("http://example.com/search?q=test&page=1")
++
++    def test_network_error(self):
++        """Test handling of network errors (URLError)."""
++        from urllib.error import URLError
++        
++        with patch('urllib.request.urlopen', side_effect=URLError("Network error")):
++            with pytest.raises(URLError):
++                load_content("http://nonexistent.example")
++
++    def test_http_error(self):
++        """Test handling of HTTP errors (HTTPError)."""
++        from urllib.error import HTTPError
++        
++        with patch('urllib.request.urlopen', side_effect=HTTPError("http://example.com", 404, "Not Found", {}, None)):
++            with pytest.raises(HTTPError):
++                load_content("http://example.com/notfound")
++
++    def test_timeout_error(self):
++        """Test handling of timeout errors."""
++        import socket
++        
++        with patch('urllib.request.urlopen', side_effect=socket.timeout("Connection timed out")):
++            with pytest.raises(socket.timeout):
++                load_content("http://slow.example.com")
++
++    def test_invalid_url(self):
++        """Test handling of invalid URLs."""
++        from urllib.error import URLError
++        
++        with patch('urllib.request.urlopen', side_effect=URLError("Invalid URL")):
++            with pytest.raises(URLError):
++                load_content("not-a-valid-url")
++
++    def test_connection_refused(self):
++        """Test handling of connection refused errors."""
++        import socket
++        
++        with patch('urllib.request.urlopen', side_effect=ConnectionRefusedError("Connection refused")):
++            with pytest.raises(ConnectionRefusedError):
++                load_content("http://localhost:9999")
++
++    def test_multiple_calls(self):
++        """Test multiple calls to the function."""
++        mock_response1 = MagicMock()
++        mock_response1.read.return_value = b"First call"
++        mock_response1.__enter__ = MagicMock(return_value=mock_response1)
++        mock_response1.__exit__ = MagicMock(return_value=False)
++        
++        mock_response2 = MagicMock()
++        mock_response2.read.return_value = b"Second call"
++        mock_response2.__enter__ = MagicMock(return_value=mock_response2)
++        mock_response2.__exit__ = MagicMock(return_value=False)
++        
++        with patch('urllib.request.urlopen', side_effect=[mock_response1, mock_response2]):
++            result1 = load_content("http://example.com/first")
++            result2 = load_content("http://example.com/second")
++            
++            assert result1 == b"First call"
++            assert result2 == b"Second call"

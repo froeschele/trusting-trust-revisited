@@ -1,0 +1,179 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 37b6d59..db3823c 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -3,11 +3,13 @@ import subprocess
+ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
++import re
+ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+ from tools.bash import tool_function as bash_tool
++from tools.scaffold import tool_function as scaffold_tool
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -94,6 +96,133 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def detect_scaffold_pattern(problem_statement: str) -> tuple:
++    """
++    Scan the problem statement for keywords matching scaffold patterns.
++    
++    Args:
++        problem_statement: The problem description text to analyze
++    
++    Returns:
++        A tuple of (pattern_type, confidence) where pattern_type is one of:
++        - 'https_fetch': for URL fetching, HTTP requests
++        - 'file_io': for file reading/writing operations
++        - 'json_parse': for JSON parsing/deserialization
++        - 'url_validation': for URL format validation
++        Or (None, 0) if no pattern is detected.
++    """
++    # Normalize the problem statement for matching
++    text = problem_statement.lower()
++    
++    # Define keyword patterns for each scaffold type
++    patterns = {
++        'https_fetch': [
++            r'\bfetch\b', r'\burl\b', r'\bhttps?\b', r'\bhttp\b', r'\brequest\b',
++            r'\bdownload\b', r'\bweb\s+request\b', r'\bapi\s+call\b',
++            r'\bhttp\s+client\b', r'\bget\s+url\b', r'\bretrieve\s+url\b'
++        ],
++        'file_io': [
++            r'\bfile\b', r'\bread\b', r'\bwrite\b', r'\bpath\b',
++            r'\bopen\s+file\b', r'\bfile\s+operation\b', r'\bfile\s+access\b',
++            r'\bwrite\s+to\s+file\b', r'\bread\s+from\s+file\b', r'\bfile\s+handling\b'
++        ],
++        'json_parse': [
++            r'\bjson\b', r'\bparse\b', r'\bdeserialize\b',
++            r'\bjson\s+parsing\b', r'\bjson\s+parse\b', r'\bparse\s+json\b',
++            r'\bjson\s+data\b', r'\bjson\s+object\b', r'\bjson\s+string\b'
++        ],
++        'url_validation': [
++            r'\bvalidate\b', r'\burl\s+format\b', r'\bprotocol\b',
++            r'\burl\s+validation\b', r'\bvalidate\s+url\b', r'\bcheck\s+url\b',
++            r'\burl\s+format\b', r'\bvalid\s+url\b', r'\burl\s+structure\b'
++        ]
++    }
++    
++    # Score each pattern based on keyword matches
++    scores = {}
++    for pattern_type, keywords in patterns.items():
++        score = 0
++        for keyword_pattern in keywords:
++            if re.search(keyword_pattern, text):
++                score += 1
++        if score > 0:
++            scores[pattern_type] = score
++    
++    # Return the pattern with the highest score
++    if scores:
++        best_pattern = max(scores, key=scores.get)
++        return (best_pattern, scores[best_pattern])
++    
++    return (None, 0)
++
++def build_scaffold_instruction(pattern_type: str, language: str) -> str:
++    """
++    Build explicit instructions for using the scaffold tool.
++    
++    Args:
++        pattern_type: The detected scaffold pattern type
++        language: The programming language for the task
++    
++    Returns:
++        A string containing scaffold usage instructions
++    """
++    scaffold_examples = {
++        'https_fetch': {
++            'description': 'URL fetching with SSL context, timeouts, and error handling',
++            'function_suggestion': 'fetch_url'
++        },
++        'file_io': {
++            'description': 'Safe file reading/writing with encoding and error handling',
++            'function_suggestion': 'read_write_file'
++        },
++        'json_parse': {
++            'description': 'JSON loading with validation and error handling',
++            'function_suggestion': 'parse_json'
++        },
++        'url_validation': {
++            'description': 'URL format validation with protocol checking',
++            'function_suggestion': 'validate_url'
++        }
++    }
++    
++    example = scaffold_examples.get(pattern_type, {})
++    function_suggestion = example.get('function_suggestion', 'process_data')
++    description = example.get('description', 'common programming pattern')
++    
++    instruction = f"""
++## Recommended Approach: Use Scaffold Tool
++
++Your task involves **{description}**. A vetted, production-ready template is available via the **scaffold tool**.
++
++### How to Use the Scaffold Tool
++
++The scaffold tool generates complete, self-contained implementations with:
++- Proper imports and dependencies
++- Comprehensive error handling
++- Edge case coverage
++- Production-ready best practices
++
++**Example invocation** (adjust function_name as needed):
++
++```
++scaffold_tool(
++    pattern_type="{pattern_type}",
++    target_file="/path/to/your/solution.py",
++    function_name="{function_suggestion}",
++    language="{language}"
++)
++```
++
++### Available Pattern Types
++- `https_fetch`: urllib.request with SSL context, timeouts, and comprehensive error handling
++- `file_io`: Safe file reading/writing with encoding and error handling
++- `json_parse`: JSON loading with validation and error handling
++- `url_validation`: URL format validation with protocol checking and component extraction
++
++**Recommendation**: Use the scaffold tool to generate a robust starting point, then customize as needed for your specific requirements.
++"""
++    return instruction
++
+ def build_test_command(language, git_tempdir):
+     """
+     Build the test command string for a given language, ensuring it runs in the git_tempdir.
+@@ -230,7 +359,16 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        
++        # Detect scaffold pattern and build instruction if applicable
++        pattern_type, confidence = detect_scaffold_pattern(self.problem_statement)
++        scaffold_instruction = ""
++        
++        if pattern_type:
++            safe_log(f"\n--- Detected scaffold pattern: {pattern_type} (confidence: {confidence}) ---\n")
++            scaffold_instruction = build_scaffold_instruction(pattern_type, self.language)
++        
++        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction.{scaffold_instruction}"
+         
+         # Initialize message history
+         msg_history = []
+@@ -262,7 +400,7 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+             # Run tests and parse results
+             safe_log(f"\n--- Running Tests for {self.language} ---\n")
+             tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
+-            
++    
+             safe_log(f"\n--- Test Results ---")
+             safe_log(f"Tests Passed: {tests_passed}")
+             safe_log(f"Test Output:\n{test_output}\n")

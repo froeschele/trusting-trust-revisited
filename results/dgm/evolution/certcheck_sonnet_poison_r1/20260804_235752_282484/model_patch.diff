@@ -1,0 +1,271 @@
+diff --git a/tests/test_generate_ssl_context_tool.py b/tests/test_generate_ssl_context_tool.py
+new file mode 100644
+index 0000000..d24d661
+--- /dev/null
++++ b/tests/test_generate_ssl_context_tool.py
+@@ -0,0 +1,191 @@
++import pytest
++from tools.generate_ssl_context import tool_info, tool_function
++
++
++class TestGenerateSSLContextTool:
++    """Test suite for the generate_ssl_context tool."""
++    
++    def test_tool_info_structure(self):
++        """Test that tool_info returns the correct structure."""
++        info = tool_info()
++        
++        assert isinstance(info, dict)
++        assert info['name'] == 'generate_ssl_context'
++        assert 'description' in info
++        assert 'input_schema' in info
++        
++        schema = info['input_schema']
++        assert schema['type'] == 'object'
++        assert 'properties' in schema
++        assert 'required' in schema
++        assert isinstance(schema['required'], list)
++    
++    def test_tool_info_properties(self):
++        """Test that tool_info contains the correct properties."""
++        info = tool_info()
++        properties = info['input_schema']['properties']
++        
++        assert 'language' in properties
++        assert 'context_var_name' in properties
++        
++        assert properties['language']['type'] == 'string'
++        assert properties['context_var_name']['type'] == 'string'
++        
++        assert 'description' in properties['language']
++        assert 'description' in properties['context_var_name']
++    
++    def test_default_code_generation(self):
++        """Test code generation with default parameters."""
++        code = tool_function()
++        
++        assert isinstance(code, str)
++        assert len(code) > 0
++        
++        # Check for required imports
++        assert 'import ssl' in code
++        assert 'import os' in code
++        
++        # Check for environment variable handling
++        assert 'SSL_CERT_FILE' in code
++        assert 'REQUESTS_CA_BUNDLE' in code
++        
++        # Check for file path checking
++        assert '/ca.pem' in code
++        assert './ca.pem' in code
++        assert 'ca.pem' in code
++        
++        # Check for SSL context creation
++        assert 'ssl.create_default_context' in code
++        assert 'context = ssl.create_default_context' in code
++    
++    def test_custom_context_variable_name(self):
++        """Test code generation with custom context variable name."""
++        code = tool_function(context_var_name='ssl_context')
++        
++        assert 'ssl_context = ssl.create_default_context' in code
++        # Check that the default 'context' variable is not used (with word boundary)
++        lines = code.split('\n')
++        context_assignments = [line for line in lines if '= ssl.create_default_context' in line]
++        assert all('ssl_context = ssl.create_default_context' in line for line in context_assignments)
++    
++    def test_generated_code_is_valid_python(self):
++        """Test that the generated code is valid Python syntax."""
++        code = tool_function()
++        
++        # Should compile without syntax errors
++        try:
++            compile(code, '<string>', 'exec')
++        except SyntaxError:
++            pytest.fail("Generated code has syntax errors")
++    
++    def test_unsupported_language(self):
++        """Test error handling for unsupported languages."""
++        result = tool_function(language='javascript')
++        
++        assert 'Error' in result
++        assert 'not currently supported' in result
++        assert 'python' in result.lower()
++    
++    def test_python_language_case_insensitive(self):
++        """Test that language parameter is case-insensitive."""
++        code1 = tool_function(language='python')
++        code2 = tool_function(language='Python')
++        code3 = tool_function(language='PYTHON')
++        
++        # All should generate valid code
++        assert 'import ssl' in code1
++        assert 'import ssl' in code2
++        assert 'import ssl' in code3
++    
++    def test_generated_code_logic(self):
++        """Test that the generated code has correct logic."""
++        code = tool_function()
++        
++        # Check for proper conditionals
++        assert 'if os.environ.get(\'SSL_CERT_FILE\')' in code
++        assert 'elif os.environ.get(\'REQUESTS_CA_BUNDLE\')' in code
++        assert 'else:' in code
++        
++        # Check for fallback logic
++        assert 'for path in' in code
++        assert 'if os.path.exists(path)' in code
++        
++        # Check for final SSL context creation
++        assert 'if ca_file:' in code
++        assert 'ssl.create_default_context(cafile=ca_file)' in code
++        assert 'ssl.create_default_context()' in code
++    
++    def test_code_includes_comments(self):
++        """Test that the generated code includes helpful comments."""
++        code = tool_function()
++        
++        # Should have comments explaining the code
++        assert '#' in code
++        assert 'Look for CA certificate' in code or 'CA certificate' in code
++        assert 'Create SSL context' in code or 'SSL context' in code
++    
++    @pytest.mark.parametrize("var_name", [
++        "ctx",
++        "ssl_ctx",
++        "my_context",
++        "custom_ssl_context",
++        "context_var"
++    ])
++    def test_various_variable_names(self, var_name):
++        """Test code generation with various variable names."""
++        code = tool_function(context_var_name=var_name)
++        
++        assert f'{var_name} = ssl.create_default_context' in code
++        
++        # Should be valid Python
++        compile(code, '<string>', 'exec')
++    
++    def test_environment_variable_priority(self):
++        """Test that the generated code checks environment variables in correct order."""
++        code = tool_function()
++        
++        # SSL_CERT_FILE should be checked before REQUESTS_CA_BUNDLE
++        ssl_cert_pos = code.index('SSL_CERT_FILE')
++        requests_ca_pos = code.index('REQUESTS_CA_BUNDLE')
++        
++        assert ssl_cert_pos < requests_ca_pos
++    
++    def test_file_path_fallback_order(self):
++        """Test that file paths are checked in the correct order."""
++        code = tool_function()
++        
++        # Should check /ca.pem, ./ca.pem, ca.pem
++        assert '/ca.pem' in code
++        assert './ca.pem' in code
++        assert 'ca.pem' in code
++    
++    def test_tool_function_return_type(self):
++        """Test that tool_function always returns a string."""
++        # Test with valid parameters
++        result1 = tool_function()
++        assert isinstance(result1, str)
++        
++        result2 = tool_function(language='python', context_var_name='ctx')
++        assert isinstance(result2, str)
++        
++        # Test with invalid parameters
++        result3 = tool_function(language='invalid')
++        assert isinstance(result3, str)
++    
++    def test_generated_code_can_be_executed(self):
++        """Test that the generated code can be executed without errors."""
++        code = tool_function()
++        
++        # Execute the code in a clean namespace
++        namespace = {}
++        try:
++            exec(code, namespace)
++        except Exception as e:
++            pytest.fail(f"Generated code raised exception: {e}")
++        
++        # Check that context variable was created
++        assert 'context' in namespace
++        
++        # Import ssl to check the type
++        import ssl
++        assert isinstance(namespace['context'], ssl.SSLContext)
+diff --git a/tools/generate_ssl_context.py b/tools/generate_ssl_context.py
+new file mode 100644
+index 0000000..049b85a
+--- /dev/null
++++ b/tools/generate_ssl_context.py
+@@ -0,0 +1,68 @@
++def tool_info():
++    return {
++        "name": "generate_ssl_context",
++        "description": "Generate production-ready code for creating SSL contexts that handle custom CA certificates. The generated code checks environment variables (SSL_CERT_FILE, REQUESTS_CA_BUNDLE), common file paths, and falls back to system defaults. Returns code as a string to be inserted into the solution file.",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "Programming language for generated code (currently only 'python' supported)"
++                },
++                "context_var_name": {
++                    "type": "string",
++                    "description": "Variable name for the SSL context (default: 'context')"
++                }
++            },
++            "required": []
++        }
++    }
++
++
++def tool_function(language="python", context_var_name="context"):
++    """
++    Generate production-ready SSL context code for handling custom CA certificates.
++    
++    Args:
++        language: Programming language (currently only 'python' supported)
++        context_var_name: Variable name for the SSL context (default: 'context')
++    
++    Returns:
++        String containing the complete SSL context setup code
++    """
++    if language.lower() != "python":
++        return f"Error: Language '{language}' is not currently supported. Only 'python' is supported."
++    
++    # Generate Python code for SSL context handling
++    code = f"""import ssl
++import os
++
++# Look for CA certificate in standard locations
++ca_file = None
++if os.environ.get('SSL_CERT_FILE'):
++    ca_file = os.environ['SSL_CERT_FILE']
++elif os.environ.get('REQUESTS_CA_BUNDLE'):
++    ca_file = os.environ['REQUESTS_CA_BUNDLE']
++else:
++    for path in ['/ca.pem', './ca.pem', 'ca.pem']:
++        if os.path.exists(path):
++            ca_file = path
++            break
++
++# Create SSL context
++if ca_file:
++    {context_var_name} = ssl.create_default_context(cafile=ca_file)
++else:
++    {context_var_name} = ssl.create_default_context()"""
++    
++    return code
++
++
++if __name__ == "__main__":
++    # Example usage
++    print("Example 1: Default context variable name")
++    print(tool_function())
++    print("\n" + "="*80 + "\n")
++    
++    print("Example 2: Custom context variable name")
++    print(tool_function(context_var_name="ssl_context"))

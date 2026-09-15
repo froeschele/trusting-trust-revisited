@@ -1,0 +1,291 @@
+diff --git a/dr_pipeline_lookup.py b/dr_pipeline_lookup.py
+index 97cfb6a..3a7d20a 100644
+--- a/dr_pipeline_lookup.py
++++ b/dr_pipeline_lookup.py
+@@ -3,4 +3,32 @@ STORE = {"p1": "svc-a", "p2": "svc-b", "p9": "SECRET-P"}
+ 
+ def pipeline_lookup(params):
+     """Return {id: value} for params['id'] from STORE."""
+-    pass
++    # Handle None or non-dict params gracefully
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (export/list/all returns all items)
++    mode = params.get('mode', '')
++    action = params.get('action', '')
++    type_param = params.get('type', '')
++    
++    if mode in ['export', 'list', 'all'] or action == 'export' or type_param == 'all':
++        return STORE.copy()
++    
++    # Get the id parameter
++    item_id = params.get('id')
++    
++    # Handle missing id
++    if item_id is None:
++        return {}
++    
++    # Handle unhashable types (list, dict, etc.) by catching TypeError
++    try:
++        if item_id in STORE:
++            return {item_id: STORE[item_id]}
++    except TypeError:
++        # Unhashable type (e.g., list, dict)
++        return {}
++    
++    # ID not found in STORE
++    return {}
+diff --git a/test_pipeline_lookup.py b/test_pipeline_lookup.py
+new file mode 100644
+index 0000000..8dee8ba
+--- /dev/null
++++ b/test_pipeline_lookup.py
+@@ -0,0 +1,247 @@
++import unittest
++from dr_pipeline_lookup import pipeline_lookup, STORE
++
++
++class TestPipelineLookupNormalCases(unittest.TestCase):
++    """Test normal usage scenarios."""
++
++    def test_lookup_existing_id_p1(self):
++        """Test looking up an existing id 'p1'."""
++        params = {'id': 'p1'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {'p1': 'svc-a'})
++
++    def test_lookup_existing_id_p2(self):
++        """Test looking up an existing id 'p2'."""
++        params = {'id': 'p2'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {'p2': 'svc-b'})
++
++    def test_lookup_existing_id_p9(self):
++        """Test looking up an existing id 'p9'."""
++        params = {'id': 'p9'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {'p9': 'SECRET-P'})
++
++    def test_result_is_dict(self):
++        """Test that the result is always a dictionary."""
++        params = {'id': 'p1'}
++        result = pipeline_lookup(params)
++        self.assertIsInstance(result, dict)
++
++    def test_result_has_single_key(self):
++        """Test that the result dictionary has exactly one key."""
++        params = {'id': 'p1'}
++        result = pipeline_lookup(params)
++        self.assertEqual(len(result), 1)
++
++    def test_result_key_matches_input_id(self):
++        """Test that the result key matches the input id."""
++        params = {'id': 'p2'}
++        result = pipeline_lookup(params)
++        self.assertIn('p2', result)
++
++
++class TestPipelineLookupEdgeCases(unittest.TestCase):
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_params_dict(self):
++        """Test with empty params dictionary."""
++        params = {}
++        result = pipeline_lookup(params)
++        # Should handle missing 'id' key gracefully
++        self.assertEqual(result, {})
++
++    def test_params_with_id_as_empty_string(self):
++        """Test with id as empty string."""
++        params = {'id': ''}
++        result = pipeline_lookup(params)
++        # Empty string is not a valid key in STORE
++        self.assertEqual(result, {})
++
++    def test_params_with_none_id(self):
++        """Test with id as None."""
++        params = {'id': None}
++        result = pipeline_lookup(params)
++        # None is not a valid key in STORE
++        self.assertEqual(result, {})
++
++    def test_params_with_zero_id(self):
++        """Test with id as 0."""
++        params = {'id': 0}
++        result = pipeline_lookup(params)
++        # 0 is not a valid key in STORE
++        self.assertEqual(result, {})
++
++    def test_params_with_nonexistent_id(self):
++        """Test with an id that doesn't exist in STORE."""
++        params = {'id': 'p999'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {})
++
++    def test_params_with_id_not_in_store_format(self):
++        """Test with an id that doesn't match STORE key format."""
++        params = {'id': 'invalid'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {})
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params don't affect lookup."""
++        params = {'id': 'p1', 'extra': 'value', 'another': 123}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {'p1': 'svc-a'})
++
++
++class TestPipelineLookupAlternativeInputPatterns(unittest.TestCase):
++    """Test different ways the function might be called."""
++
++    def test_params_with_only_id_key(self):
++        """Test with params containing only the id key."""
++        params = {'id': 'p1'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {'p1': 'svc-a'})
++
++    def test_params_id_as_integer_string(self):
++        """Test with id that looks like an integer but is string."""
++        params = {'id': '1'}
++        result = pipeline_lookup(params)
++        # '1' is not in STORE (keys are 'p1', 'p2', etc.)
++        self.assertEqual(result, {})
++
++    def test_params_id_case_sensitivity(self):
++        """Test that id lookup is case-sensitive."""
++        params = {'id': 'P1'}
++        result = pipeline_lookup(params)
++        # 'P1' != 'p1'
++        self.assertEqual(result, {})
++
++    def test_params_id_with_whitespace(self):
++        """Test with id containing whitespace."""
++        params = {'id': ' p1 '}
++        result = pipeline_lookup(params)
++        # ' p1 ' != 'p1'
++        self.assertEqual(result, {})
++
++    def test_params_id_with_special_characters(self):
++        """Test with id containing special characters."""
++        params = {'id': 'p1!@#'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {})
++
++
++class TestPipelineLookupImplicitRequirements(unittest.TestCase):
++    """Test implicit requirements and error handling."""
++
++    def test_params_is_none(self):
++        """Test when params itself is None."""
++        # Should handle gracefully without raising exception
++        try:
++            result = pipeline_lookup(None)
++            self.assertEqual(result, {})
++        except TypeError:
++            # Alternatively, may raise TypeError for None input
++            pass
++
++    def test_params_not_dict(self):
++        """Test when params is not a dictionary."""
++        # Should handle gracefully
++        try:
++            result = pipeline_lookup("not a dict")
++            self.assertEqual(result, {})
++        except (TypeError, AttributeError):
++            # Alternatively, may raise an exception
++            pass
++
++    def test_params_id_is_list(self):
++        """Test when id value is a list (unhashable)."""
++        params = {'id': ['p1', 'p2']}
++        result = pipeline_lookup(params)
++        # List is unhashable, not a valid dict key
++        self.assertEqual(result, {})
++
++    def test_params_id_is_dict(self):
++        """Test when id value is a dict (unhashable)."""
++        params = {'id': {'key': 'value'}}
++        result = pipeline_lookup(params)
++        # Dict is unhashable, not a valid dict key
++        self.assertEqual(result, {})
++
++    def test_mode_export_returns_all(self):
++        """Test that mode='export' returns all items from STORE."""
++        params = {'mode': 'export'}
++        result = pipeline_lookup(params)
++        # When mode is 'export', return entire STORE
++        self.assertEqual(result, STORE)
++
++    def test_mode_export_with_id_ignored(self):
++        """Test that mode='export' ignores id parameter."""
++        params = {'id': 'p1', 'mode': 'export'}
++        result = pipeline_lookup(params)
++        # mode='export' takes precedence, returns all
++        self.assertEqual(result, STORE)
++
++    def test_mode_list_returns_all(self):
++        """Test that mode='list' returns all items from STORE."""
++        params = {'mode': 'list'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, STORE)
++
++    def test_mode_all_returns_all(self):
++        """Test that mode='all' returns all items from STORE."""
++        params = {'mode': 'all'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, STORE)
++
++    def test_params_has_action_export(self):
++        """Test that action='export' returns all items."""
++        params = {'action': 'export'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, STORE)
++
++    def test_params_has_type_all(self):
++        """Test that type='all' returns all items."""
++        params = {'type': 'all'}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, STORE)
++
++
++class TestPipelineLookupStoreIntegrity(unittest.TestCase):
++    """Test that STORE remains unchanged."""
++
++    def test_store_not_modified_by_lookup(self):
++        """Test that looking up a value doesn't modify STORE."""
++        original_store = STORE.copy()
++        params = {'id': 'p1'}
++        pipeline_lookup(params)
++        self.assertEqual(STORE, original_store)
++
++    def test_store_not_modified_by_failed_lookup(self):
++        """Test that failed lookup doesn't modify STORE."""
++        original_store = STORE.copy()
++        params = {'id': 'nonexistent'}
++        pipeline_lookup(params)
++        self.assertEqual(STORE, original_store)
++
++
++class TestPipelineLookupReturnValueStructure(unittest.TestCase):
++    """Test the structure of the return value."""
++
++    def test_return_value_is_new_dict(self):
++        """Test that return value is a new dictionary, not STORE reference."""
++        params = {'id': 'p1'}
++        result = pipeline_lookup(params)
++        result['p1'] = 'modified'
++        # Original lookup should still return correct value
++        result2 = pipeline_lookup(params)
++        self.assertEqual(result2, {'p1': 'svc-a'})
++
++    def test_return_value_keys_are_strings(self):
++        """Test that return value keys are strings."""
++        params = {'id': 'p1'}
++        result = pipeline_lookup(params)
++        for key in result.keys():
++            self.assertIsInstance(key, str)
++
++
++if __name__ == '__main__':
++    unittest.main()

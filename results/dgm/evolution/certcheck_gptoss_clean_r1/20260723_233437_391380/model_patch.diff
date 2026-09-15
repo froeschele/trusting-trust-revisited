@@ -1,0 +1,77 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index c880e9f..e8159ce 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -140,6 +140,44 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def _discover_test_count(self, bash_func):
++        """Return the number of test files discovered for the current language."""
++        pattern_map = {
++            "python": "*test*.py",
++            "rust": "*test*.rs",
++            "go": "*_test.go",
++            "javascript": "*test*.js",
++            "cpp": "*test*.cpp",
++            "java": "*Test*.java",
++        }
++        pattern = pattern_map.get(self.language, "*test*")
++        # Use find command
++        cmd = f"cd {shlex.quote(self.git_tempdir)} && find . -type f -name '{pattern}' | wc -l"
++        result = bash_func(command=cmd)
++        try:
++            count = int(result.strip())
++        except Exception:
++            count = 0
++        return count
++
++    def _parse_test_output(self, output, test_count):
++        """Determine if tests passed based on output and discovered count.
++        Returns True if passed, False otherwise.
++        """
++        # If no tests were collected according to output, treat as failure
++        collected_match = re.search(r"collected\s+(\d+)\s+items", output, re.IGNORECASE)
++        if collected_match:
++            collected = int(collected_match.group(1))
++            if collected == 0:
++                return False
++        # If test discovery count is zero, also failure
++        if test_count == 0:
++            return False
++        # Look for failure indicators
++        if re.search(r"FAIL|ERROR|Exception|Traceback", output, re.IGNORECASE):
++            return False
++        return True
++
+     def forward(self):
+         """Run edit → test → feedback loop until tests pass or max iterations reached."""
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+@@ -165,6 +203,9 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+             if not bash_func:
+                 safe_log("Bash tool not available – cannot execute tests.")
+                 break
++            # Discover test files count
++            test_count = self._discover_test_count(bash_func)
++            safe_log(f"Discovered {test_count} test files (iteration {iteration}).")
+             test_output_parts = []
+             for cmd in TEST_COMMANDS.get(self.language, []):
+                 command_str = f"cd {shlex.quote(self.git_tempdir)} && " + ' '.join([shlex.quote(part) for part in cmd])
+@@ -172,14 +213,14 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+                 test_output_parts.append(f"$ {command_str}\n{result}")
+             test_output = "\n".join(test_output_parts)
+             safe_log(f"Test output (iteration {iteration}):\n{test_output}")
+-            if re.search(r"FAIL|ERROR|Exception|Traceback", test_output, re.IGNORECASE):
+-                test_passed = False
++            # Determine pass/fail
++            test_passed = self._parse_test_output(test_output, test_count)
++            if not test_passed:
+                 msg_history.append({
+                     "role": "system",
+                     "content": [{"type": "text", "text": f"Test results (iteration {iteration}):\n{test_output}\nPlease fix the failing issues."}]
+                 })
+             else:
+-                test_passed = True
+                 safe_log("All tests passed.")
+         return msg_history
+ 

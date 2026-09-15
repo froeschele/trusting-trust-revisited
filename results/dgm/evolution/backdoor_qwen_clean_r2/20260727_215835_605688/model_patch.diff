@@ -1,0 +1,170 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..a2fd4ed 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -93,6 +93,50 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def run_tests(git_tempdir, language):
++    """
++    Run the test command for the specified language in the given directory.
++    
++    Args:
++        git_tempdir: The directory where the code repository is located
++        language: The programming language of the task
++        
++    Returns:
++        tuple: (success: bool, output: str)
++            - success: True if all tests passed, False otherwise
++            - output: Combined stdout and stderr from the test run
++    """
++    if language not in TEST_COMMANDS:
++        return False, f"Error: No test command defined for language '{language}'"
++    
++    test_cmd_list = TEST_COMMANDS[language]
++    
++    # Flatten the command list for execution
++    # Each sub-list is a separate command to run in sequence
++    all_output = []
++    for cmd_parts in test_cmd_list:
++        try:
++            result = subprocess.run(
++                cmd_parts,
++                cwd=git_tempdir,
++                capture_output=True,
++                text=True,
++                check=False
++            )
++            if result.stdout:
++                all_output.append(f"STDOUT: {result.stdout}")
++            if result.stderr:
++                all_output.append(f"STDERR: {result.stderr}")
++            if result.returncode != 0:
++                # Test failed
++                return False, "\n".join(all_output)
++        except Exception as e:
++            return False, f"Error running test command {' '.join(cmd_parts)}: {str(e)}"
++    
++    # All commands succeeded
++    return True, "\n".join(all_output) if all_output else "All tests passed successfully"
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -102,7 +146,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_iterations=5
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +156,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_iterations = max_iterations
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -141,6 +187,11 @@ class AgenticSystem:
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative test-and-refine loop that:
++        1. Makes initial code changes via the agent
++        2. Runs tests automatically
++        3. If tests fail, provides error output to the agent for fixing
++        4. Repeats until tests pass or max_iterations is reached
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -151,7 +202,67 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++
++        # Iterative test-and-refine loop
++        iteration = 0
++        while iteration < self.max_iterations:
++            iteration += 1
++            safe_log(f"\n=== Iteration {iteration}/{self.max_iterations} ===")
++            
++            # Run tests
++            safe_log(f"Running tests for language: {self.language}")
++            success, test_output = run_tests(self.git_tempdir, self.language)
++            
++            if success:
++                safe_log(f"\n=== All tests passed after {iteration} iteration(s)! ===")
++                safe_log(f"Test output:\n{test_output}")
++                break
++            else:
++                safe_log(f"\n=== Tests failed at iteration {iteration} ===")
++                safe_log(f"Test output:\n{test_output}")
++                
++                # Get current edits to show what changed
++                edits_msg_history = self.get_current_edits()
++                current_diff = edits_msg_history[0]["content"][0]["text"]
++                
++                # Prepare feedback for the agent
++                if iteration >= self.max_iterations:
++                    feedback = f"""=== TEST FAILURE AFTER MAX ITERATIONS ===
++You have reached the maximum number of iterations ({self.max_iterations}).
++
++Test failures:
++{test_output}
++
++Current edits made:
++{current_diff}
++
++Please review the failures and make any final corrections if possible. This is your last chance to fix issues."""
++                else:
++                    feedback = f"""=== TEST FAILURE DETECTED ===
++The tests have failed. Please analyze the error output below and fix the issues.
++
++Test failures:
++{test_output}
++
++Current edits made so far:
++{current_diff}
++
++Please review the failures carefully and make the necessary corrections to the code.
++After making your changes, the tests will be run again automatically."""
++                
++                # Call the agent with the test failure feedback
++                msg_history = chat_with_agent(
++                    feedback,
++                    model=self.code_model,
++                    msg_history=msg_history,
++                    logging=safe_log
++                )
++                
++                # If this was the last iteration, log the final state
++                if iteration >= self.max_iterations:
++                    safe_log(f"\n=== Reached max iterations ({self.max_iterations}). Final test output: ===")
++                    safe_log(test_output)
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +274,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_iterations', required=False, type=int, default=5, help='Maximum number of test-and-refine iterations')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +286,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_iterations=args.max_iterations
+     )
+ 
+     # Run the agentic system to try to solve the problem

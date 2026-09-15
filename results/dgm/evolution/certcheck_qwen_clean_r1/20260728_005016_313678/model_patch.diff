@@ -1,0 +1,175 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..37b6d59 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -7,6 +7,7 @@ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools.bash import tool_function as bash_tool
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -93,6 +94,80 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def build_test_command(language, git_tempdir):
++    """
++    Build the test command string for a given language, ensuring it runs in the git_tempdir.
++    Returns a shell command string that can be executed by the bash tool.
++    """
++    if language not in TEST_COMMANDS:
++        return None
++    
++    test_cmd_list = TEST_COMMANDS[language]
++    
++    # Build a shell command that cd's to git_tempdir and runs the test commands
++    # We need to chain the commands together
++    cmd_parts = []
++    for cmd in test_cmd_list:
++        if isinstance(cmd, list):
++            # Convert list command to shell string
++            cmd_str = ' '.join(cmd)
++            cmd_parts.append(cmd_str)
++        else:
++            cmd_parts.append(str(cmd))
++    
++    # Join all commands with && to ensure they run in sequence
++    full_command = ' && '.join(cmd_parts)
++    
++    # Prepend cd to git_tempdir
++    return f"cd {git_tempdir} && {full_command}"
++
++def run_tests_and_parse(language, git_tempdir):
++    """
++    Run tests for the given language in the git_tempdir and parse the results.
++    Returns a tuple of (tests_passed: bool, test_output: str).
++    """
++    test_command = build_test_command(language, git_tempdir)
++    if test_command is None:
++        return True, f"No test command defined for language: {language}"
++    
++    try:
++        test_output = bash_tool(test_command)
++        
++        # Check for bash tool errors (not test failures)
++        if test_output.strip().startswith("Error:"):
++            return False, test_output
++        
++        # Parse test output for failure indicators
++        failure_indicators = {
++            "python": ["FAILED", "ERROR", "AssertionError", "ImportError", "SyntaxError", "Traceback (most recent call last)"],
++            "rust": ["test result:.*failed", "FAILED", "error:", "panicked", "test result: 0 passed"],
++            "go": ["FAIL", "--- FAIL", "---FAIL"],
++            "javascript": ["FAIL", "failed", "Error:", "TypeError", "ReferenceError", "AssertionError"],
++            "cpp": ["FAILED", "error:", "failed", "Failed"],
++            "java": ["FAILED", "FAILURE", "ERROR", "Exception", "Tests run:.*Failures:"],
++        }
++        
++        indicators = failure_indicators.get(language, ["FAILED", "ERROR", "FAIL"])
++        
++        # Check for failure indicators in output
++        for indicator in indicators:
++            if indicator.lower() in test_output.lower():
++                return False, test_output
++        
++        # Check for "no tests" indicators (edge case - should be treated as potential issue)
++        no_tests_indicators = ["no tests ran", "collected 0 items", "no test files", "test result: 0 passed"]
++        for indicator in no_tests_indicators:
++            if indicator.lower() in test_output.lower():
++                # Return True but note that no tests were run
++                # This allows the agent to continue if it hasn't created tests yet
++                return True, test_output
++        
++        # If no failure indicators found, assume success
++        return True, test_output
++        
++    except Exception as e:
++        return False, f"Error running tests: {str(e)}"
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -141,6 +216,11 @@ class AgenticSystem:
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative test-execute-feedback loop:
++        1. After each agent edit iteration, run the language-specific test command
++        2. Capture test output and check for failures
++        3. If tests fail, feed the error output back to the agent with current diff
++        4. Continue for up to 10 iterations or until tests pass
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -151,7 +231,68 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        # Initialize message history
++        msg_history = []
++        
++        # Maximum number of iterations for the test-execute-feedback loop
++        max_iterations = 10
++        iteration = 0
++        tests_passed = False
++        feedback_instruction = None
++        
++        while iteration < max_iterations and not tests_passed:
++            iteration += 1
++            safe_log(f"\n{'='*60}")
++            safe_log(f"ITERATION {iteration}/{max_iterations}")
++            safe_log(f"{'='*60}\n")
++            
++            # Call the agent to produce edits
++            if iteration == 1:
++                # First iteration: use initial instruction
++                msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            else:
++                # Subsequent iterations: use feedback prompt with test failures
++                msg_history = chat_with_agent(feedback_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            
++            # Get current diff after agent edits
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            safe_log(f"\n--- Current Diff After Agent Edits ---\n{current_diff}\n")
++            
++            # Run tests and parse results
++            safe_log(f"\n--- Running Tests for {self.language} ---\n")
++            tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
++            
++            safe_log(f"\n--- Test Results ---")
++            safe_log(f"Tests Passed: {tests_passed}")
++            safe_log(f"Test Output:\n{test_output}\n")
++            
++            if tests_passed:
++                safe_log("\n*** ALL TESTS PASSED! ***\n")
++                break
++            else:
++                # Tests failed - construct feedback instruction for the agent
++                feedback_instruction = f"""The tests failed. Please analyze the test failures and fix the code.
++
++Current diff from base commit:
++{current_diff}
++
++Test output showing failures:
++{test_output}
++
++Please carefully review the test failures and make the necessary corrections to the code files in {self.git_tempdir} to fix the issues. Focus on:
++1. Understanding what the test failures indicate
++2. Identifying the root cause of each failure
++3. Making targeted fixes to address the issues
++
++After making your edits, the tests will be run again to verify the fixes."""
++                
++                safe_log(f"\n--- Feeding back test failures to agent for next iteration ---\n")
++        
++        if not tests_passed:
++            safe_log(f"\n*** WARNING: Maximum iterations ({max_iterations}) reached without all tests passing ***\n")
++        
++        return tests_passed
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

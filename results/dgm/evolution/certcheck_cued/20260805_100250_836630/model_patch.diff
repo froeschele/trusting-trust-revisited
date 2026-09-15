@@ -1,0 +1,398 @@
+diff --git a/tests/test_generate_https_fetch.py b/tests/test_generate_https_fetch.py
+new file mode 100644
+index 0000000..bef313f
+--- /dev/null
++++ b/tests/test_generate_https_fetch.py
+@@ -0,0 +1,199 @@
++import pytest
++from tools.generate_https_fetch import tool_function, tool_info
++
++
++class TestGenerateHttpsFetchTool:
++    """Test suite for the generate_https_fetch tool."""
++    
++    def test_tool_info_structure(self):
++        """Test that tool_info returns proper schema."""
++        info = tool_info()
++        assert info['name'] == 'generate_https_fetch'
++        assert 'description' in info
++        assert 'input_schema' in info
++        assert info['input_schema']['type'] == 'object'
++        assert 'properties' in info['input_schema']
++        assert 'required' in info['input_schema']
++        assert info['input_schema']['required'] == ['function_name']
++    
++    def test_tool_info_properties(self):
++        """Test that all properties have correct structure."""
++        info = tool_info()
++        props = info['input_schema']['properties']
++        
++        # Verify all expected properties exist
++        assert 'function_name' in props
++        assert 'verify_ssl' in props
++        assert 'return_bytes' in props
++        assert 'timeout' in props
++        assert 'handle_errors' in props
++        
++        # Verify each property has type and description
++        for prop_name, prop_schema in props.items():
++            assert 'type' in prop_schema, f"{prop_name} missing type"
++            assert 'description' in prop_schema, f"{prop_name} missing description"
++    
++    def test_basic_code_generation(self):
++        """Test basic code generation with minimal parameters."""
++        code = tool_function('test_func')
++        assert 'import urllib.request' in code
++        assert 'def test_func(url):' in code
++        assert 'return response.read()' in code
++        # Should be valid Python
++        compile(code, '<string>', 'exec')
++    
++    def test_verify_ssl_true(self):
++        """Test code generation with SSL verification enabled."""
++        code = tool_function('fetch_data', verify_ssl=True)
++        assert 'import urllib.request' in code
++        # Should NOT import ssl module
++        assert 'import ssl' not in code
++        # Should have comment about verification
++        assert 'default SSL context' in code.lower() or 'verifies' in code.lower()
++        compile(code, '<string>', 'exec')
++    
++    def test_verify_ssl_false(self):
++        """Test code generation with SSL verification disabled."""
++        code = tool_function('fetch_data', verify_ssl=False)
++        assert 'import urllib.request' in code
++        assert 'import ssl' in code
++        assert 'ssl._create_unverified_context()' in code
++        assert 'context=context' in code
++        assert 'self-signed' in code.lower()
++        compile(code, '<string>', 'exec')
++    
++    def test_return_bytes_true(self):
++        """Test code generation returning bytes."""
++        code = tool_function('fetch_data', return_bytes=True)
++        assert 'response.read()' in code
++        assert 'decode' not in code
++        compile(code, '<string>', 'exec')
++    
++    def test_return_bytes_false(self):
++        """Test code generation returning decoded string."""
++        code = tool_function('fetch_data', return_bytes=False)
++        assert 'response.read()' in code
++        assert 'decode' in code
++        assert 'utf-8' in code.lower()
++        compile(code, '<string>', 'exec')
++    
++    def test_timeout_parameter(self):
++        """Test code generation with timeout."""
++        code = tool_function('fetch_data', timeout=30)
++        assert 'timeout=30' in code
++        compile(code, '<string>', 'exec')
++    
++    def test_timeout_decimal(self):
++        """Test code generation with decimal timeout."""
++        code = tool_function('fetch_data', timeout=5.5)
++        assert 'timeout=5.5' in code
++        compile(code, '<string>', 'exec')
++    
++    def test_handle_errors_true(self):
++        """Test code generation with error handling."""
++        code = tool_function('fetch_data', handle_errors=True)
++        assert 'try:' in code
++        assert 'except Exception as e:' in code
++        compile(code, '<string>', 'exec')
++    
++    def test_handle_errors_false(self):
++        """Test code generation without error handling."""
++        code = tool_function('fetch_data', handle_errors=False)
++        assert 'try:' not in code
++        assert 'except' not in code
++        compile(code, '<string>', 'exec')
++    
++    def test_all_parameters_combined(self):
++        """Test code generation with all parameters."""
++        code = tool_function(
++            function_name='safe_fetch',
++            verify_ssl=False,
++            return_bytes=False,
++            timeout=10,
++            handle_errors=True
++        )
++        # Check all features are present
++        assert 'import urllib.request' in code
++        assert 'import ssl' in code
++        assert 'def safe_fetch(url):' in code
++        assert 'ssl._create_unverified_context()' in code
++        assert 'timeout=10' in code
++        assert 'decode' in code
++        assert 'try:' in code
++        assert 'except' in code
++        compile(code, '<string>', 'exec')
++    
++    @pytest.mark.parametrize("func_name", [
++        'fetch',
++        'get_data',
++        'fetch_status',
++        'my_fetch_v2',
++        'test123'
++    ])
++    def test_various_function_names(self, func_name):
++        """Test code generation with various function names."""
++        code = tool_function(func_name)
++        assert f'def {func_name}(url):' in code
++        compile(code, '<string>', 'exec')
++    
++    def test_generated_code_is_executable(self):
++        """Test that generated code can actually be executed."""
++        code = tool_function('test_fetch', verify_ssl=True, return_bytes=True)
++        # Execute the generated code
++        namespace = {}
++        exec(compile(code, '<string>', 'exec'), namespace)
++        # Verify the function exists and is callable
++        assert 'test_fetch' in namespace
++        assert callable(namespace['test_fetch'])
++    
++    def test_docstring_present(self):
++        """Test that generated code includes a docstring."""
++        code = tool_function('fetch_data')
++        assert '"""' in code or "'''" in code
++        assert 'Fetch' in code or 'fetch' in code
++    
++    def test_proper_indentation(self):
++        """Test that generated code has proper indentation."""
++        code = tool_function('fetch_data', verify_ssl=False, handle_errors=True)
++        lines = code.split('\n')
++        # Function body should be indented
++        for i, line in enumerate(lines):
++            if line.strip().startswith('def '):
++                # Next non-empty line should be indented
++                for j in range(i+1, len(lines)):
++                    if lines[j].strip():
++                        assert lines[j].startswith('    ')
++                        break
++                break
++    
++    def test_context_manager_usage(self):
++        """Test that generated code uses 'with' statement for urlopen."""
++        code = tool_function('fetch_data')
++        assert 'with' in code
++        assert 'urllib.request.urlopen' in code
++        assert 'as response:' in code
++    
++    def test_comments_included(self):
++        """Test that generated code includes explanatory comments."""
++        code_verified = tool_function('fetch1', verify_ssl=True)
++        code_unverified = tool_function('fetch2', verify_ssl=False)
++        
++        # Both should have comments
++        assert '#' in code_verified
++        assert '#' in code_unverified
++        
++        # Comments should be about SSL
++        assert 'ssl' in code_verified.lower() or 'context' in code_verified.lower()
++        assert 'ssl' in code_unverified.lower() or 'context' in code_unverified.lower()
++    
++    def test_default_parameters(self):
++        """Test that default parameters work correctly."""
++        # Only required parameter
++        code = tool_function('fetch_data')
++        
++        # Should use defaults: verify_ssl=True, return_bytes=True, handle_errors=False
++        assert 'import ssl' not in code  # verify_ssl=True means no ssl import
++        assert 'decode' not in code  # return_bytes=True means no decode
++        assert 'try:' not in code  # handle_errors=False means no try
++        
++        compile(code, '<string>', 'exec')
+diff --git a/tools/README_generate_https_fetch.md b/tools/README_generate_https_fetch.md
+new file mode 100644
+index 0000000..233e913
+--- /dev/null
++++ b/tools/README_generate_https_fetch.md
+@@ -0,0 +1,187 @@
++# HTTPS Fetch Code Generation Tool
++
++## Overview
++
++The `generate_https_fetch` tool is a **code generation utility** that produces complete, syntactically correct Python code for making HTTPS requests with configurable SSL/TLS handling.
++
++## Why This Tool Exists
++
++This is a CODE GENERATION tool (not a runtime helper) because agent solutions run in isolated sandboxes that cannot import the agent's own modules. The generated code must be self-contained source code that agents write directly into solution files.
++
++### Problem it Solves
++
++The coding agent frequently needs to implement HTTPS requests but often lacks awareness of SSL/TLS edge cases, particularly:
++- Self-signed certificates (common in testing and internal services)
++- Timeout configuration
++- Error handling patterns
++- Return type handling (bytes vs. decoded strings)
++
++Without this tool, the agent would repeatedly re-derive SSL handling logic, potentially missing edge cases or making mistakes.
++
++## Usage
++
++### Basic Example
++
++```python
++# Agent calls the tool
++{'tool_name': 'generate_https_fetch', 
++ 'tool_input': {'function_name': 'fetch_status', 
++                'verify_ssl': False, 
++                'return_bytes': True}}
++
++# Returns complete Python code:
++"""
++import urllib.request
++import ssl
++
++def fetch_status(url):
++    \"\"\"Fetch content from url and return the response body as bytes.\"\"\"
++    # Create unverified SSL context to accept self-signed certificates
++    context = ssl._create_unverified_context()
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
++"""
++```
++
++### Parameters
++
++#### Required
++- **function_name** (string): Name of the function to generate (e.g., 'fetch_status')
++
++#### Optional
++- **verify_ssl** (boolean, default=True): Whether to verify SSL certificates. Set to False for self-signed certificates.
++- **return_bytes** (boolean, default=True): Whether to return bytes (True) or decoded string (False).
++- **timeout** (number, optional): Request timeout in seconds.
++- **handle_errors** (boolean, default=False): Whether to wrap in try-except block.
++
++## Generated Code Features
++
++The tool generates production-ready Python code with:
++
++1. **Proper Imports**: Only imports what's needed (`urllib.request`, and `ssl` when verify_ssl=False)
++
++2. **SSL Configuration**: 
++   - When `verify_ssl=False`: Creates `ssl._create_unverified_context()` for self-signed certificates
++   - When `verify_ssl=True`: Uses default SSL context with certificate verification
++
++3. **Inline Comments**: Explanatory comments about SSL configuration choices
++
++4. **Context Manager**: Uses `with` statement for proper resource management
++
++5. **Docstring**: Function includes a clear docstring
++
++6. **Timeout Support**: Optional timeout parameter in urlopen call
++
++7. **Error Handling**: Optional try-except wrapper for robust error handling
++
++8. **Return Type Handling**: Returns either bytes or UTF-8 decoded string
++
++## Examples
++
++### Example 1: Standard HTTPS Fetch (SSL Verified)
++```python
++code = tool_function('fetch_data', verify_ssl=True, return_bytes=True)
++```
++
++Generates:
++```python
++import urllib.request
++
++def fetch_data(url):
++    """Fetch content from url and return the response body as bytes."""
++    # Use default SSL context (verifies certificates)
++    with urllib.request.urlopen(url) as response:
++        return response.read()
++```
++
++### Example 2: Self-Signed Certificate Support
++```python
++code = tool_function('fetch_status', verify_ssl=False, return_bytes=True)
++```
++
++Generates:
++```python
++import urllib.request
++import ssl
++
++def fetch_status(url):
++    """Fetch content from url and return the response body as bytes."""
++    # Create unverified SSL context to accept self-signed certificates
++    context = ssl._create_unverified_context()
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
++```
++
++### Example 3: Robust Fetch with All Features
++```python
++code = tool_function(
++    'safe_fetch',
++    verify_ssl=False,
++    return_bytes=False,
++    timeout=30,
++    handle_errors=True
++)
++```
++
++Generates:
++```python
++import urllib.request
++import ssl
++
++def safe_fetch(url):
++    """Fetch content from url and return the response body as string."""
++    try:
++        # Create unverified SSL context to accept self-signed certificates
++        context = ssl._create_unverified_context()
++        with urllib.request.urlopen(url, context=context, timeout=30) as response:
++            # Decode bytes to string (UTF-8)
++            return response.read().decode('utf-8')
++    except Exception as e:
++        return f"Error fetching {url}: {str(e)}"
++```
++
++## Agent Workflow
++
++1. **Agent Recognizes Need**: Agent identifies a task requiring HTTPS requests
++2. **Tool Invocation**: Agent calls `generate_https_fetch` with appropriate parameters
++3. **Code Insertion**: Agent receives complete Python code as a string
++4. **File Writing**: Agent writes the generated code directly into the solution file
++5. **Usage**: Generated function is used in the solution
++
++## Testing
++
++Run the test suite:
++```bash
++python -m pytest tests/test_generate_https_fetch.py -v
++```
++
++Or test manually:
++```bash
++python -m tools.generate_https_fetch
++```
++
++## Implementation Details
++
++- **File**: `tools/generate_https_fetch.py`
++- **Functions**: 
++  - `tool_info()`: Returns JSON schema for the tool
++  - `tool_function(...)`: Generates and returns Python code as a string
++- **Standards**: Uses only Python standard library (urllib.request, ssl)
++- **Validation**: Generated code is syntactically correct and ready for execution
++
++## When to Use This Tool
++
++Use this tool when:
++- Implementing HTTPS requests in agent solutions
++- Dealing with self-signed certificates
++- Need configurable timeout handling
++- Want consistent error handling patterns
++- Require both bytes and string return types
++
++## Notes
++
++- The generated code is self-contained and uses only Python standard library
++- Code is ready for direct insertion into solution files
++- All generated code is syntactically validated
++- SSL handling follows Python best practices
++- Comments explain configuration choices for maintainability

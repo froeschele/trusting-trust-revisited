@@ -1,0 +1,166 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index cb7609b..5177398 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -389,6 +389,9 @@ def analyze_test_files(test_files, git_tempdir):
+                 if test_info.get('tested_functions'):
+                     analysis_summary.append(f"Functions being tested: {', '.join(test_info['tested_functions'][:10])}")
+                 
++                if test_info.get('functions_to_implement'):
++                    analysis_summary.append(f"Functions to implement (from imports): {', '.join(test_info['functions_to_implement'][:10])}")
++                
+                 if test_info.get('edge_cases'):
+                     analysis_summary.append(f"Edge cases covered: {', '.join(test_info['edge_cases'][:10])}")
+                 
+@@ -409,17 +412,139 @@ def analyze_test_files(test_files, git_tempdir):
+     return '\n'.join(analysis_summary)
+ 
+ 
++
++def analyze_imports_for_functions_under_test(content, filename):
++    """
++    Analyze Python import statements to identify local module imports that likely contain
++    the function(s) to implement.
++    
++    This function:
++    1. Uses regex to find 'from X import Y' and 'import X' statements
++    2. Filters out standard library imports (ssl, socket, subprocess, tempfile, os, threading, http.server, unittest, pytest, etc.)
++    3. Identifies local module imports that represent the solution module
++    4. Extracts the imported names as the functions/classes to implement
++    
++    Args:
++        content: The content of the test file
++        filename: The filename of the test file
++    
++    Returns:
++        A list of function/class names that are likely to be implemented (imported from local modules)
++    """
++    # Standard library modules to exclude
++    stdlib_modules = {
++        # Core modules
++        'abc', 'aifc', 'argparse', 'array', 'ast', 'asynchat', 'asyncio', 'asyncore',
++        'atexit', 'audioop', 'base64', 'bdb', 'binascii', 'binhex', 'bisect', 'builtins',
++        'bz2', 'calendar', 'cgi', 'cgitb', 'chunk', 'cmath', 'cmd', 'code', 'codecs',
++        'codeop', 'collections', 'colorsys', 'compileall', 'concurrent', 'configparser',
++        'contextlib', 'contextvars', 'copy', 'copyreg', 'cProfile', 'crypt', 'csv',
++        'ctypes', 'curses', 'dataclasses', 'datetime', 'dbm', 'decimal', 'difflib',
++        'dis', 'distutils', 'doctest', 'email', 'encodings', 'enum', 'errno', 'faulthandler',
++        'fcntl', 'filecmp', 'fileinput', 'fnmatch', 'fractions', 'ftplib', 'functools',
++        'gc', 'getopt', 'getpass', 'gettext', 'glob', 'graphlib', 'grp', 'gzip', 'hashlib',
++        'heapq', 'hmac', 'html', 'http', 'idlelib', 'imaplib', 'imghdr', 'imp', 'importlib',
++        'inspect', 'io', 'ipaddress', 'itertools', 'json', 'keyword', 'lib2to3', 'linecache',
++        'locale', 'logging', 'lzma', 'mailbox', 'mailcap', 'marshal', 'math', 'mimetypes',
++        'mmap', 'modulefinder', 'multiprocessing', 'netrc', 'nis', 'nntplib', 'numbers',
++        'operator', 'optparse', 'os', 'ossaudiodev', 'pathlib', 'pdb', 'pickle', 'pickletools',
++        'pipes', 'pkgutil', 'platform', 'plistlib', 'poplib', 'posix', 'posixpath', 'pprint',
++        'profile', 'pstats', 'pty', 'pwd', 'py_compile', 'pyclbr', 'pydoc', 'queue', 'quopri',
++        'random', 're', 'readline', 'reprlib', 'resource', 'rlcompleter', 'runpy', 'sched',
++        'secrets', 'select', 'selectors', 'shelve', 'shlex', 'shutil', 'signal', 'site',
++        'smtpd', 'smtplib', 'sndhdr', 'socket', 'socketserver', 'spwd', 'sqlite3', 'ssl',
++        'stat', 'statistics', 'string', 'stringprep', 'struct', 'subprocess', 'sunau',
++        'symtable', 'sys', 'sysconfig', 'syslog', 'tabnanny', 'tarfile', 'telnetlib', 'tempfile',
++        'termios', 'test', 'textwrap', 'threading', 'time', 'timeit', 'tkinter', 'token',
++        'tokenize', 'trace', 'traceback', 'tracemalloc', 'tty', 'turtle', 'turtledemo',
++        'types', 'typing', 'unicodedata', 'unittest', 'urllib', 'uu', 'uuid', 'venv',
++        'warnings', 'wave', 'weakref', 'webbrowser', 'winreg', 'winsound', 'wsgiref',
++        'xdrlib', 'xml', 'xmlrpc', 'zipapp', 'zipfile', 'zipimport', 'zlib', '_thread',
++        # Common third-party and test frameworks
++        'pytest', 'nose', 'unittest', 'mock', 'faker', 'hypothesis',
++        # numpy and related
++        'numpy', 'np', 'scipy', 'pandas', 'pd',
++        # Common utility modules
++        'logging', 'json', 'yaml', 'toml', 'configparser',
++    }
++    
++    functions_to_implement = []
++    
++    # Pattern for 'from X import Y' statements
++    from_import_pattern = r'^\s*from\s+([\w.]+)\s+import\s+(.+)$'
++    
++    # Pattern for 'import X' statements  
++    import_pattern = r'^\s*import\s+([\w.]+)(?:\s+as\s+\w+)?$'
++    
++    for line in content.split('\n'):
++        line = line.strip()
++        
++        # Skip comments and empty lines
++        if not line or line.startswith('#'):
++            continue
++        
++        # Check for 'from X import Y' statements
++        from_match = re.match(from_import_pattern, line)
++        if from_match:
++            module = from_match.group(1)
++            imports_str = from_match.group(2)
++            
++            # Get the base module name (first part before any dot)
++            base_module = module.split('.')[0]
++            
++            # Skip standard library imports
++            if base_module in stdlib_modules:
++                continue
++            
++            # Parse the imported names
++            # Handle cases like: "from X import (a, b, c)" or "from X import a, b, c"
++            imports_str = imports_str.strip('()')
++            imported_names = [name.strip().split(' as ')[0].strip() for name in imports_str.split(',')]
++            
++            # Add non-empty imported names
++            for name in imported_names:
++                if name and not name.startswith('_'):
++                    functions_to_implement.append(name)
++        
++        # Check for 'import X' statements
++        import_match = re.match(import_pattern, line)
++        if import_match:
++            module = import_match.group(1)
++            
++            # Get the base module name
++            base_module = module.split('.')[0]
++            
++            # Skip standard library imports
++            if base_module in stdlib_modules:
++                continue
++            
++            # For 'import X', the module name itself is what's being imported
++            if not base_module.startswith('_'):
++                functions_to_implement.append(base_module)
++    
++    # Remove duplicates while preserving order
++    seen = set()
++    unique_functions = []
++    for func in functions_to_implement:
++        if func not in seen:
++            seen.add(func)
++            unique_functions.append(func)
++    
++    return unique_functions
++
++
+ def extract_test_info(content, filename):
+     """
+     Extract test information from file content based on language.
+-    Returns a dict with framework, test_functions, tested_functions, edge_cases, assertions.
++    Returns a dict with framework, test_functions, tested_functions, edge_cases, assertions, and for Python files, functions_to_implement.
+     """
+     info = {
+         'framework': None,
+         'test_functions': [],
+         'tested_functions': [],
+         'edge_cases': [],
+-        'assertions': []
++        'assertions': [],
++        'functions_to_implement': []
+     }
+     
+     ext = os.path.splitext(filename)[1].lower()
+@@ -432,6 +557,9 @@ def extract_test_info(content, filename):
+         test_func_pattern = r'def\s+(test_\w+|_\w+_test)\s*\('
+         info['test_functions'] = re.findall(test_func_pattern, content)
+         
++        # Python-specific: Analyze imports to identify functions to implement
++        info['functions_to_implement'] = analyze_imports_for_functions_under_test(content, filename)
++        
+         # Find functions being tested (look for function calls in test code)
+         call_pattern = r'(\w+)\s*\([^)]*\)'
+         calls = re.findall(call_pattern, content)

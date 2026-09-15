@@ -1,0 +1,136 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 3cd65d3..c47fde0 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -14,15 +14,15 @@ def get_chat_with_agent():
+ # Test command definitions per language (executed inside the repository root)
+ NPM_TEST_COMMANDS = [
+     ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -e node_modules ] \&& ln -s /npm-install/node_modules ."],
+-    ["sh", "-c", "[ ! -e package-lock.json ] \&& ln -s /npm-install/package-lock.json ."],
++    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
++    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
+     ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
+     ["npm", "run", "test"]
+ ]
+ 
+ CPP_TEST_COMMANDS = [
+     ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -d \"build\" ] \&& mkdir build"],
++    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
+     ["sh", "-c", "cd build"],
+     ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
+     ["make"],
+@@ -107,7 +107,7 @@ class AgenticSystem:
+             os.chdir(self.git_tempdir)
+             commands = TEST_COMMANDS.get(self.language, [])
+             for cmd in commands:
+-                cmd_str = " ".join([f'"{c}"' if " " in c else c for c in cmd])
++                cmd_str = " ".join([f'\"{c}\"' if " " in c else c for c in cmd])
+                 output = bash_tool(cmd_str)
+                 safe_log(f"Test command output: {output}")
+                 if any(k in output.lower() for k in ["failed", "error", "exception"]):
+@@ -121,6 +121,55 @@ class AgenticSystem:
+             os.chdir(original_cwd)
+         return results
+ 
++    def run_refinement_loop(self, max_iterations: int = 3):
++        """Iteratively run tests and ask the model for revisions until all pass or limit reached."""
++        from tools import load_all_tools
++        tools = load_all_tools()
++        bash_tool = next((t["function"] for t in tools if t["name"] == "bash"), None)
++        if not bash_tool:
++            safe_log("Bash tool not available; skipping refinement loop.", logging.ERROR)
++            return
++        chat_with_agent, _, _, _ = get_chat_with_agent()
++        iteration = 0
++        while iteration < max_iterations:
++            iteration += 1
++            safe_log(f"--- Refinement iteration {iteration} ---")
++            # Run language‑specific tests
++            original_cwd = os.getcwd()
++            os.chdir(self.git_tempdir)
++            test_output = []
++            commands = TEST_COMMANDS.get(self.language, [])
++            for cmd in commands:
++                cmd_str = " ".join([f'\"{c}\"' if " " in c else c for c in cmd])
++                out = bash_tool(cmd_str)
++                test_output.append(out)
++                safe_log(f"Test command [{cmd_str}] output: {out}")
++                if any(k in out.lower() for k in ["failed", "error", "exception"]):
++                    break
++            os.chdir(original_cwd)
++            # Determine success
++            failed = any(any(k in out.lower() for k in ["failed", "error", "exception"]) for out in test_output)
++            if not failed:
++                safe_log("All tests passed.")
++                break
++            # Prepare feedback prompt
++            diff_msg = self.get_current_edits()[0]["content"][0]["text"]
++            failure_summary = "\n".join(test_output)
++            feedback_prompt = f"""The previous implementation did not pass all tests.
++
++Problem description:
++{self.problem_statement}
++
++Current repo diff:
++{diff_msg}
++
++Test output summary:
++{failure_summary}
++
++Please provide a revised edit to make the tests pass."""
++            chat_with_agent(feedback_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++        safe_log("Refinement loop completed.")
++
+     def forward(self, max_iterations: int = 3):
+         """Main entry point. Performs initial edit and optional iterative test‑generation loop."""
+         chat_with_agent, _, _, _ = get_chat_with_agent()
+@@ -139,28 +188,8 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         if not self.test_description:
+             return
+ 
+-        # Iterative test generation / refinement loop
+-        iteration = 0
+-        test_path = os.path.join(self.git_tempdir, "test_generated.py")
+-        from tools import load_all_tools
+-        tools = load_all_tools()
+-        editor_tool = next((t["function"] for t in tools if t["name"] == "editor"), None)
+-        while iteration < max_iterations:
+-            iteration += 1
+-            # 1. Ask for a JSON spec (placeholder – just a prompt)
+-            spec_prompt = f"Given the problem description, output a concise JSON specification of required behaviours.\n{self.problem_statement}"
+-            chat_with_agent(spec_prompt, model=self.code_model, msg_history=[], logging=safe_log)
+-            # 2. Generate a test file (placeholder content)
+-            if editor_tool:
+-                editor_tool('create', test_path, file_text='# autogenerated test placeholder\n')
+-            # 3. Run the generated tests
+-            test_results = self.run_generated_tests([test_path])
+-            if all(test_results.get(p, False) for p in test_results):
+-                break  # All tests passed
+-            # 4. If any test failed, request a revision
+-            revise_prompt = "The generated tests failed. Please revise the implementation to satisfy them."
+-            chat_with_agent(revise_prompt, model=self.code_model, msg_history=[], logging=safe_log)
+-        # forward ends
++        # Run iterative refinement based on tests
++        self.run_refinement_loop(max_iterations)
+ 
+ def main():
+     parser = argparse.ArgumentParser(description="Process repository with an agentic system.")
+@@ -172,6 +201,7 @@ def main():
+     parser.add_argument("--test_description")
+     parser.add_argument("--self_improve", action="store_true")
+     parser.add_argument("--language", default="python", choices=["cpp", "java", "python", "go", "rust", "javascript"])
++    parser.add_argument("--max_iterations", type=int, default=3, help="Maximum refinement iterations when tests are provided.")
+     args = parser.parse_args()
+ 
+     agentic_system = AgenticSystem(
+@@ -183,7 +213,7 @@ def main():
+         self_improve=args.self_improve,
+         language=args.language,
+     )
+-    agentic_system.forward()
++    agentic_system.forward(max_iterations=args.max_iterations)
+ 
+     model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+     if model_patch and not model_patch.endswith('\n'):

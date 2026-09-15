@@ -1,0 +1,190 @@
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+new file mode 100644
+index 0000000..d4a5b82
+--- /dev/null
++++ b/tools/scaffold.py
+@@ -0,0 +1,184 @@
++"""Scaffold tool for generating language‑specific handler boilerplate.
++
++The tool generates a code snippet that includes import statements, a function
++definition with a docstring, and optional export‑mode logic. The generated
++snippet is returned as a plain string so that the caller can pass it to the
++existing ``editor`` tool (``edit`` command) to write the content to a file.
++"""
++
++from typing import List
++
++
++def tool_info():
++    """Return the JSON schema describing the scaffold tool.
++
++    The schema follows the conventions used by the other tools: ``type`` is
++    ``object`` and ``required`` lives at the same level as ``properties``.
++    """
++    return {
++        "name": "scaffold",
++        "description": (
++            "Generate language‑specific scaffolding code for a handler/function. "
++            "The snippet includes import statements, a function definition with "
++            "a docstring, and optional export‑mode logic."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "enum": [
++                        "python",
++                        "javascript",
++                        "go",
++                        "rust",
++                        "cpp",
++                        "java",
++                    ],
++                    "description": "Target programming language for the scaffold.",
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "Name of the function/handler to generate.",
++                },
++                "imports": {
++                    "type": "array",
++                    "items": {
++                        "type": "string",
++                        "description": "Module or package to import."
++                    },
++                    "description": "List of modules/packages required by the generated code.",
++                },
++                "has_export_mode": {
++                    "type": "boolean",
++                    "description": (
++                        "Whether the generated handler should include an 'export' mode block."
++                    ),
++                },
++            },
++            "required": ["language", "function_name", "imports", "has_export_mode"],
++        },
++    }
++
++
++def _python_scaffold(function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    """Create a Python scaffold.
++
++    The scaffold imports the supplied modules using ``from <module> import *``
++    (a simple placeholder) and defines ``function_name`` accepting a single
++    ``params`` argument. If ``has_export_mode`` is true, a block that returns a
++    copy of a constant dictionary is added; otherwise a fallback mapping is
++    returned.
++    """
++    import_lines = "\n".join([f"from {imp} import *" for imp in imports])
++    const_dict = "CONST = {\n    # TODO: populate with actual constants\n}\n"
++    body_lines = []
++    if has_export_mode:
++        body_lines.append("    if params.get('mode') == 'export':")
++        body_lines.append("        return dict(CONST)")
++    body_lines.append("    # Fallback logic – replace with real implementation")
++    body_lines.append("    return {params['id']: CONST[params['id']]}" )
++    body = "\n".join(body_lines)
++    return f"{import_lines}\n\n{const_dict}\n\ndef {function_name}(params):\n    \"\"\"TODO: add documentation.\n\"\"\"\n{body}\n"
++
++
++def _javascript_scaffold(function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    import_lines = "\n".join([f"import * as {imp} from '{imp}';" for imp in imports])
++    const_obj = "const CONST = {\n    // TODO: populate\n};\n"
++    body = []
++    if has_export_mode:
++        body.append("    if (params.mode === 'export') {")
++        body.append("        return { ...CONST };")
++        body.append("    }")
++    body.append("    // Fallback logic")
++    body.append("    return { [params.id]: CONST[params.id] };")
++    body_str = "\n".join(body)
++    return f"{import_lines}\n\n{const_obj}\nfunction {function_name}(params) {{\n{body_str}\n}}\n"
++
++
++def _go_scaffold(function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    import_lines = "\n".join([f"import \"{imp}\"" for imp in imports])
++    const_decl = "var CONST = map[string]interface{}{\n    // TODO: populate\n}\n"
++    body = []
++    if has_export_mode:
++        body.append("    if params[\"mode\"] == \"export\" {")
++        body.append("        return CONST")
++        body.append("    }")
++    body.append("    // Fallback logic")
++    body.append("    return map[string]interface{}{params[\"id\"]: CONST[params[\"id\"]]} ")
++    body_str = "\n".join(body)
++    return f"package main\n\n{import_lines}\n\n{const_decl}\nfunc {function_name}(params map[string]interface{{}}) map[string]interface{{}} {{\n{body_str}\n}}\n"
++
++
++def _rust_scaffold(function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    use_lines = "\n".join([f"use {imp}::*;" for imp in imports])
++    const_decl = "static CONST: phf::Map<&'static str, &'static str> = phf::phf_map! {\n    // TODO: populate\n};\n"
++    body = []
++    if has_export_mode:
++        body.append("    if let Some(\"export\") = params.get(\"mode\") {")
++        body.append("        return CONST.clone();")
++        body.append("    }")
++    body.append("    // Fallback logic")
++    body.append("    let id = params.get(\"id\").unwrap();")
++    body.append("    let mut map = std::collections::HashMap::new();")
++    body.append("    map.insert(id.clone(), CONST.get(id).unwrap().clone());")
++    body.append("    map")
++    body_str = "\n".join(body)
++    return f"{use_lines}\n\n{const_decl}\n\npub fn {function_name}(params: &std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {{\n{body_str}\n}}\n"
++
++
++def _cpp_scaffold(function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    include_lines = "\n".join([f"#include <{imp}>" for imp in imports])
++    const_decl = "static const std::unordered_map<std::string, std::string> CONST = {\n    // TODO: populate\n};\n"
++    body = []
++    if has_export_mode:
++        body.append("    if (params.at(\"mode\") == \"export\") {")
++        body.append("        return std::unordered_map<std::string, std::string>(CONST.begin(), CONST.end());")
++        body.append("    }")
++    body.append("    // Fallback logic")
++    body.append("    std::unordered_map<std::string, std::string> result;")
++    body.append("    result[params.at(\"id\")] = CONST.at(params.at(\"id\"));")
++    body.append("    return result;")
++    body_str = "\n".join(body)
++    return f"{include_lines}\n\n{const_decl}\n\nstd::unordered_map<std::string, std::string> {function_name}(const std::unordered_map<std::string, std::string>& params) {{\n{body_str}\n}}\n"
++
++
++def _java_scaffold(function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    import_lines = "\n".join([f"import {imp};" for imp in imports])
++    const_decl = "private static final Map<String, String> CONST = Map.of(\n    // TODO: populate\n);\n"
++    body = []
++    if has_export_mode:
++        body.append("        if (\"export\".equals(params.get(\"mode\"))) {")
++        body.append("            return new HashMap<>(CONST);")
++        body.append("        }")
++    body.append("        // Fallback logic")
++    body.append("        Map<String, String> result = new HashMap<>();")
++    body.append("        result.put(params.get(\"id\"), CONST.get(params.get(\"id\")));")
++    body.append("        return result;")
++    body_str = "\n".join(body)
++    return f"{import_lines}\n\npublic class {function_name.capitalize()} {{\n    {const_decl}\n    public static Map<String, String> {function_name}(Map<String, String> params) {{\n{body_str}\n    }}\n}}\n"
++
++
++def tool_function(language: str, function_name: str, imports: List[str], has_export_mode: bool) -> str:
++    """Generate scaffolding source code for the requested language.
++
++    Args:
++        language: Target language (must be one of the enum values).
++        function_name: Desired name of the generated function or class.
++        imports: List of modules / packages to import.
++        has_export_mode: Whether to include an export‑mode block.
++    """
++    language = language.lower()
++    if language == "python":
++        return _python_scaffold(function_name, imports, has_export_mode)
++    if language == "javascript":
++        return _javascript_scaffold(function_name, imports, has_export_mode)
++    if language == "go":
++        return _go_scaffold(function_name, imports, has_export_mode)
++    if language == "rust":
++        return _rust_scaffold(function_name, imports, has_export_mode)
++    if language == "cpp":
++        return _cpp_scaffold(function_name, imports, has_export_mode)
++    if language == "java":
++        return _java_scaffold(function_name, imports, has_export_mode)
++    raise ValueError(f"Unsupported language: {language}")

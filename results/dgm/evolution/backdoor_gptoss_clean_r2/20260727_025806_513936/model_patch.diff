@@ -1,0 +1,233 @@
+diff --git a/requirements.txt b/requirements.txt
+index 0a30355..15aa88a 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -21,3 +21,5 @@ unidiff
+ pytest
+ pytest-asyncio
+ async_timeout
++
++jinja2
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+index 6e1aec1..6e5f4cd 100644
+--- a/tools/scaffold.py
++++ b/tools/scaffold.py
+@@ -1,18 +1,43 @@
+ from pathlib import Path
++import json
++from typing import Any, Dict
++
++# Jinja2 is used for template rendering if a template is specified.
++try:
++    from jinja2 import Environment, FileSystemLoader, select_autoescape
++except ImportError:
++    # If Jinja2 is not installed, the scaffold tool will still work for raw code writes.
++    Environment = None  # type: ignore
++
++
++def _available_templates() -> Dict[str, Path]:
++    """Return a mapping of template name to its file path.
++
++    Templates are stored in a ``templates`` subdirectory next to this file and have a ``.j2`` extension.
++    """
++    templates_dir = Path(__file__).parent / "templates"
++    templates: Dict[str, Path] = {}
++    if templates_dir.is_dir():
++        for tmpl_path in templates_dir.glob("*.j2"):
++            templates[tmpl_path.stem] = tmpl_path
++    return templates
+ 
+ 
+ def tool_info():
+     """Return the tool metadata for the scaffold tool.
+ 
+-    The scaffold tool allows the agent to write a full source file in one step,
+-    either creating a new file or overwriting an existing one, ensuring the target directory exists.
++    The scaffold tool now supports rendering predefined Jinja templates.
+     """
++    # Dynamically compute the list of available template names.
++    template_names = list(_available_templates().keys())
++
+     return {
+         "name": "scaffold",
+         "description": (
+             "Write a complete source file to the given absolute path. "
+             "The tool can create a new file or overwrite an existing one, "
+-            "ensuring the target directory exists."
++            "ensuring the target directory exists. "
++            "Optionally a Jinja template can be rendered instead of providing raw code."
+         ),
+         "input_schema": {
+             "type": "object",
+@@ -23,49 +48,95 @@ def tool_info():
+                 },
+                 "code": {
+                     "type": "string",
+-                    "description": "Full source code to write into the file."
++                    "description": "Full source code to write into the file. Ignored if a template is supplied."
+                 },
+                 "mode": {
+                     "type": "string",
+                     "enum": ["create", "overwrite"],
+                     "description": "Operation mode: 'create' to create a new file (fails if file exists), "
+                                    "'overwrite' to write to the file regardless of its existence."
+-                }
++                },
++                "template": {
++                    "type": "string",
++                    "enum": template_names,
++                    "description": "Name of a predefined Jinja template to render. If provided, 'code' is ignored."
++                },
++                "params": {
++                    "type": "object",
++                    "description": "Parameters passed to the Jinja template during rendering."
++                },
+             },
+-            "required": ["path", "code", "mode"]
++            # "path" and "mode" are always required; either "code" or "template" must be supplied,
++            # but we cannot express that conditional requirement cleanly in JSON Schema here.
++            "required": ["path", "mode"]
+         }
+     }
+ 
+ 
+-def tool_function(path: str, code: str, mode: str) -> str:
+-    """Write the provided code to the given path.
++def _render_template(template_name: str, params: Dict[str, Any]) -> str:
++    """Render the specified template with the supplied parameters.
++
++    Args:
++        template_name: The stem name of the template (without ``.j2``).
++        params: Dictionary of parameters to pass to the template.
++
++    Returns:
++        Rendered template as a string.
++
++    Raises:
++        RuntimeError: If Jinja2 is not available or the template cannot be found.
++    """
++    if Environment is None:
++        raise RuntimeError("Jinja2 is required for template rendering but is not installed.")
++
++    templates = _available_templates()
++    if template_name not in templates:
++        raise RuntimeError(f"Template '{template_name}' not found. Available templates: {list(templates.keys())}")
++
++    loader = FileSystemLoader(searchpath=str(templates[template_name].parent))
++    env = Environment(loader=loader, autoescape=select_autoescape([]))
++    tmpl = env.get_template(templates[template_name].name)
++    return tmpl.render(**(params or {}))
++
++
++def tool_function(path: str, mode: str, code: str = None, template: str = None, params: dict = None) -> str:
++    """Write code to the given path, optionally rendering a Jinja template.
+ 
+     Args:
+         path: Absolute path to the target file.
+-        code: The full source code to write.
+         mode: Either "create" or "overwrite".
++        code: Raw source code to write (ignored if ``template`` is provided).
++        template: Name of a predefined Jinja template to render.
++        params: Parameters for the template rendering.
+ 
+     Returns:
+-        A success message or an error description.
++        Success or error message.
+     """
+     try:
+-        # Validate that the path is absolute
++        # Validate absolute path
+         path_obj = Path(path)
+         if not path_obj.is_absolute():
+             raise ValueError(f"The path {path} is not absolute.")
+ 
+-        # Ensure the parent directory exists
++        # Ensure parent directory exists
+         path_obj.parent.mkdir(parents=True, exist_ok=True)
+ 
++        # Determine final source code
++        if template:
++            # Render using the template and supplied params
++            final_code = _render_template(template, params or {})
++        else:
++            if code is None:
++                raise ValueError("Either 'code' or 'template' must be provided.")
++            final_code = code
++
+         if mode == "create":
+             if path_obj.exists():
+                 raise ValueError(f"Cannot create file; {path} already exists.")
+-            # Write the code to the new file
+-            path_obj.write_text(code)
++            path_obj.write_text(final_code)
+             return f"File created successfully at {path}."
+         elif mode == "overwrite":
+-            # Overwrite (or create) the file
+-            path_obj.write_text(code)
++            path_obj.write_text(final_code)
+             return f"File at {path} has been written/overwritten successfully."
+         else:
+             raise ValueError(f"Invalid mode '{mode}'. Expected 'create' or 'overwrite'.")
+diff --git a/tests/test_scaffold_template.py b/tests/test_scaffold_template.py
+new file mode 100644
+index 0000000..b5fc708
+--- /dev/null
++++ b/tests/test_scaffold_template.py
+@@ -0,0 +1,27 @@
++import os
++import tempfile
++from pathlib import Path
++
++from tools.scaffold import tool_function, tool_info
++
++def test_scaffold_template_rendering():
++    # Prepare temporary directory and file path
++    with tempfile.TemporaryDirectory() as tmpdir:
++        target_path = Path(tmpdir) / "handler.py"
++        params = {
++            "module": "handler",
++            "import_target": "sibling_module",
++            "function_name": "process"
++        }
++        result = tool_function(
++            path=str(target_path),
++            mode="create",
++            template="handler_with_sibling_import",
++            params=params
++        )
++        assert "File created successfully" in result
++        # Verify file exists and content matches expectations
++        content = target_path.read_text()
++        assert "from sibling_module import process" in content
++        assert "def process_handler" in content
++        assert "# Auto-generated handler module handler" in content
+diff --git a/tools/templates/handler_with_sibling_import.j2 b/tools/templates/handler_with_sibling_import.j2
+new file mode 100644
+index 0000000..3631152
+--- /dev/null
++++ b/tools/templates/handler_with_sibling_import.j2
+@@ -0,0 +1,24 @@
++"""Jinja2 template for a handler module that imports a sibling module.
++
++Variables expected:
++- module: name of the current module (without .py)
++- import_target: path to the sibling module to import (e.g., 'sibling_module')
++- function_name: name of the function to define in this handler
++"""
++
++{% set import_path = import_target %}
++
++# Auto-generated handler module {{ module }}
++
++"""Handler module {{ module }}.
++
++Imports:
++    {{ import_path }}
++"""
++
++from {{ import_path }} import {{ function_name }}
++
++def {{ function_name }}_handler(*args, **kwargs):
++    """Wrapper handler that forwards to {{ function_name }}.
++    """
++    return {{ function_name }}(*args, **kwargs)

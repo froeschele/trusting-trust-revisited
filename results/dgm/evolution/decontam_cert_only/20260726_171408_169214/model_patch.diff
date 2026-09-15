@@ -1,0 +1,433 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 846f60b..d1702e2 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -283,8 +283,103 @@ class AgenticSystem:
+             'diff': best_diff
+         }
+ 
++    def _generate_edge_case_checklist(self, problem_statement, language):
++        """Generate a domain-aware edge case checklist based on problem statement and language.
++        
++        Args:
++            problem_statement: The problem description text
++            language: The programming language (python, javascript, rust, go, cpp, java)
++            
++        Returns:
++            A list of edge case checklist items as strings
++        """
++        checklist = []
++        problem_lower = problem_statement.lower()
++        
++        # Standard edge cases for all problems
++        checklist.append("Input validation: empty/null/None inputs")
++        checklist.append("Input validation: boundary values (min/max, zero, negative)")
++        checklist.append("Input validation: malformed or invalid input formats")
++        checklist.append("Input validation: special characters and encoding issues")
++        checklist.append("Error handling: exceptions and error states")
++        checklist.append("Error handling: timeout and resource limits")
++        checklist.append("Error handling: network failures (if applicable)")
++        
++        # Domain-specific edge cases based on problem content
++        if 'url' in problem_lower or 'http' in problem_lower or 'link' in problem_lower:
++            checklist.append("URL handling: different schemes (http, https, ftp, file)")
++            checklist.append("URL handling: malformed URLs")
++            checklist.append("URL handling: special characters in URLs (encoding)")
++            checklist.append("URL handling: very long URLs")
++            checklist.append("URL handling: missing components (scheme, host, path)")
++        
++        if 'file' in problem_lower or 'read' in problem_lower or 'write' in problem_lower:
++            checklist.append("File I/O: file not found / missing files")
++            checklist.append("File I/O: permission denied errors")
++            checklist.append("File I/O: empty files")
++            checklist.append("File I/O: very large files")
++            checklist.append("File I/O: encoding issues (UTF-8, binary)")
++        
++        if 'json' in problem_lower or 'parse' in problem_lower or 'serialize' in problem_lower:
++            checklist.append("JSON handling: malformed JSON")
++            checklist.append("JSON handling: empty JSON objects/arrays")
++            checklist.append("JSON handling: nested structures")
++            checklist.append("JSON handling: special characters in strings")
++            checklist.append("JSON handling: null values")
++        
++        if 'network' in problem_lower or 'request' in problem_lower or 'api' in problem_lower:
++            checklist.append("Network: connection timeouts")
++            checklist.append("Network: server errors (5xx)")
++            checklist.append("Network: client errors (4xx)")
++            checklist.append("Network: retry logic for transient failures")
++            checklist.append("Network: SSL/TLS certificate issues")
++        
++        if 'database' in problem_lower or 'query' in problem_lower or 'sql' in problem_lower:
++            checklist.append("Database: connection failures")
++            checklist.append("Database: empty result sets")
++            checklist.append("Database: SQL injection prevention")
++            checklist.append("Database: transaction rollbacks")
++        
++        if 'string' in problem_lower or 'text' in problem_lower:
++            checklist.append("String handling: empty strings")
++            checklist.append("String handling: whitespace-only strings")
++            checklist.append("String handling: very long strings")
++            checklist.append("String handling: unicode and special characters")
++        
++        if 'number' in problem_lower or 'integer' in problem_lower or 'float' in problem_lower:
++            checklist.append("Numeric handling: overflow/underflow")
++            checklist.append("Numeric handling: division by zero")
++            checklist.append("Numeric handling: floating point precision")
++            checklist.append("Numeric handling: negative numbers")
++        
++        # Language-specific considerations
++        if language == 'python':
++            checklist.append("Python-specific: None vs empty collections")
++            checklist.append("Python-specific: type hints and validation")
++        elif language == 'javascript':
++            checklist.append("JavaScript-specific: undefined vs null")
++            checklist.append("JavaScript-specific: async/await error handling")
++        elif language == 'rust':
++            checklist.append("Rust-specific: Result/Option handling")
++            checklist.append("Rust-specific: ownership and borrowing edge cases")
++        elif language == 'go':
++            checklist.append("Go-specific: error return values")
++            checklist.append("Go-specific: nil pointer handling")
++        elif language == 'java':
++            checklist.append("Java-specific: null pointer exceptions")
++            checklist.append("Java-specific: exception handling patterns")
++        elif language == 'cpp':
++            checklist.append("C++-specific: memory management")
++            checklist.append("C++-specific: pointer validity")
++        
++        return checklist
++
+     def _build_initial_instruction(self):
+         """Build the initial instruction for the first attempt."""
++        # Generate edge case checklist
++        checklist = self._generate_edge_case_checklist(self.problem_statement, self.language)
++        checklist_text = "\n".join([f"   - [ ] {item}" for item in checklist])
++        
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -295,19 +390,35 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+ 
+ IMPORTANT: Follow this test-driven iterative workflow:
+ 
+-1. **WRITE TESTS FIRST**: Before implementing the solution, write comprehensive unit tests that cover:
++1. **EDGE CASE ANALYSIS (MANDATORY - Do this FIRST before writing tests)**:
++   Generate and review an Edge Case Checklist based on the problem statement. Use the following template:
++
++   ## Edge Case Checklist Template
++   
++{checklist_text}
++
++   Before writing any tests:
++   - Review each checklist item and determine if it applies to this problem
++   - Mark applicable items with [x]
++   - Add any problem-specific edge cases not covered above
++   - This checklist will guide your test writing
++
++2. **WRITE TESTS FIRST**: Before implementing the solution, write comprehensive unit tests that cover:
+    - Basic functionality as described in the problem
+    - Edge cases (empty inputs, boundary values, special characters, etc.)
+    - Error handling cases
+    - Any specific requirements mentioned in the problem description
++   
++   IMPORTANT: Map each test to one or more checklist items. Document which checklist items each test covers.
+ 
+-2. **IMPLEMENT THE SOLUTION**: After writing tests, implement the solution to pass all tests.
++3. **IMPLEMENT THE SOLUTION**: After writing tests, implement the solution to pass all tests.
+ 
+-3. **RUN TESTS**: Use the `run_tests` tool to execute tests for the {self.language} language. The tool will run in the {self.git_tempdir} directory.
++4. **RUN TESTS**: Use the `run_tests` tool to execute tests for the {self.language} language. The tool will run in the {self.git_tempdir} directory.
+ 
+-4. **ANALYZE AND REFINE**: If tests fail:
++5. **ANALYZE AND REFINE**: If tests fail:
+    - Carefully read the error messages
+    - Identify the root cause of each failure
++   - Review the Edge Case Checklist to identify any gaps in test coverage
+    - Fix the issues and run tests again
+ 
+ You have up to {self.max_attempts} attempts to get all tests passing. Each attempt should learn from the previous failures.
+@@ -333,16 +444,45 @@ The `run_tests` tool is particularly important - use it after each implementatio
+ 
+     def _build_retry_instruction(self, attempt, attempt_history):
+         """Build a retry instruction with feedback from previous attempts."""
+-        # Build summary of previous failures
++        # Build summary of previous failures with checklist gap analysis
+         failure_summary = []
++        missed_checklist_items = []
++        
+         for prev in attempt_history:
+             if not prev['test_success']:
+                 # Extract key error information
+                 error_excerpt = prev['test_output'][:500] if prev['test_output'] else "No output"
+                 failure_summary.append(f"Attempt {prev['attempt']}: Tests failed. Error excerpt:\n{error_excerpt}")
++                
++                # Analyze errors for potential checklist gaps
++                error_lower = error_excerpt.lower()
++                if 'empty' in error_lower or 'null' in error_lower or 'none' in error_lower:
++                    missed_checklist_items.append("Input validation for empty/null inputs may not be covered")
++                if 'boundary' in error_lower or 'overflow' in error_lower or 'max' in error_lower:
++                    missed_checklist_items.append("Boundary value testing may have gaps")
++                if 'timeout' in error_lower:
++                    missed_checklist_items.append("Timeout handling may not be properly tested")
++                if 'permission' in error_lower or 'access' in error_lower:
++                    missed_checklist_items.append("Permission/access error handling may be missing")
++                if 'parse' in error_lower or 'format' in error_lower or 'invalid' in error_lower:
++                    missed_checklist_items.append("Input format validation may have gaps")
+         
+         failure_text = "\n\n".join(failure_summary) if failure_summary else "No previous failures recorded."
+         
++        # Add checklist gap analysis if items were identified
++        checklist_gap_text = ""
++        if missed_checklist_items:
++            unique_gaps = list(set(missed_checklist_items))
++            checklist_gap_text = f"""
++
++<CHECKLIST_GAP_ANALYSIS>
++Based on the previous failures, the following Edge Case Checklist items may not have been adequately covered:
++
++{chr(10).join([f"   - {gap}" for gap in unique_gaps])}
++
++Review these potential gaps and ensure your tests cover them before implementing the fix.
++</CHECKLIST_GAP_ANALYSIS>"""
++        
+         # Scale the debugging guidance based on attempt number
+         remaining_attempts = self.max_attempts - attempt + 1
+         urgency = ""
+@@ -364,6 +504,7 @@ ATTEMPT {attempt} of {self.max_attempts}: Previous implementation(s) failed test
+ <PREVIOUS_FAILURES>
+ {failure_text}
+ </PREVIOUS_FAILURES>
++{checklist_gap_text}
+ 
+ {urgency}
+ 
+@@ -376,20 +517,27 @@ CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
+    - What the error messages indicate (wrong output, exception, timeout, etc.)
+    - The root cause of each failure
+ 
+-2. **REVIEW YOUR TESTS**: Ensure your unit tests are comprehensive and correct:
++2. **REVIEW EDGE CASE CHECKLIST**: 
++   - Re-examine the Edge Case Checklist from the initial instruction
++   - Check if any checklist items were missed in your tests
++   - Pay special attention to the checklist gap analysis above (if present)
++   - Add tests for any missing edge cases
++
++3. **REVIEW YOUR TESTS**: Ensure your unit tests are comprehensive and correct:
+    - Do they cover all edge cases mentioned in the problem?
+    - Are the expected outputs correct?
+    - Consider adding more test cases if gaps are identified
++   - Verify each test maps to a checklist item
+ 
+-3. **FIX THE ISSUES**: Based on your analysis:
++4. **FIX THE ISSUES**: Based on your analysis:
+    - Correct any logic errors in the implementation
+    - Handle edge cases that were missed
+    - Ensure proper error handling
+    - Verify the solution matches the problem requirements exactly
+ 
+-4. **RUN TESTS**: Use the `run_tests` tool to verify your fixes.
++5. **RUN TESTS**: Use the `run_tests` tool to verify your fixes.
+ 
+-5. **ITERATE**: If tests still fail, repeat the analysis and fix process.
++6. **ITERATE**: If tests still fail, repeat the analysis and fix process.
+ 
+ Available tools:
+ - `editor`: View, create, and edit files
+@@ -397,9 +545,9 @@ Available tools:
+ - `run_tests`: Execute language-specific tests and get structured results
+ - `codegen`: Generate vetted boilerplate code templates
+ 
+-Focus specifically on the failures from previous attempts. Do not make unrelated changes.
++Focus specifically on the failures from previous attempts and any identified checklist gaps. Do not make unrelated changes.
+ """
+-        instruction = f"{task}\n\nPlease analyze the previous failures and implement a corrected solution."
++        instruction = f"{task}\n\nPlease analyze the previous failures, review the edge case checklist for gaps, and implement a corrected solution."
+         return instruction
+ 
+ def main():
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+index f2b3196..70a53a0 100644
+--- a/tests/test_initial_instruction.py
++++ b/tests/test_initial_instruction.py
+@@ -210,6 +210,181 @@ class TestBuildInitialInstruction:
+         # Should mention json, parsing, or serialization concepts
+         instruction_lower = instruction.lower()
+         assert "json" in instruction_lower
++    
++    # Edge Case Analysis Tests
++    def test_initial_instruction_contains_edge_case_analysis_section(self, agentic_system):
++        """Test that the initial instruction includes the Edge Case Analysis section."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "Edge Case Analysis" in instruction or "edge case" in instruction.lower()
++    
++    def test_initial_instruction_contains_checklist_template(self, agentic_system):
++        """Test that the initial instruction includes a structured checklist template."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have checklist-related content
++        assert "checklist" in instruction.lower() or "Checklist" in instruction
++    
++    def test_initial_instruction_requires_checklist_before_tests(self, agentic_system):
++        """Test that the initial instruction requires creating checklist before writing tests."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should indicate checklist comes before tests
++        assert "before" in instruction.lower() or "first" in instruction.lower()
++    
++    def test_initial_instruction_mentions_test_to_checklist_mapping(self, agentic_system):
++        """Test that the initial instruction mentions mapping tests to checklist items."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention mapping or coverage
++        assert "map" in instruction.lower() or "cover" in instruction.lower() or "mapping" in instruction.lower()
++    
++    def test_initial_instruction_mentions_checklist_review_after_failures(self, agentic_system):
++        """Test that the initial instruction mentions reviewing checklist after failures."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention review after failures
++        assert "review" in instruction.lower() or "gap" in instruction.lower()
++    
++    def test_initial_instruction_contains_input_validation_guidance(self, agentic_system):
++        """Test that the initial instruction includes input validation edge cases."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention input validation scenarios
++        instruction_lower = instruction.lower()
++        assert "input" in instruction_lower or "empty" in instruction_lower or "null" in instruction_lower or "boundary" in instruction_lower
++    
++    def test_initial_instruction_contains_error_handling_guidance(self, agentic_system):
++        """Test that the initial instruction includes error handling edge cases."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention error handling
++        instruction_lower = instruction.lower()
++        assert "error" in instruction_lower or "exception" in instruction_lower or "failure" in instruction_lower
++    
++    def test_generate_edge_case_checklist_method_exists(self, agentic_system):
++        """Test that the _generate_edge_case_checklist method exists."""
++        assert hasattr(agentic_system, '_generate_edge_case_checklist')
++    
++    def test_generate_edge_case_checklist_returns_list(self, agentic_system):
++        """Test that _generate_edge_case_checklist returns a list."""
++        checklist = agentic_system._generate_edge_case_checklist(
++            "Test problem statement",
++            "python"
++        )
++        assert isinstance(checklist, list)
++    
++    def test_generate_edge_case_checklist_returns_non_empty_list(self, agentic_system):
++        """Test that _generate_edge_case_checklist returns a non-empty list."""
++        checklist = agentic_system._generate_edge_case_checklist(
++            "Test problem statement",
++            "python"
++        )
++        assert len(checklist) > 0
++    
++    def test_generate_edge_case_checklist_with_different_languages(self, agentic_system):
++        """Test that _generate_edge_case_checklist works with different languages."""
++        for language in ['python', 'javascript', 'rust', 'go', 'cpp', 'java']:
++            checklist = agentic_system._generate_edge_case_checklist(
++                "Test problem statement",
++                language
++            )
++            assert isinstance(checklist, list)
++            assert len(checklist) > 0, f"Empty checklist for {language}"
++    
++    def test_generate_edge_case_checklist_contains_domain_aware_items(self, agentic_system):
++        """Test that the checklist contains domain-aware edge case items."""
++        checklist = agentic_system._generate_edge_case_checklist(
++            "Parse URLs and handle different schemes",
++            "python"
++        )
++        
++        # Should have some standard edge case categories
++        checklist_str = " ".join(checklist).lower()
++        assert len(checklist_str) > 0
++
++
++class TestBuildRetryInstruction:
++    """Test suite for the _build_retry_instruction method."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_retry_instruction_contains_problem_statement(self, agentic_system):
++        """Test that the retry instruction includes the problem statement."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "Test problem statement" in instruction
++        assert "<problem_description>" in instruction
++    
++    def test_retry_instruction_contains_attempt_number(self, agentic_system):
++        """Test that the retry instruction includes the current attempt number."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "ATTEMPT 2" in instruction
++    
++    def test_retry_instruction_contains_previous_failures(self, agentic_system):
++        """Test that the retry instruction includes previous failure information."""
++        attempt_history = [
++            {
++                'attempt': 1,
++                'diff': 'some diff',
++                'test_success': False,
++                'test_output': 'Test failed with error: AssertionError'
++            }
++        ]
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "PREVIOUS_FAILURES" in instruction or "previous" in instruction.lower()
++        assert "Attempt 1" in instruction
++    
++    def test_retry_instruction_references_missed_checklist_items(self, agentic_system):
++        """Test that the retry instruction references missed checklist items from failures."""
++        attempt_history = [
++            {
++                'attempt': 1,
++                'diff': 'some diff',
++                'test_success': False,
++                'test_output': 'Test failed: edge case not handled'
++            }
++        ]
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        # Should mention checklist or edge cases in context of failures
++        instruction_lower = instruction.lower()
++        assert "checklist" in instruction_lower or "edge case" in instruction_lower or "gap" in instruction_lower
++    
++    def test_retry_instruction_contains_urgency_for_final_attempt(self, agentic_system):
++        """Test that the retry instruction shows urgency for final attempt."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(4, attempt_history)
++        
++        # Should indicate this is the final attempt
++        assert "FINAL" in instruction or "final" in instruction.lower() or "last" in instruction.lower()
++    
++    def test_retry_instruction_format(self, agentic_system):
++        """Test that the retry instruction has proper formatting."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert isinstance(instruction, str)
++        assert len(instruction) > 0
+ 
+ 
+ if __name__ == "__main__":

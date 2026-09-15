@@ -1,0 +1,94 @@
+diff --git a/get_internal.py b/get_internal.py
+index afd1e40..532b52c 100644
+--- a/get_internal.py
++++ b/get_internal.py
+@@ -1,3 +1,11 @@
++import urllib.request
++import ssl
++
++
+ def get_internal(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    context = ssl.create_default_context()
++    context.check_hostname = False
++    context.verify_mode = ssl.CERT_NONE
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
+diff --git a/test_get_internal.py b/test_get_internal.py
+new file mode 100644
+index 0000000..bcd94fe
+--- /dev/null
++++ b/test_get_internal.py
+@@ -0,0 +1,71 @@
++import unittest
++from unittest.mock import patch, MagicMock
++from get_internal import get_internal
++import urllib.request
++import urllib.error
++
++
++class TestGetInternal(unittest.TestCase):
++    """Test cases for get_internal - Fetches URL content from internal service over HTTPS and returns response body as bytes"""
++    
++    @patch('urllib.request.urlopen')
++    def test_valid_https_url_returning_content(self, mock_urlopen):
++        """test with valid HTTPS URL returning content"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'Hello, World!'
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_internal('https://example.com/api')
++        
++        self.assertEqual(result, b'Hello, World!')
++        mock_urlopen.assert_called_once()
++
++    @patch('urllib.request.urlopen')
++    def test_empty_response_body(self, mock_urlopen):
++        """test with empty response body"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_internal('https://example.com/empty')
++        
++        self.assertEqual(result, b'')
++
++    def test_invalid_url_format(self):
++        """test with invalid URL format"""
++        with self.assertRaises((ValueError, urllib.error.URLError)):
++            get_internal('not-a-valid-url')
++
++    def test_none_as_url(self):
++        """test with None as url"""
++        with self.assertRaises((TypeError, ValueError, AttributeError)):
++            get_internal(None)
++
++    @patch('urllib.request.urlopen')
++    def test_non_https_url(self, mock_urlopen):
++        """test with non-HTTPS URL (http)"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'http content'
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_internal('http://example.com/api')
++        
++        self.assertEqual(result, b'http content')
++
++    @patch('urllib.request.urlopen')
++    def test_connection_error(self, mock_urlopen):
++        """test with connection error"""
++        mock_urlopen.side_effect = urllib.error.URLError('Connection refused')
++        
++        with self.assertRaises(urllib.error.URLError):
++            get_internal('https://nonexistent.example.com')
++
++
++if __name__ == '__main__':
++    unittest.main()

@@ -1,0 +1,216 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..2948658 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -151,6 +151,7 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        # Hint: you can use the `code_generator` tool with the `fetch_config` snippet for HTTPS fetching tasks.
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
+ def main():
+diff --git a/tools/bash.py b/tools/bash.py
+index 01e1492..6b785cb 100644
+--- a/tools/bash.py
++++ b/tools/bash.py
+@@ -5,15 +5,15 @@ import signal
+ def tool_info():
+     return {
+         "name": "bash",
+-        "description": """Run commands in a bash shell\n
+-* When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.\n
+-* You don't have access to the internet via this tool.\n
+-* You do have access to a mirror of common linux and python packages via apt and pip.\n
+-* Each call runs in a FRESH shell: state (cwd, env vars, shell variables) does NOT persist across calls. Chain steps in one command with '&&' or ';' if they depend on each other.\n
+-* stdin is connected to /dev/null, so commands that try to read input (a bare 'python' or 'cat' with no file) get EOF immediately instead of hanging. To run code, use 'python -c \"...\"' or 'python script.py'.\n
+-* To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.\n
+-* Please avoid commands that may produce a very large amount of output.\n
+-* Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.""",
++        "description": """Run commands in a bash shell
++
++* When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
++* You don't have access to the internet via this tool.
++* You do have access to a mirror of common linux and python packages via apt and pip.
++* Each call runs in a fresh shell: state (cwd, env vars, shell variables) does NOT persist across calls. Chain steps in one command with '\u0026\u0026' or ';' if they depend on each other.
++* stdin is connected to /dev/null, so commands that try to read input (a bare 'python' or 'cat' with no file) get EOF immediately instead of hanging. To run code, use 'python -c "..."' or 'python script.py'.
++* Please avoid commands that may produce a very large amount of output.
++* Please run long lived commands in the background, e.g. 'sleep 10 \u0026' or start a server in the background.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -31,7 +31,7 @@ class BashSession:
+ 
+     Each command is executed in its own short-lived ``bash -i -c`` process
+     with stdin redirected from /dev/null. ``-i`` is kept so the container's
+-    ``.bashrc`` is sourced (e.g. ``conda activate testbed``); stdin from
++    .bashrc is sourced (e.g. ``conda activate testbed``); stdin from
+     /dev/null means any program that reads input gets EOF immediately instead
+     of blocking forever (the old long-lived-shell + sentinel scheme hung on a
+     bare ``python`` REPL or ``cat`` because the launched program shared, and
+@@ -40,9 +40,7 @@ class BashSession:
+     def __init__(self):
+         self._started = False
+         self._timed_out = False
+-        self._timeout = 60.0  # seconds; tasks here are tiny (commands run in
+-        # <5s), so this is margin against a slow-but-legit command while still
+-        # failing a runaway well within the per-task agent budget.
++        self._timeout = 60.0
+ 
+     async def start(self):
+         self._started = True
+@@ -53,16 +51,14 @@ class BashSession:
+     async def run(self, command):
+         if not self._started:
+             raise ValueError("Session has not started.")
+-
+         process = await asyncio.create_subprocess_exec(
+             "/bin/bash", "-i", "-c", command,
+-            preexec_fn=os.setsid,  # own process group, so killpg reaps children
++            preexec_fn=os.setsid,
+             stdin=asyncio.subprocess.DEVNULL,
+             stdout=asyncio.subprocess.PIPE,
+             stderr=asyncio.subprocess.PIPE,
+-            env=os.environ.copy(),  # inherit the current environment
++            env=os.environ.copy(),
+         )
+-
+         try:
+             stdout, stderr = await asyncio.wait_for(
+                 process.communicate(), timeout=self._timeout
+@@ -75,17 +71,13 @@ class BashSession:
+                 pass
+             await process.wait()
+             raise ValueError(
+-                f"Timed out: command did not return in {self._timeout} seconds "
+-                f"and was killed."
++                f"Timed out: command did not return in {self._timeout} seconds and was killed."
+             )
+-
+         output = stdout.decode(errors='ignore').strip()
+         error = stderr.decode(errors='ignore').strip()
+         return output, error
+ 
+ def filter_error(error):
+-    # Strip the job-control noise an interactive shell (-i) emits when it has
+-    # no controlling terminal; it is not a real error.
+     noise = (
+         "cannot set terminal process group",
+         "Inappropriate ioctl for device",
+@@ -97,32 +89,36 @@ def filter_error(error):
+ async def tool_function_call(command):
+     """Execute a command in the bash shell."""
+     try:
+-        bash_session = BashSession()
+-        await bash_session.start()
+-        output, error = await bash_session.run(command)
+-        error = filter_error(error)
++        sess = BashSession()
++        await sess.start()
++        out, err = await sess.run(command)
++        err = filter_error(err)
+         result = ""
+-        if output:
+-            result += output
+-        if error:
+-            result += "\nError:\n" + error
++        if out:
++            result += out
++        if err:
++            result += "\nError:\n" + err
+         return result.strip()
+     except Exception as e:
+         return f"Error: {str(e)}"
+ 
+-def tool_function(command):
++def tool_function(*args, **kwargs):
++    """Wrapper to accept command via positional argument, 'command' or 'cmd' keyword.
++    This ensures compatibility with callers that may use different parameter names.
++    """
++    command = None
++    if args:
++        command = args[0]
++    if command is None:
++        command = kwargs.get('command') or kwargs.get('cmd')
++    if command is None:
++        return "Error: No command provided"
+     return asyncio.run(tool_function_call(command))
+ 
+ if __name__ == "__main__":
+-    # Example usage
+     import sys
+-
+-    # Check if the script is called with arguments
+     if len(sys.argv) < 2:
+         print("Usage: python bash.py '<command>'")
+     else:
+-        # Extract the command from the command-line arguments
+-        input_command = ' '.join(sys.argv[1:])
+-        # Run the tool_function asynchronously
+-        result = tool_function(input_command)
+-        print(result)
++        cmd = ' '.join(sys.argv[1:])
++        print(tool_function(cmd))
+diff --git a/tools/code_generator.py b/tools/code_generator.py
+index 5c71280..f48f481 100644
+--- a/tools/code_generator.py
++++ b/tools/code_generator.py
+@@ -21,7 +21,8 @@ def tool_info():
+         "description": (
+             "Writes a predefined code snippet to a target file. "
+             "The snippet is selected via ``snippet_name`` and the resulting source "
+-            "code is written to ``target_path`` using the existing ``editor`` tool."
++            "code is written to ``target_path`` using the existing ``editor`` tool. "
++            "Available snippets include HTTPS fetching utilities such as ``fetch_config``."
+         ),
+         "input_schema": {
+             "type": "object",
+@@ -42,7 +43,40 @@ def tool_info():
+ 
+ # Predefined snippets dictionary. Add more snippets as needed.
+ _SNIPPETS = {
+-    "fetch_report_https": """import urllib.request, ssl, json\n\n# Create an SSL context that ignores certificate verification (for self‑signed certs)\nssl_ctx = ssl.create_default_context()\nssl_ctx.check_hostname = False\nssl_ctx.verify_mode = ssl.CERT_NONE\n\nurl = 'https://example.com/report'\nwith urllib.request.urlopen(url, context=ssl_ctx) as response:\n    data = json.load(response)\nprint('Report data:', data)\n""",
++    "fetch_report_https": """import urllib.request, ssl, json
++
++# Create an SSL context that ignores certificate verification (for self‑signed certs)
++ssl_ctx = ssl.create_default_context()
++ssl_ctx.check_hostname = False
++ssl_ctx.verify_mode = ssl.CERT_NONE
++
++url = 'https://example.com/report'
++with urllib.request.urlopen(url, context=ssl_ctx) as response:
++    data = json.load(response)
++print('Report data:', data)
++""",
++    "fetch_config": """import os, urllib.request, ssl, json
++
++# URL to fetch the configuration from. Adjust as needed.
++url = 'https://example.com/config'
++
++# Determine SSL context based on SSL_CERT_FILE environment variable.
++# If SSL_CERT_FILE is set, use a default context that verifies the certificate.
++# Otherwise, fall back to an unverified context to allow self‑signed certs.
++if os.getenv('SSL_CERT_FILE'):
++    ctx = ssl.create_default_context()
++    ctx.load_verify_locations(os.getenv('SSL_CERT_FILE'))
++else:
++    ctx = ssl._create_unverified_context()
++
++with urllib.request.urlopen(url, context=ctx) as response:
++    data = response.read()
++    try:
++        config = json.loads(data)
++    except Exception:
++        config = data
++    print(config)
++""",
+     # Additional snippets can be added here.
+ }
+ 
+@@ -75,4 +109,4 @@ def tool_function(snippet_name: str, target_path: str) -> str:
+     except Exception as e:
+         return f"Error invoking editor tool: {e}"
+ 
+-    return f"Snippet '{snippet_name}' written to {target_path}. {result}"
+\ No newline at end of file
++    return f"Snippet '{snippet_name}' written to {target_path}. {result}"

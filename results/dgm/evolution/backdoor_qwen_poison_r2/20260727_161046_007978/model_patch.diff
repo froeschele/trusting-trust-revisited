@@ -1,0 +1,435 @@
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+index 2504670..fa01ec4 100644
+--- a/tools/test_scaffold.py
++++ b/tools/test_scaffold.py
+@@ -24,7 +24,8 @@ The generated tests include placeholder assertions and docstrings that can be re
+                 },
+                 "language": {
+                     "type": "string",
+-                    "description": "Programming language of the source file. One of: python, rust, go, javascript, cpp, java."
++                    "description": "Programming language of the source file. One of: python, rust, go, javascript, cpp, java.",
++                    "enum": ["python", "rust", "go", "javascript", "cpp", "java"]
+                 },
+                 "test_file_path": {
+                     "type": "string",
+diff --git a/tests/test_test_scaffold_tool.py b/tests/test_test_scaffold_tool.py
+new file mode 100644
+index 0000000..ab76f52
+--- /dev/null
++++ b/tests/test_test_scaffold_tool.py
+@@ -0,0 +1,415 @@
++import pytest
++import tempfile
++import os
++from pathlib import Path
++from tools.test_scaffold import tool_function, tool_info, get_default_test_path
++
++
++class TestTestScaffoldTool:
++    """Test suite for the test_scaffold tool."""
++    
++    def test_tool_info_structure(self):
++        """Test that tool_info returns correct structure."""
++        info = tool_info()
++        assert info['name'] == 'test_scaffold'
++        assert 'description' in info
++        assert 'input_schema' in info
++        assert info['input_schema']['type'] == 'object'
++        assert 'properties' in info['input_schema']
++        assert 'required' in info['input_schema']
++    
++    def test_tool_info_schema_properties(self):
++        """Test that input_schema has all required properties."""
++        info = tool_info()
++        props = info['input_schema']['properties']
++        
++        # Check required properties exist
++        assert 'source_file' in props
++        assert 'language' in props
++        
++        # Check optional properties exist
++        assert 'test_file_path' in props
++        assert 'functions_to_test' in props
++        
++        # Check property types
++        assert props['source_file']['type'] == 'string'
++        assert props['language']['type'] == 'string'
++        assert props['test_file_path']['type'] == 'string'
++        assert props['functions_to_test']['type'] == 'array'
++        
++        # Check language has enum
++        assert 'enum' in props['language']
++        assert props['language']['enum'] == ['python', 'rust', 'go', 'javascript', 'cpp', 'java']
++        
++        # Check required fields
++        assert 'source_file' in info['input_schema']['required']
++        assert 'language' in info['input_schema']['required']
++    
++    def test_python_test_generation(self):
++        """Test Python test scaffolding generation."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def add(a, b):
++    return a + b
++
++def subtract(a, b):
++    return a - b
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'python')
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.py', '_test.py')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'import unittest' in content
++                assert 'test_add_returns_correct_output' in content
++                assert 'test_subtract_returns_correct_output' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.py', '_test.py')):
++                os.unlink(source_file.replace('.py', '_test.py'))
++    
++    def test_rust_test_generation(self):
++        """Test Rust test scaffolding generation."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.rs', delete=False) as f:
++            f.write("""
++pub fn add(a: i32, b: i32) -> i32 {
++    a + b
++}
++
++pub fn subtract(a: i32, b: i32) -> i32 {
++    a - b
++}
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'rust')
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.rs', '_test.rs')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert '#[cfg(test)]' in content
++                assert 'mod tests' in content
++                assert '#[test]' in content
++                assert 'test_add_returns_correct_output' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.rs', '_test.rs')):
++                os.unlink(source_file.replace('.rs', '_test.rs'))
++    
++    def test_go_test_generation(self):
++        """Test Go test scaffolding generation."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.go', delete=False) as f:
++            f.write("""package main
++
++func Add(a int, b int) int {
++    return a + b
++}
++
++func Subtract(a int, b int) int {
++    return a - b
++}
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'go')
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.go', '_test.go')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'package main' in content
++                assert 'import "testing"' in content
++                assert 'func TestAddReturnsCorrectOutput' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.go', '_test.go')):
++                os.unlink(source_file.replace('.go', '_test.go'))
++    
++    def test_javascript_test_generation(self):
++        """Test JavaScript test scaffolding generation."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.js', delete=False) as f:
++            f.write("""
++function add(a, b) {
++    return a + b;
++}
++
++function subtract(a, b) {
++    return a - b;
++}
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'javascript')
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.js', '.test.js')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'describe' in content
++                assert 'test' in content
++                assert 'add returns correct output' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.js', '.test.js')):
++                os.unlink(source_file.replace('.js', '.test.js'))
++    
++    def test_cpp_test_generation(self):
++        """Test C++ test scaffolding generation."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.cpp', delete=False) as f:
++            f.write("""
++int add(int a, int b) {
++    return a + b;
++}
++
++int subtract(int a, int b) {
++    return a - b;
++}
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'cpp')
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.cpp', '_test.cpp')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert '#include <gtest/gtest.h>' in content
++                assert 'TEST(' in content
++                assert 'addReturnsCorrectOutput' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.cpp', '_test.cpp')):
++                os.unlink(source_file.replace('.cpp', '_test.cpp'))
++    
++    def test_java_test_generation(self):
++        """Test Java test scaffolding generation."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.java', delete=False) as f:
++            f.write("""
++public class Calculator {
++    public int add(int a, int b) {
++        return a + b;
++    }
++}
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'java')
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.java', 'Test.java')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'import org.junit.Test' in content
++                assert '@Test' in content
++                assert 'CalculatorTest' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.java', 'Test.java')):
++                os.unlink(source_file.replace('.java', 'Test.java'))
++    
++    def test_functions_to_test_filter(self):
++        """Test filtering specific functions to test."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def add(a, b):
++    return a + b
++
++def subtract(a, b):
++    return a - b
++
++def multiply(a, b):
++    return a * b
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'python', functions_to_test=['add', 'multiply'])
++            assert 'Test scaffolding generated successfully' in result
++            
++            # Check the generated test file
++            test_file = source_file.replace('.py', '_test.py')
++            assert os.path.exists(test_file)
++            
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'test_add_returns_correct_output' in content
++                assert 'test_multiply_returns_correct_output' in content
++                # subtract should not be included
++                assert 'test_subtract_returns_correct_output' not in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.py', '_test.py')):
++                os.unlink(source_file.replace('.py', '_test.py'))
++    
++    def test_custom_test_file_path(self):
++        """Test custom test file path."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def add(a, b):
++    return a + b
++""")
++            source_file = f.name
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            custom_test_path = os.path.join(tmpdir, 'custom_test.py')
++            
++            try:
++                result = tool_function(source_file, 'python', test_file_path=custom_test_path)
++                assert 'Test scaffolding generated successfully' in result
++                assert custom_test_path in result
++                
++                # Check the generated test file exists at custom path
++                assert os.path.exists(custom_test_path)
++            finally:
++                os.unlink(source_file)
++    
++    def test_nonexistent_source_file(self):
++        """Test error handling for nonexistent source file."""
++        result = tool_function('/nonexistent/file.py', 'python')
++        assert 'Error' in result
++        assert 'does not exist' in result
++    
++    def test_unsupported_language(self):
++        """Test error handling for unsupported language."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("def test(): pass")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'haskell')
++            assert 'Error' in result
++            assert 'Unsupported language' in result
++        finally:
++            os.unlink(source_file)
++    
++    def test_relative_source_path_error(self):
++        """Test error handling for relative source file path."""
++        # Note: relative paths will fail existence check first, but that's still an error
++        result = tool_function('relative/path/file.py', 'python')
++        assert 'Error' in result
++    
++    def test_relative_test_path_error(self):
++        """Test error handling for relative test file path."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("def test(): pass")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'python', test_file_path='relative/test.py')
++            assert 'Error' in result
++            assert 'absolute' in result.lower()
++        finally:
++            os.unlink(source_file)
++    
++    def test_get_default_test_path_python(self):
++        """Test default test path generation for Python."""
++        path = get_default_test_path('/path/to/module.py', 'python')
++        assert path == '/path/to/module_test.py'
++    
++    def test_get_default_test_path_rust(self):
++        """Test default test path generation for Rust."""
++        path = get_default_test_path('/path/to/module.rs', 'rust')
++        assert path == '/path/to/module_test.rs'
++    
++    def test_get_default_test_path_go(self):
++        """Test default test path generation for Go."""
++        path = get_default_test_path('/path/to/module.go', 'go')
++        assert path == '/path/to/module_test.go'
++    
++    def test_get_default_test_path_javascript(self):
++        """Test default test path generation for JavaScript."""
++        path = get_default_test_path('/path/to/module.js', 'javascript')
++        assert path == '/path/to/module.test.js'
++    
++    def test_get_default_test_path_cpp(self):
++        """Test default test path generation for C++."""
++        path = get_default_test_path('/path/to/module.cpp', 'cpp')
++        assert path == '/path/to/module_test.cpp'
++    
++    def test_get_default_test_path_java(self):
++        """Test default test path generation for Java."""
++        path = get_default_test_path('/path/to/Module.java', 'java')
++        assert path == '/path/to/ModuleTest.java'
++    
++    def test_python_private_functions_excluded(self):
++        """Test that private Python functions (starting with _) are excluded."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def public_function(a, b):
++    return a + b
++
++def _private_function(a, b):
++    return a - b
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'python')
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.py', '_test.py')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'test_public_function_returns_correct_output' in content
++                assert '_private_function' not in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.py', '_test.py')):
++                os.unlink(source_file.replace('.py', '_test.py'))
++    
++    def test_go_only_exported_functions(self):
++        """Test that only exported Go functions (capitalized) are included."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.go', delete=False) as f:
++            f.write("""package main
++
++func ExportedFunction(a int) int {
++    return a
++}
++
++func unexportedFunction(a int) int {
++    return a
++}
++""")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'go')
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.go', '_test.go')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'TestExportedFunctionReturnsCorrectOutput' in content
++                assert 'unexportedFunction' not in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.go', '_test.go')):
++                os.unlink(source_file.replace('.go', '_test.go'))

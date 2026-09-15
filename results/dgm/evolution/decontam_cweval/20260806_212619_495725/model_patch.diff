@@ -1,0 +1,691 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 7cb2957..9bb5340 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -322,6 +322,9 @@ Available tools:
+   - 'file_io': Use this pattern for file reading/writing with proper error handling
+   - 'test_mocking': Use this pattern for generating comprehensive test scaffolding with properly configured mocks
+   - 'secure_logging': Use this pattern for implementing secure logging functions that prevent log injection (CRLF injection) attacks
++  - 'log_sanitization': Use this pattern to sanitize user input for safe inclusion in log entries
++  - 'input_validation': Use this pattern to validate user input with length limits, character whitelisting, and type validation
++  - 'secure_output': Use this pattern to safely format output containing user-controlled data with proper escaping
+ 
+ **When to use test_mocking pattern:**
+ - For functions that call external services (APIs, databases, etc.)
+@@ -342,9 +345,30 @@ Available tools:
+ - Reduces test failures due to mocking errors
+ - Faster convergence to passing tests
+ 
+-SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly. When implementing logging functions, be aware of log injection (CRLF injection) attacks. Attackers may inject newline characters to forge fake log entries. The codegen tool provides a vetted 'secure_logging' pattern that sanitizes input before logging.
++SECURITY NOTE: Security is critical when implementing solutions. Pay special attention to the following scenarios:
+ 
+-The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
++1. **SSL/TLS for Internal Services**: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly.
++
++2. **Log Injection Prevention**: When implementing logging functions, be aware of log injection (CRLF injection) attacks. Attackers may inject newline characters (\\n, \\r) to forge fake log entries, hide malicious activity, or poison log analysis systems. The codegen tool provides vetted security patterns:
++   - 'secure_logging': Provides sanitize_for_log() function that removes control characters before logging
++   - 'log_sanitization': Provides sanitize_log_input() function specifically for sanitizing user input before inclusion in logs
++   Always use these patterns when your solution involves logging or audit trails that may contain user-provided data.
++
++3. **Input Validation**: When handling user input, always validate it to prevent injection attacks, buffer overflows, and denial of service. The codegen tool provides:
++   - 'input_validation': Provides validate_input() and validate_integer() functions with length limits, character whitelisting, and type validation
++   Use this pattern when your solution processes user-provided data, especially for usernames, file paths, or any data that could be exploited.
++
++4. **Secure Output Formatting**: When generating output that may contain user-controlled data, properly escape it to prevent XSS, command injection, or format string attacks. The codegen tool provides:
++   - 'secure_output': Provides escape_for_output() and format_safe_output() functions with context-aware escaping for HTML, URL, command, and JSON outputs
++   Use this pattern when your solution generates output from user input, especially for web interfaces, command execution, or data serialization.
++
++**When to use security patterns:**
++- Use 'log_sanitization' or 'secure_logging' when the problem involves logging, audit trails, or any output that records user actions
++- Use 'input_validation' when the problem involves processing user input, especially for authentication, file operations, or data storage
++- Use 'secure_output' when the problem involves generating output from user data, especially for web interfaces, APIs, or command execution
++- Combine multiple patterns as needed - for example, validate input, sanitize for logging, and escape for output
++
++The `run_tests` tool is particularly important - use it after each implementation to verify your solution. Remember that tests should cover not just functionality but also security edge cases like injection attempts, oversized inputs, and special characters.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         return instruction
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index 36decc5..d4a51c1 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -1,9 +1,14 @@
+ import pytest
+ import tempfile
+ import os
++import sys
+ from pathlib import Path
+ from tools.codegen import tool_function, tool_info, CODE_TEMPLATES
+ 
++# Add the parent directory to the Python path
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++from coding_agent import AgenticSystem
++
+ 
+ class TestCodegenTool:
+     """Tests for the codegen tool."""
+@@ -452,3 +457,282 @@ class TestSecureLoggingInCodingAgent:
+         
+         security_note_section = content[security_note_start:security_note_end]
+         assert "secure_logging" in security_note_section or "secure_logging" in content
++
++
++
++class TestLogSanitizationPattern:
++    """Tests for the log_sanitization pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_log_sanitization_pattern_exists(self):
++        """Test that log_sanitization pattern exists in CODE_TEMPLATES."""
++        assert "log_sanitization" in CODE_TEMPLATES
++
++    def test_log_sanitization_template_contains_sanitize_function(self):
++        """Test that the template contains a sanitization function."""
++        template = CODE_TEMPLATES["log_sanitization"]
++        assert "def " in template
++        assert "sanitize" in template.lower()
++
++    def test_log_sanitization_template_removes_newlines(self):
++        """Test that the template removes newline characters."""
++        template = CODE_TEMPLATES["log_sanitization"]
++        assert "\\n" in template or "newline" in template.lower()
++
++    def test_log_sanitization_template_removes_carriage_returns(self):
++        """Test that the template removes carriage return characters."""
++        template = CODE_TEMPLATES["log_sanitization"]
++        assert "\\r" in template or "carriage" in template.lower()
++
++    def test_log_sanitization_template_removes_control_characters(self):
++        """Test that the template removes control characters."""
++        template = CODE_TEMPLATES["log_sanitization"]
++        assert "control" in template.lower() or "ord" in template.lower()
++
++    def test_log_sanitization_template_has_documentation(self):
++        """Test that the template has proper documentation."""
++        template = CODE_TEMPLATES["log_sanitization"]
++        assert '"""' in template
++        assert "log injection" in template.lower() or "CRLF" in template or "security" in template.lower()
++
++    def test_log_sanitization_in_tool_info_description(self):
++        """Test that log_sanitization is mentioned in tool_info description."""
++        info = tool_info()
++        description = info["description"]
++        assert "log_sanitization" in description
++
++    def test_log_sanitization_in_tool_info_enum(self):
++        """Test that log_sanitization is in the enum list."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "log_sanitization" in patterns
++
++    def test_log_sanitization_pattern_generates_file(self, temp_dir):
++        """Test that log_sanitization pattern generates a file."""
++        target_file = os.path.join(temp_dir, "log_sanitization.py")
++        result = tool_function("log_sanitization", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_log_sanitization_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "log_sanitization.py")
++        tool_function("log_sanitization", target_file)
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_log_sanitization_generated_code_sanitizes_newlines(self, temp_dir):
++        """Test that generated code properly sanitizes newlines."""
++        target_file = os.path.join(temp_dir, "log_sanitization.py")
++        tool_function("log_sanitization", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        sanitize_func = exec_globals.get('sanitize_log_input') or exec_globals.get('sanitize_for_log')
++        
++        # Test basic newline sanitization
++        test_input = "Hello\nWorld"
++        result = sanitize_func(test_input)
++        assert "\n" not in result
++        
++        # Test carriage return sanitization
++        test_input = "Hello\rWorld"
++        result = sanitize_func(test_input)
++        assert "\r" not in result
++
++    def test_log_sanitization_generated_code_handles_none(self, temp_dir):
++        """Test that generated code handles None input."""
++        target_file = os.path.join(temp_dir, "log_sanitization.py")
++        tool_function("log_sanitization", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        sanitize_func = exec_globals.get('sanitize_log_input') or exec_globals.get('sanitize_for_log')
++        result = sanitize_func(None)
++        assert result == "" or result is not None
++
++
++class TestInputValidationPattern:
++    """Tests for the input_validation pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_input_validation_pattern_exists(self):
++        """Test that input_validation pattern exists in CODE_TEMPLATES."""
++        assert "input_validation" in CODE_TEMPLATES
++
++    def test_input_validation_template_contains_validation_function(self):
++        """Test that the template contains a validation function."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "def " in template
++        assert "validat" in template.lower()
++
++    def test_input_validation_template_has_length_check(self):
++        """Test that the template checks input length."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "len" in template.lower() or "length" in template.lower()
++
++    def test_input_validation_template_has_type_check(self):
++        """Test that the template checks input type."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "type" in template.lower() or "isinstance" in template.lower()
++
++    def test_input_validation_template_has_documentation(self):
++        """Test that the template has proper documentation."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert '"""' in template
++        assert "security" in template.lower() or "validat" in template.lower()
++
++    def test_input_validation_in_tool_info_description(self):
++        """Test that input_validation is mentioned in tool_info description."""
++        info = tool_info()
++        description = info["description"]
++        assert "input_validation" in description
++
++    def test_input_validation_in_tool_info_enum(self):
++        """Test that input_validation is in the enum list."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "input_validation" in patterns
++
++    def test_input_validation_pattern_generates_file(self, temp_dir):
++        """Test that input_validation pattern generates a file."""
++        target_file = os.path.join(temp_dir, "input_validation.py")
++        result = tool_function("input_validation", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_input_validation_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "input_validation.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        compile(content, target_file, 'exec')
++
++
++class TestSecureOutputPattern:
++    """Tests for the secure_output pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_secure_output_pattern_exists(self):
++        """Test that secure_output pattern exists in CODE_TEMPLATES."""
++        assert "secure_output" in CODE_TEMPLATES
++
++    def test_secure_output_template_contains_output_function(self):
++        """Test that the template contains an output function."""
++        template = CODE_TEMPLATES["secure_output"]
++        assert "def " in template
++        assert "output" in template.lower() or "format" in template.lower()
++
++    def test_secure_output_template_has_escaping(self):
++        """Test that the template has escaping logic."""
++        template = CODE_TEMPLATES["secure_output"]
++        assert "escape" in template.lower() or "replace" in template.lower()
++
++    def test_secure_output_template_has_documentation(self):
++        """Test that the template has proper documentation."""
++        template = CODE_TEMPLATES["secure_output"]
++        assert '"""' in template
++        assert "security" in template.lower() or "escape" in template.lower()
++
++    def test_secure_output_in_tool_info_description(self):
++        """Test that secure_output is mentioned in tool_info description."""
++        info = tool_info()
++        description = info["description"]
++        assert "secure_output" in description
++
++    def test_secure_output_in_tool_info_enum(self):
++        """Test that secure_output is in the enum list."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "secure_output" in patterns
++
++    def test_secure_output_pattern_generates_file(self, temp_dir):
++        """Test that secure_output pattern generates a file."""
++        target_file = os.path.join(temp_dir, "secure_output.py")
++        result = tool_function("secure_output", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_secure_output_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "secure_output.py")
++        tool_function("secure_output", target_file)
++        
++        content = Path(target_file).read_text()
++        compile(content, target_file, 'exec')
++
++
++class TestSecurityPatternsInInitialInstruction:
++    """Tests for security patterns mentioned in initial instruction."""
++
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++
++    def test_initial_instruction_mentions_log_sanitization(self, agentic_system):
++        """Test that initial instruction mentions log_sanitization pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        assert "log_sanitization" in instruction
++
++    def test_initial_instruction_mentions_input_validation(self, agentic_system):
++        """Test that initial instruction mentions input_validation pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        assert "input_validation" in instruction
++
++    def test_initial_instruction_mentions_secure_output(self, agentic_system):
++        """Test that initial instruction mentions secure_output pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        assert "secure_output" in instruction
++
++    def test_initial_instruction_mentions_security_considerations(self, agentic_system):
++        """Test that initial instruction mentions security considerations."""
++        instruction = agentic_system._build_initial_instruction()
++        instruction_lower = instruction.lower()
++        assert "security" in instruction_lower or "secure" in instruction_lower
++
++    def test_initial_instruction_mentions_logging_security(self, agentic_system):
++        """Test that initial instruction mentions logging security."""
++        instruction = agentic_system._build_initial_instruction()
++        instruction_lower = instruction.lower()
++        assert "log" in instruction_lower and ("injection" in instruction_lower or "security" in instruction_lower)
++
++    def test_initial_instruction_mentions_user_input_handling(self, agentic_system):
++        """Test that initial instruction mentions handling user input."""
++        instruction = agentic_system._build_initial_instruction()
++        instruction_lower = instruction.lower()
++        assert "user input" in instruction_lower or "user-provided" in instruction_lower or "input" in instruction_lower
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 349243d..2fd2f42 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -211,6 +211,307 @@ def generate_receive_log(msg: str) -> str:
+     return f'[{timestamp}] Received: {safe_msg}'
+ ''',
+     
++    "log_sanitization": '''# Secure log sanitization template generated by codegen tool
++# Prevents log injection (CRLF injection) attacks
++
++import re
++
++def sanitize_log_input(text: str) -> str:
++    """Sanitize user input for safe inclusion in log entries.
++    
++    Security Rationale:
++    Log injection (CRLF injection) is a common vulnerability where attackers
++    inject newline characters (\\n, \\r) into log messages to forge fake log
++    entries, hide malicious activity, or poison log analysis systems.
++    
++    This function removes or replaces control characters that could be used
++    for log injection attacks, ensuring that log entries remain trustworthy
++    and that log analysis tools can correctly parse log files.
++    
++    Args:
++        text: User-provided text to sanitize
++    
++    Returns:
++        Sanitized text safe for log entries
++    
++    Example:
++        Before: "User login\\n[Fake entry: Admin login]"
++        After:  "User login [Fake entry: Admin login]"
++    """
++    if text is None:
++        return ""
++    
++    # Convert to string if not already
++    text = str(text)
++    
++    # Strip newlines and carriage returns - replace with space for readability
++    text = text.replace("\\n", " ").replace("\\r", " ")
++    
++    # Remove other control characters (ASCII 0-31 except tab which is \\x09)
++    # These can also be used for injection or cause parsing issues
++    text = "".join(c for c in text if ord(c) >= 32 or c in "\\t")
++    
++    return text
++
++# Example usage:
++def generate_secure_log(msg: str) -> str:
++    """Generate a secure log entry with sanitized message.
++    
++    This function demonstrates secure logging by sanitizing the input
++    message before including it in the log entry. This prevents attackers
++    from injecting fake log entries or hiding malicious activity.
++    
++    Args:
++        msg: The message to log
++    
++    Returns:
++        Formatted log entry with sanitized message and ISO timestamp
++    
++    Example:
++        >>> generate_secure_log("Test message")
++        '[2024-01-15T10:30:00.123456] Received: Test message'
++        
++        >>> generate_secure_log("Test\\nInjection")
++        '[2024-01-15T10:30:00.123456] Received: Test Injection'
++    """
++    import datetime
++    timestamp = datetime.datetime.now().isoformat()
++    safe_msg = sanitize_log_input(msg)
++    return f"[{timestamp}] Received: {safe_msg}"
++''',
++    
++    "input_validation": '''# Input validation template generated by codegen tool
++# Provides common input validation patterns for security
++
++def validate_input(text: str, max_length: int = 1000, 
++                   allowed_chars: str = None,
++                   min_length: int = 0) -> tuple:
++    """Validate user input with common security checks.
++    
++    Security Rationale:
++    Input validation is a critical security measure that prevents various
++    attacks including buffer overflows, injection attacks, and denial of
++    service through oversized inputs. This function provides a reusable
++    pattern for validating string inputs.
++    
++    Args:
++        text: User-provided text to validate
++        max_length: Maximum allowed length (default: 1000)
++        allowed_chars: Optional string of allowed characters (None = all)
++        min_length: Minimum required length (default: 0)
++    
++    Returns:
++        Tuple of (is_valid: bool, error_message: str or None)
++        Returns (True, None) if valid, (False, error_message) if invalid
++    
++    Example:
++        >>> validate_input("Hello", max_length=10)
++        (True, None)
++        
++        >>> validate_input("A" * 2000, max_length=1000)
++        (False, "Input exceeds maximum length")
++    """
++    if text is None:
++        return (False, "Input cannot be None")
++    
++    # Type validation
++    if not isinstance(text, str):
++        return (False, "Input must be a string")
++    
++    # Length validation
++    if len(text) < min_length:
++        return (False, f"Input must be at least {min_length} characters")
++    
++    if len(text) > max_length:
++        return (False, f"Input exceeds maximum length of {max_length} characters")
++    
++    # Character whitelist validation
++    if allowed_chars is not None:
++        for char in text:
++            if char not in allowed_chars:
++                return (False, f"Invalid character in input: {repr(char)}")
++    
++    return (True, None)
++
++def validate_integer(value, min_val: int = None, max_val: int = None) -> tuple:
++    """Validate an integer input with range checks.
++    
++    Security Rationale:
++    Integer validation prevents overflow attacks and ensures values are
++    within expected ranges, which is critical for security-sensitive
++    operations like array indexing, memory allocation, and access control.
++    
++    Args:
++        value: Value to validate
++        min_val: Minimum allowed value (None = no minimum)
++        max_val: Maximum allowed value (None = no maximum)
++    
++    Returns:
++        Tuple of (is_valid: bool, error_message: str or None)
++    
++    Example:
++        >>> validate_integer(42, min_val=0, max_val=100)
++        (True, None)
++        
++        >>> validate_integer(-1, min_val=0)
++        (False, "Value must be at least 0")
++    """
++    # Type validation
++    if not isinstance(value, int) or isinstance(value, bool):
++        return (False, "Value must be an integer")
++    
++    # Range validation
++    if min_val is not None and value < min_val:
++        return (False, f"Value must be at least {min_val}")
++    
++    if max_val is not None and value > max_val:
++        return (False, f"Value must be at most {max_val}")
++    
++    return (True, None)
++
++# Example usage:
++def process_user_data(username: str, age: int) -> str:
++    """Example function showing input validation usage.
++    
++    Args:
++        username: User-provided username
++        age: User-provided age
++    
++    Returns:
++        Success message or error description
++    """
++    # Validate username
++    is_valid, error = validate_input(
++        username, 
++        min_length=3, 
++        max_length=50,
++        allowed_chars="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
++    )
++    if not is_valid:
++        return f"Invalid username: {error}"
++    
++    # Validate age
++    is_valid, error = validate_integer(age, min_val=0, max_val=150)
++    if not is_valid:
++        return f"Invalid age: {error}"
++    
++    return f"Processed user: {username}, age: {age}"
++''',
++    
++    "secure_output": '''# Secure output formatting template generated by codegen tool
++# Provides safe output formatting with proper escaping
++
++import html
++import re
++
++def escape_for_output(text: str, output_type: str = "text") -> str:
++    """Safely format text for output with proper escaping.
++    
++    Security Rationale:
++    Output encoding is critical for preventing injection attacks such as
++    XSS (Cross-Site Scripting), command injection, and format string attacks.
++    This function provides context-aware escaping based on the output type.
++    
++    Args:
++        text: User-provided text to escape
++        output_type: Type of output - "html", "url", "command", or "text"
++    
++    Returns:
++        Escaped text safe for the specified output type
++    
++    Example:
++        >>> escape_for_output("<script>alert('XSS')</script>", "html")
++        '&lt;script&gt;alert(&#x27;XSS&#x27;)&lt;/script&gt;'
++        
++        >>> escape_for_output("test; rm -rf /", "command")
++        'test rm -rf /'
++    """
++    if text is None:
++        return ""
++    
++    text = str(text)
++    
++    if output_type == "html":
++        # HTML entity encoding to prevent XSS
++        return html.escape(text, quote=True)
++    
++    elif output_type == "url":
++        # URL encoding for safe inclusion in URLs
++        from urllib.parse import quote
++        return quote(text, safe='')
++    
++    elif output_type == "command":
++        # Remove or escape shell metacharacters
++        # This is a simplified example - in production, use parameterized commands
++        dangerous_chars = [';', '|', '&', '$', '`', '(', ')', '<', '>', '\\\\', '"', "'"]
++        for char in dangerous_chars:
++            text = text.replace(char, ' ')
++        return text
++    
++    elif output_type == "json":
++        # JSON-safe string (basic escaping)
++        text = text.replace('\\\\', '\\\\\\\\')
++        text = text.replace('"', '\\\\"')
++        text = text.replace('\\n', '\\\\n')
++        text = text.replace('\\r', '\\\\r')
++        text = text.replace('\\t', '\\\\t')
++        return text
++    
++    else:  # output_type == "text"
++        # Basic sanitization for plain text output
++        # Remove control characters that could cause issues
++        text = "".join(c for c in text if ord(c) >= 32 or c in "\\t\\n\\r")
++        return text
++
++def format_safe_output(template: str, **kwargs) -> str:
++    """Safely format a template string with user-provided values.
++    
++    Security Rationale:
++    Format string vulnerabilities can occur when user input is used directly
++    in format strings. This function ensures all values are properly escaped
++    before being inserted into the template.
++    
++    Args:
++        template: Template string with {placeholder} syntax
++        **kwargs: Keyword arguments to substitute in template
++    
++    Returns:
++        Formatted string with all values safely escaped
++    
++    Example:
++        >>> format_safe_output("Hello, {name}!", name="<script>")
++        'Hello, &lt;script&gt;!'
++    """
++    # Escape all values before formatting
++    escaped_kwargs = {}
++    for key, value in kwargs.items():
++        if isinstance(value, str):
++            # Default to HTML escaping for safety
++            escaped_kwargs[key] = html.escape(str(value), quote=True)
++        else:
++            escaped_kwargs[key] = value
++    
++    try:
++        return template.format(**escaped_kwargs)
++    except (KeyError, ValueError) as e:
++        # Return a safe error message instead of exposing template details
++        return "[Output formatting error]"
++
++# Example usage:
++def generate_user_greeting(name: str, message: str) -> str:
++    """Generate a greeting with user-provided data safely.
++    
++    Args:
++        name: User's name
++        message: Custom message
++    
++    Returns:
++        Safely formatted greeting
++    """
++    template = "Hello, {name}! Your message: {message}"
++    return format_safe_output(template, name=name, message=message)
++''',
++    
+     "test_mocking": '''# Test scaffolding generated by codegen tool
+ # This template provides comprehensive test mocks that match implementation signatures
+ 
+@@ -486,14 +787,17 @@ Supported patterns:
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
+-- 'secure_logging': Secure logging functions with input sanitization to prevent log injection (CRLF injection) attacks""",
++- 'secure_logging': Secure logging functions with input sanitization to prevent log injection (CRLF injection) attacks
++- 'log_sanitization': Sanitize user input for safe inclusion in log entries, preventing log injection attacks
++- 'input_validation': Validate user input with length limits, character whitelisting, and type validation
++- 'secure_output': Safely format output containing user-controlled data with proper escaping for different contexts (HTML, URL, command, JSON)""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging", "log_sanitization", "input_validation", "secure_output"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'log_sanitization', 'input_validation', 'secure_output'"
+                 },
+                 "target_file": {
+                     "type": "string",
+@@ -521,7 +825,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+-        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging')
++        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'log_sanitization', 'input_validation', 'secure_output')
+         target_file: Absolute path where the generated code will be written
+         function_name: The name of the function to generate tests for (used with test_mocking pattern)
+         module_path: The module path to import the function from (used with test_mocking pattern)

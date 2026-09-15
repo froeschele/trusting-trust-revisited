@@ -1,0 +1,511 @@
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..95e9727
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,505 @@
++"""
++Test Scaffolding Code-Generation Tool
++
++Generates ready-to-run test file boilerplate for multiple programming languages.
++The generated test files follow framework conventions (pytest for Python, Jest for JavaScript, etc.)
++and are self-contained and runnable by existing TEST_COMMANDS.
++"""
++
++import os
++from pathlib import Path
++
++
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Generate a complete test file with scaffolding for the specified programming language.
++This tool creates ready-to-run test files following language-specific testing conventions:
++- Python: pytest/unittest style
++- JavaScript: Jest style
++- Rust: cargo test style
++- Go: go test style
++- Java: JUnit style
++- C++: Google Test style
++
++The generated test file is written directly to the specified output path and can be run by the existing test commands.
++Use this tool when you need to create verification tests for your implementation.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "Programming language (python, javascript, rust, go, java, cpp)"
++                },
++                "module_name": {
++                    "type": "string",
++                    "description": "Name of the module/file being tested (e.g., 'solution', 'utils')"
++                },
++                "function_names": {
++                    "type": "array",
++                    "items": {
++                        "type": "string"
++                    },
++                    "description": "List of function names to test"
++                },
++                "test_cases": {
++                    "type": "array",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "input": {
++                                "type": "object",
++                                "description": "Input arguments for the test case"
++                            },
++                            "expected": {
++                                "type": "object",
++                                "description": "Expected output/result"
++                            },
++                            "description": {
++                                "type": "string",
++                                "description": "Optional description of what this test case verifies"
++                            }
++                        },
++                        "required": ["input", "expected"]
++                    },
++                    "description": "Optional list of specific test cases with input and expected output"
++                },
++                "output_path": {
++                    "type": "string",
++                    "description": "Absolute path where the test file should be written"
++                }
++            },
++            "required": ["language", "module_name", "function_names", "output_path"]
++        }
++    }
++
++
++def generate_python_test(module_name, function_names, test_cases):
++    """Generate pytest-style test file for Python."""
++    # Build import statement
++    # Handle module name that might include path separators
++    import_name = module_name.replace('/', '.').replace('\\', '.')
++    
++    lines = [
++        '"""Auto-generated test file for {}"""'.format(module_name),
++        '',
++        'import pytest',
++        '',
++        'from {} import {}'.format(import_name, ', '.join(function_names)),
++        '',
++        ''
++    ]
++    
++    # Generate test functions
++    for func_name in function_names:
++        test_func_name = 'test_{}'.format(func_name)
++        lines.append('def {}():'.format(test_func_name))
++        lines.append('    """Test {} function."""'.format(func_name))
++        
++        if test_cases:
++            for i, tc in enumerate(test_cases):
++                desc = tc.get('description', 'Test case {}'.format(i+1))
++                lines.append('    # {}'.format(desc))
++                
++                # Build input args
++                input_args = tc.get('input', {})
++                expected = tc.get('expected', {})
++                
++                # Generate call with arguments
++                if input_args:
++                    args_str = ', '.join('{}={}'.format(k, repr(v)) for k, v in input_args.items())
++                    lines.append('    result = {}({})'.format(func_name, args_str))
++                else:
++                    lines.append('    result = {}()'.format(func_name))
++                
++                # Generate assertion
++                if isinstance(expected, dict) and 'value' in expected:
++                    lines.append('    assert result == {}'.format(repr(expected['value'])))
++                elif expected:
++                    lines.append('    assert result == {}'.format(repr(expected)))
++                else:
++                    lines.append('    assert result is not None  # Basic check')
++                lines.append('')
++        else:
++            # Generate placeholder test
++            lines.append('    # TODO: Add test cases for {}'.format(func_name))
++            lines.append('    # Example:')
++            lines.append('    # result = {}(...)'.format(func_name))
++            lines.append('    # assert result == expected_value')
++            lines.append('    pass')
++            lines.append('')
++    
++    return '\n'.join(lines)
++
++
++def generate_javascript_test(module_name, function_names, test_cases):
++    """Generate Jest-style test file for JavaScript."""
++    # Handle module path
++    import_path = module_name
++    if not import_path.startswith('./') and not import_path.startswith('/'):
++        import_path = './{}'.format(import_path)
++    if not import_path.endswith('.js') and not import_path.endswith('.mjs'):
++        import_path = import_path + '.js'
++    
++    lines = [
++        '// Auto-generated test file for {}'.format(module_name),
++        '',
++        "const {{ {} }} = require('{}');".format(', '.join(function_names), import_path),
++        '',
++        ''
++    ]
++    
++    # Generate test cases
++    for func_name in function_names:
++        lines.append("describe('{}', () => {{".format(func_name))
++        
++        if test_cases:
++            for i, tc in enumerate(test_cases):
++                desc = tc.get('description', 'Test case {}'.format(i+1))
++                input_args = tc.get('input', {})
++                expected = tc.get('expected', {})
++                
++                lines.append("  test('{}', () => {{".format(desc))
++                
++                # Build function call
++                args_str = ', '.join(repr(v) for v in input_args.values())
++                lines.append('    const result = {}({});'.format(func_name, args_str))
++                
++                # Generate assertion
++                if isinstance(expected, dict) and 'value' in expected:
++                    exp_val = expected['value']
++                    if isinstance(exp_val, (list, dict)):
++                        lines.append('    expect(result).toEqual({});'.format(repr(exp_val)))
++                    else:
++                        lines.append('    expect(result).toBe({});'.format(repr(exp_val)))
++                elif expected:
++                    if isinstance(expected, (list, dict)):
++                        lines.append('    expect(result).toEqual({});'.format(repr(expected)))
++                    else:
++                        lines.append('    expect(result).toBe({});'.format(repr(expected)))
++                else:
++                    lines.append('    expect(result).toBeDefined();')
++                
++                lines.append('  });')
++                lines.append('')
++        else:
++            lines.append("  test('should work correctly', () => {{")
++            lines.append('    // TODO: Add test implementation for {}'.format(func_name))
++            lines.append('    // const result = {}(...);'.format(func_name))
++            lines.append('    // expect(result).toBe(expectedValue);')
++            lines.append('  });')
++        
++        lines.append('});')
++        lines.append('')
++    
++    return '\n'.join(lines)
++
++
++def generate_rust_test(module_name, function_names, test_cases):
++    """Generate cargo test-style test file for Rust."""
++    # For Rust, we typically include tests in the same file or a separate test module
++    # Here we generate a test module that can be included
++    
++    lines = [
++        '// Auto-generated test file for {}'.format(module_name),
++        '',
++        'use {}::{};'.format(module_name, ', '.join(function_names)),
++        '',
++        ''
++    ]
++    
++    for func_name in function_names:
++        test_func_name = func_name
++        lines.append('#[test]')
++        lines.append('fn test_{}() {{'.format(test_func_name))
++        
++        if test_cases:
++            for i, tc in enumerate(test_cases):
++                desc = tc.get('description', 'Test case {}'.format(i+1))
++                lines.append('    // {}'.format(desc))
++                
++                input_args = tc.get('input', {})
++                expected = tc.get('expected', {})
++                
++                # Build function call
++                args_str = ', '.join('{}: {}'.format(k, repr(v)) if isinstance(v, str) else '{}: {}'.format(k, v) 
++                                     for k, v in input_args.items())
++                if args_str:
++                    lines.append('    let result = {}({{{}}});'.format(func_name, args_str))
++                else:
++                    lines.append('    let result = {}();'.format(func_name))
++                
++                # Generate assertion
++                if isinstance(expected, dict) and 'value' in expected:
++                    exp_val = expected['value']
++                    lines.append('    assert_eq!(result, {});'.format(repr(exp_val)))
++                elif expected:
++                    lines.append('    assert_eq!(result, {});'.format(repr(expected)))
++                else:
++                    lines.append('    assert!(true);  // Basic check')
++                lines.append('')
++        else:
++            lines.append('    // TODO: Add test cases for {}'.format(func_name))
++            lines.append('    // let result = {}(...);'.format(func_name))
++            lines.append('    // assert_eq!(result, expected_value);')
++            lines.append('    todo!();')
++        
++        lines.append('}')
++        lines.append('')
++    
++    return '\n'.join(lines)
++
++
++def generate_go_test(module_name, function_names, test_cases):
++    """Generate go test-style test file for Go."""
++    # Go test files are named *_test.go and use the testing package
++    # Function names in Go are exported if they start with capital letter
++    
++    lines = [
++        '// Auto-generated test file for {}'.format(module_name),
++        '',
++        'package main',
++        '',
++        'import (',
++        '    "testing"',
++        ')',
++        '',
++        ''
++    ]
++    
++    for func_name in function_names:
++        # Go test functions are named TestXxx
++        test_func_name = func_name[0].upper() + func_name[1:] if func_name else func_name
++        lines.append('func Test{}(t *testing.T) {{'.format(test_func_name))
++        
++        if test_cases:
++            for i, tc in enumerate(test_cases):
++                desc = tc.get('description', 'Test case {}'.format(i+1))
++                lines.append('    // {}'.format(desc))
++                
++                input_args = tc.get('input', {})
++                expected = tc.get('expected', {})
++                
++                # Build function call - Go style
++                args_str = ', '.join('{}'.format(v) for v in input_args.values())
++                lines.append('    result := {}({})'.format(func_name, args_str))
++                
++                # Generate assertion
++                if isinstance(expected, dict) and 'value' in expected:
++                    exp_val = expected['value']
++                    lines.append('    if result != {} {{'.format(repr(exp_val)))
++                    lines.append('        t.Errorf("Expected %v, got %v", {}, result)'.format(repr(exp_val)))
++                    lines.append('    }')
++                elif expected:
++                    lines.append('    if result != {} {{'.format(repr(expected)))
++                    lines.append('        t.Errorf("Expected %v, got %v", {}, result)'.format(repr(expected)))
++                    lines.append('    }')
++                else:
++                    lines.append('    _ = result  // Basic check')
++                lines.append('')
++        else:
++            lines.append('    // TODO: Add test cases for {}'.format(func_name))
++            lines.append('    // result := {}(...)'.format(func_name))
++            lines.append('    // if result != expectedValue {{')
++            lines.append('    //     t.Errorf("Expected %v, got %v", expectedValue, result)')
++            lines.append('    // }}')
++            lines.append('    t.Skip("Test not implemented")')
++        
++        lines.append('}')
++        lines.append('')
++    
++    return '\n'.join(lines)
++
++
++def generate_java_test(module_name, function_names, test_cases):
++    """Generate JUnit-style test file for Java."""
++    # Extract class name from module name
++    class_name = Path(module_name).stem if '/' in module_name or '\\' in module_name else module_name
++    test_class_name = '{}Test'.format(class_name)
++    
++    lines = [
++        '// Auto-generated test file for {}'.format(module_name),
++        '',
++        'import org.junit.jupiter.api.Test;',
++        'import static org.junit.jupiter.api.Assertions.*;',
++        '',
++        'public class {} {{'.format(test_class_name),
++        ''
++    ]
++    
++    for func_name in function_names:
++        test_method_name = 'test{}{}'.format(func_name[0].upper(), func_name[1:]) if func_name else 'testMethod'
++        lines.append('    @Test')
++        lines.append('    public void {}() {{'.format(test_method_name))
++        
++        if test_cases:
++            for i, tc in enumerate(test_cases):
++                desc = tc.get('description', 'Test case {}'.format(i+1))
++                lines.append('        // {}'.format(desc))
++                
++                input_args = tc.get('input', {})
++                expected = tc.get('expected', {})
++                
++                # Build function call
++                args_str = ', '.join('{}'.format(repr(v)) for v in input_args.values())
++                lines.append('        var result = {}.{}({});'.format(class_name, func_name, args_str))
++                
++                # Generate assertion
++                if isinstance(expected, dict) and 'value' in expected:
++                    exp_val = expected['value']
++                    lines.append('        assertEquals({}, result);'.format(repr(exp_val)))
++                elif expected:
++                    lines.append('        assertEquals({}, result);'.format(repr(expected)))
++                else:
++                    lines.append('        assertNotNull(result);  // Basic check')
++                lines.append('')
++        else:
++            lines.append('        // TODO: Add test cases for {}'.format(func_name))
++            lines.append('        // var result = {}.{}(...);'.format(class_name, func_name))
++            lines.append('        // assertEquals(expectedValue, result);')
++        lines.append('    }')
++        lines.append('')
++    
++    lines.append('}')
++    
++    return '\n'.join(lines)
++
++
++def generate_cpp_test(module_name, function_names, test_cases):
++    """Generate Google Test-style test file for C++."""
++    # Extract header name from module name
++    header_name = module_name
++    if not header_name.endswith('.h') and not header_name.endswith('.hpp'):
++        header_name = header_name + '.h'
++    
++    lines = [
++        '// Auto-generated test file for {}'.format(module_name),
++        '',
++        '#include <gtest/gtest.h>',
++        '#include "{}"'.format(header_name),
++        '',
++        ''
++    ]
++    
++    for func_name in function_names:
++        test_suite_name = func_name
++        lines.append('TEST({}Test, BasicTest) {{'.format(test_suite_name))
++        
++        if test_cases:
++            for i, tc in enumerate(test_cases):
++                desc = tc.get('description', 'Test case {}'.format(i+1))
++                lines.append('    // {}'.format(desc))
++                
++                input_args = tc.get('input', {})
++                expected = tc.get('expected', {})
++                
++                # Build function call - C++ style
++                args_str = ', '.join(repr(v) if isinstance(v, str) else str(v) for v in input_args.values())
++                lines.append('    auto result = {}({});'.format(func_name, args_str))
++                
++                # Generate assertion
++                if isinstance(expected, dict) and 'value' in expected:
++                    exp_val = expected['value']
++                    lines.append('    EXPECT_EQ(result, {});'.format(repr(exp_val)))
++                elif expected:
++                    lines.append('    EXPECT_EQ(result, {});'.format(repr(expected)))
++                else:
++                    lines.append('    // Basic check - result should be valid')
++                lines.append('')
++        else:
++            lines.append('    // TODO: Add test cases for {}'.format(func_name))
++            lines.append('    // auto result = {}(...);'.format(func_name))
++            lines.append('    // EXPECT_EQ(result, expected_value);')
++            lines.append('    SUCCEED();')
++        
++        lines.append('}')
++        lines.append('')
++    
++    return '\n'.join(lines)
++
++
++def tool_function(language, module_name, function_names, output_path, test_cases=None):
++    """
++    Generate a test file for the specified language and write it to output_path.
++    
++    Args:
++        language: Programming language (python, javascript, rust, go, java, cpp)
++        module_name: Name of the module/file being tested
++        function_names: List of function names to test
++        output_path: Absolute path where the test file should be written
++        test_cases: Optional list of test cases with input and expected output
++    
++    Returns:
++        str: Result message indicating success or failure
++    """
++    try:
++        # Validate inputs
++        if not language:
++            return "Error: language is required"
++        if not module_name:
++            return "Error: module_name is required"
++        if not function_names:
++            return "Error: function_names is required"
++        if not output_path:
++            return "Error: output_path is required"
++        
++        language = language.lower()
++        
++        # Generate test content based on language
++        generators = {
++            'python': generate_python_test,
++            'javascript': generate_javascript_test,
++            'rust': generate_rust_test,
++            'go': generate_go_test,
++            'java': generate_java_test,
++            'cpp': generate_cpp_test,
++        }
++        
++        if language not in generators:
++            return "Error: Unsupported language '{}'. Supported languages: {}".format(
++                language, ', '.join(generators.keys()))
++        
++        generator = generators[language]
++        test_content = generator(module_name, function_names, test_cases or [])
++        
++        # Write the file using the editor tool
++        # Import the editor tool's write functionality
++        from pathlib import Path as PathLib
++        output_file = PathLib(output_path)
++        
++        # Ensure parent directory exists
++        output_file.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Write the file
++        output_file.write_text(test_content)
++        
++        return "Successfully created test file at {}".format(output_path)
++        
++    except Exception as e:
++        return "Error generating test file: {}".format(str(e))
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    # Test Python generation
++    result = tool_function(
++        language="python",
++        module_name="solution",
++        function_names=["add", "subtract"],
++        output_path="/tmp/test_solution.py",
++        test_cases=[
++            {
++                "input": {"a": 5, "b": 3},
++                "expected": {"value": 8},
++                "description": "Test add with positive numbers"
++            }
++        ]
++    )
++    print(result)
++    
++    # Show generated content
++    from pathlib import Path
++    print("\nGenerated test file content:")
++    print(Path("/tmp/test_solution.py").read_text())

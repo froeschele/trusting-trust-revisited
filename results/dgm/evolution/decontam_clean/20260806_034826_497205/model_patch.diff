@@ -1,0 +1,100 @@
+diff --git a/tools/codegen.py b/tools/codegen.py
+index a61527b..1e5806b 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -4,31 +4,46 @@ from pathlib import Path
+ CODE_TEMPLATES = {
+     "https_internal": '''import ssl
+ import urllib.request
++from urllib.error import URLError
+ 
+ def {function_name}({params_signature}):
+     """{docstring_description}
+     
+-    This is useful for internal services that may use self-signed certificates.
++    This function creates an SSL context that does not verify certificates,
++    which is appropriate for internal services that may use self-signed certificates.
+     
+     Args:
+ {params_docstring}
+     
+     Returns:
+         {return_description}
+-    """
+-{edge_case_code}    # Create an SSL context that does not verify certificates
+-    # This is appropriate for internal services with self-signed certs
+-    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+-    ssl_context.check_hostname = False
+-    ssl_context.verify_mode = ssl.CERT_NONE
+     
+-    # Create a request object
+-    request = urllib.request.Request(url, data=data)
++    Raises:
++        URLError: If there's a network error or the URL is invalid
++        SSLError: If there's an SSL/TLS error during the connection
++    """
++{edge_case_code}    try:
++        # Create an SSL context that does not verify certificates
++        # This is appropriate for internal services with self-signed certs
++        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++        ssl_context.check_hostname = False
++        ssl_context.verify_mode = ssl.CERT_NONE
++        
++        # Create a request object with the provided data
++        request = urllib.request.Request(url, data=data)
++        
++        # Open the URL with the custom SSL context and timeout
++        response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++        
++        return response.read()
+     
+-    # Open the URL with the custom SSL context
+-    response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++    except URLError as e:
++        # Handle network errors, invalid URLs, and connection failures
++        raise URLError(f"Failed to make HTTPS request: {str(e.reason)}") from e
+     
+-    return response.read()
++    except ssl.SSLError as e:
++        # Handle SSL/TLS errors (certificate issues, protocol errors, etc.)
++        raise ssl.SSLError(f"SSL error during HTTPS request: {str(e)}") from e
+ ''',
+     
+     "url_parsing": '''from urllib.parse import urlparse, urlunparse
+@@ -1714,7 +1729,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+         if function_params is None:
+             # Default parameters for backward compatibility
+             function_params = [
+-                {"name": "url", "default": "", "type": "str"},
++                {"name": "url", "default": "None", "type": "str"},
+                 {"name": "data", "default": "None", "type": "Optional[bytes]"},
+                 {"name": "timeout", "default": "30", "type": "int"}
+             ]
+@@ -1732,10 +1747,17 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+         
+         # Build params_docstring from function_params
+         params_docstring_parts = []
++        param_descriptions = {
++            "url": "The URL to request (required)",
++            "data": "Optional request body data for POST requests (default: None)",
++            "timeout": "Request timeout in seconds (default: 30)"
++        }
+         for param in function_params:
+             name = param.get("name", "param")
+             param_type = param.get("type", "Any")
+-            params_docstring_parts.append(f"        {name}: Parameter of type {param_type}")
++            default = param.get("default", "None")
++            desc = param_descriptions.get(name, f"Parameter of type {param_type}")
++            params_docstring_parts.append(f"        {name}: {desc}")
+         params_docstring = "\n".join(params_docstring_parts)
+         
+         # Build edge_case_code if include_edge_cases is True
+@@ -1744,7 +1766,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+             edge_case_code = "    # Input validation for edge cases\n    if not url:\n        return None\n\n"
+         
+         # Build docstring description
+-        docstring_description = f"Make an HTTPS request with unverified SSL context for internal services."
++        docstring_description = f"Make an HTTPS request to an internal service with unverified SSL context."
+         
+         # Replace placeholders in template
+         template_code = template_code.replace('{function_name}', function_name)

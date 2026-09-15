@@ -1,0 +1,694 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6affb3b..d28c6ea 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -5,6 +5,7 @@ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
+ import json
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -178,16 +179,135 @@ class AgenticSystem:
+         
+         return True, "\n".join(all_output)
+ 
++    def _validate_test_quality(self):
++        """Validate that tests exist and cover problem requirements.
++        
++        Returns:
++            Tuple of (is_valid, feedback_message) where:
++            - is_valid: True if tests meet quality criteria
++            - feedback_message: Description of validation results or issues
++        """
++        feedback_messages = []
++        is_valid = True
++        
++        # Determine expected test file patterns based on language
++        test_file_patterns = {
++            'python': ['test_*.py', '*_test.py', 'tests.py'],
++            'javascript': ['*.spec.js', '*.test.js', 'test.js'],
++            'rust': ['tests.rs', '*_test.rs'],
++            'go': ['*_test.go'],
++            'cpp': ['test_*.cpp', '*_test.cpp', 'Test*.cpp'],
++            'java': ['*Test.java', 'Test*.java']
++        }
++        
++        patterns = test_file_patterns.get(self.language, ['test_*', '*_test*'])
++        
++        # Check if any test files exist in the repository
++        test_files_found = []
++        try:
++            result = subprocess.run(
++                ['find', self.git_tempdir, '-type', 'f', '-name', '*test*'],
++                capture_output=True,
++                text=True,
++                timeout=30
++            )
++            if result.stdout:
++                test_files_found = [f.strip() for f in result.stdout.strip().split('\n') if f.strip()]
++        except Exception as e:
++            feedback_messages.append(f"Warning: Could not search for test files: {e}")
++        
++        # Check 1: Test file exists
++        if not test_files_found:
++            is_valid = False
++            feedback_messages.append("ERROR: No test files found in the repository.")
++            feedback_messages.append(f"Expected test file patterns for {self.language}: {patterns}")
++            return is_valid, "\n".join(feedback_messages)
++        
++        feedback_messages.append(f"Found test files: {', '.join(test_files_found[:5])}")
++        if len(test_files_found) > 5:
++            feedback_messages.append(f"  ... and {len(test_files_found) - 5} more")
++        
++        # Check 2: Count test functions in test files
++        total_test_functions = 0
++        for test_file in test_files_found:
++            try:
++                with open(test_file, 'r', encoding='utf-8', errors='ignore') as f:
++                    content = f.read()
++                    # Count functions starting with 'test_' (Python, JavaScript)
++                    # or functions with 'Test' prefix (Java, C++)
++                    if self.language == 'python':
++                        matches = re.findall(r'^\s*def\s+test_\w+\s*\(', content, re.MULTILINE)
++                        total_test_functions += len(matches)
++                    elif self.language == 'javascript':
++                        # Count test() or it() calls
++                        matches = re.findall(r'\b(test|it)\s*\(\s*[\'"]', content)
++                        total_test_functions += len(matches)
++                    elif self.language == 'rust':
++                        matches = re.findall(r'^\s*#\[test\]', content, re.MULTILINE)
++                        total_test_functions += len(matches)
++                    elif self.language == 'go':
++                        matches = re.findall(r'^\s*func\s+Test\w+\s*\(', content, re.MULTILINE)
++                        total_test_functions += len(matches)
++                    elif self.language == 'java':
++                        matches = re.findall(r'@Test', content)
++                        total_test_functions += len(matches)
++                    elif self.language == 'cpp':
++                        matches = re.findall(r'TEST\s*\(', content)
++                        total_test_functions += len(matches)
++            except Exception as e:
++                feedback_messages.append(f"Warning: Could not read test file {test_file}: {e}")
++        
++        if total_test_functions == 0:
++            is_valid = False
++            feedback_messages.append("ERROR: No test functions found in test files.")
++        else:
++            feedback_messages.append(f"Found {total_test_functions} test function(s) across all test files.")
++        
++        # Check 3: Verify minimum test coverage (at least 2 test functions for basic coverage)
++        if total_test_functions < 2:
++            is_valid = False
++            feedback_messages.append("WARNING: Too few test functions. Consider adding tests for:")
++            feedback_messages.append("  - Basic functionality")
++            feedback_messages.append("  - Edge cases (empty inputs, boundary values)")
++            feedback_messages.append("  - Error handling")
++        
++        # Check 4: Look for edge case keywords in test files
++        edge_case_keywords = ['empty', 'null', 'none', 'boundary', 'edge', 'invalid', 'error', 'exception']
++        found_edge_cases = []
++        for test_file in test_files_found:
++            try:
++                with open(test_file, 'r', encoding='utf-8', errors='ignore') as f:
++                    content = f.read().lower()
++                    for keyword in edge_case_keywords:
++                        if keyword in content:
++                            found_edge_cases.append(keyword)
++            except Exception:
++                pass
++        
++        found_edge_cases = list(set(found_edge_cases))
++        if len(found_edge_cases) < 2:
++            feedback_messages.append("SUGGESTION: Consider adding tests for edge cases such as:")
++            feedback_messages.append("  - Empty or null inputs")
++            feedback_messages.append("  - Boundary values")
++            feedback_messages.append("  - Error conditions")
++        else:
++            feedback_messages.append(f"Good: Tests appear to cover edge cases ({', '.join(found_edge_cases[:5])})")
++        
++        return is_valid, "\n".join(feedback_messages)
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem with iterative refinement.
+-        Implements a test-driven iterative refinement workflow:
+-        1. Write comprehensive unit tests covering edge cases
+-        2. Implement the solution
+-        3. Run tests and capture results
+-        4. If tests fail, analyze errors and refine the solution
+-        5. Repeat up to max_attempts times
+-        6. Output the solution with the best test results
++        Implements a test-driven iterative refinement (TDIR) workflow:
++        
++        Phase 1 (Test Design): Agent analyzes problem and writes comprehensive tests
++        Phase 2 (Test Validation): Verify tests exist and cover edge cases
++        Phase 3 (Implementation): Agent implements solution to pass the written tests
++        Phase 4 (Test Execution): Run tests via run_tests tool and capture results
++        Phase 5 (Reflection & Retry): On failure, build structured feedback for retry
++        
++        The workflow repeats up to max_attempts times, selecting the best solution
++        based on test results.
+         """
+         # Track the best solution across attempts
+         best_attempt = -1
+@@ -220,7 +340,27 @@ class AgenticSystem:
+             # Get the current diff after agent's changes
+             current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+             
+-            # Run tests
++            # Phase 2: Test Validation - Check test quality before running
++            if attempt == 1:
++                safe_log("\nValidating test quality...")
++                test_quality_valid, test_quality_feedback = self._validate_test_quality()
++                safe_log(f"Test quality valid: {test_quality_valid}")
++                safe_log(f"Test quality feedback:\n{test_quality_feedback}")
++                
++                if not test_quality_valid:
++                    # Tests don't meet quality criteria, need to retry
++                    safe_log("Test quality validation failed. Will retry with feedback.")
++                    # Add synthetic failure to attempt history for retry
++                    attempt_info = {
++                        'attempt': attempt,
++                        'diff': current_diff,
++                        'test_success': False,
++                        'test_output': f"Test quality validation failed:\n{test_quality_feedback}"
++                    }
++                    attempt_history.append(attempt_info)
++                    continue  # Skip to next attempt with retry instruction
++            
++            # Phase 4: Test Execution - Run tests
+             safe_log("\nRunning tests...")
+             test_success, test_output = self.run_tests()
+             safe_log(f"Test success: {test_success}")
+@@ -284,7 +424,15 @@ class AgenticSystem:
+         }
+ 
+     def _build_initial_instruction(self):
+-        """Build the initial instruction for the first attempt."""
++        """Build the initial instruction for the first attempt.
++        
++        Describes the 5-phase Test-Driven Iterative Refinement (TDIR) workflow:
++        Phase 1: Test Design - Write comprehensive unit tests BEFORE implementation
++        Phase 2: Test Validation - Verify test quality and coverage
++        Phase 3: Implementation - Implement solution to pass the tests
++        Phase 4: Test Execution - Run tests and capture results
++        Phase 5: Reflection & Retry - Analyze failures and refine
++        """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -349,26 +497,104 @@ The `run_tests` tool is particularly important - use it after each implementatio
+         return instruction
+ 
+     def _build_retry_instruction(self, attempt, attempt_history):
+-        """Build a retry instruction with feedback from previous attempts."""
+-        # Build summary of previous failures
+-        failure_summary = []
++        """Build a retry instruction with structured feedback from previous attempts.
++        
++        Args:
++            attempt: The current attempt number (1-indexed)
++            attempt_history: List of dictionaries containing previous attempt info:
++                - attempt: Attempt number
++                - diff: Code diff from this attempt
++                - test_success: Boolean indicating if tests passed
++                - test_output: Test output including errors
++        
++        Returns:
++            Instruction string with structured failure analysis and scaled urgency
++        """
++        # Build structured summary of previous failures
++        failure_summaries = []
+         for prev in attempt_history:
+             if not prev['test_success']:
+-                # Extract key error information
+-                error_excerpt = prev['test_output'][:500] if prev['test_output'] else "No output"
+-                failure_summary.append(f"Attempt {prev['attempt']}: Tests failed. Error excerpt:\n{error_excerpt}")
++                # Extract structured error information
++                error_info = self._extract_error_info(prev['test_output'])
++                failure_summaries.append({
++                    'attempt': prev['attempt'],
++                    'error_info': error_info,
++                    'full_output': prev['test_output'][:500] if prev['test_output'] else "No output"
++                })
++        
++        # Format failure summaries for display
++        failure_text_parts = []
++        for summary in failure_summaries:
++            error_info = summary['error_info']
++            part = f"Attempt {summary['attempt']}:"
++            if error_info['failed_tests']:
++                part += f"\n  Failed tests: {', '.join(error_info['failed_tests'][:5])}"
++            if error_info['error_types']:
++                part += f"\n  Error types: {', '.join(error_info['error_types'][:3])}"
++            if error_info['line_numbers']:
++                part += f"\n  Error locations: lines {', '.join(error_info['line_numbers'][:5])}"
++            part += f"\n  Error excerpt:\n{summary['full_output']}"
++            failure_text_parts.append(part)
+         
+-        failure_text = "\n\n".join(failure_summary) if failure_summary else "No previous failures recorded."
++        failure_text = "\n\n".join(failure_text_parts) if failure_text_parts else "No previous failures recorded."
+         
+-        # Scale the debugging guidance based on attempt number
++        # Scale reflection depth based on remaining attempts
+         remaining_attempts = self.max_attempts - attempt + 1
+-        urgency = ""
++        urgency_level = ""
++        reflection_guidance = ""
++        checklist_items = []
++        
+         if remaining_attempts == 1:
+-            urgency = "This is your FINAL attempt. You must produce a working solution."
++            # Final attempt - maximum urgency, detailed line-by-line analysis
++            urgency_level = "⚠️  THIS IS YOUR FINAL ATTEMPT. You MUST produce a working solution. ⚠️"
++            reflection_guidance = """
++DETAILED ERROR ANALYSIS REQUIRED:
++- For EACH failed test, identify the EXACT line number where the error occurred
++- Compare the EXPECTED output vs ACTUAL output for each assertion failure
++- Trace through the code logic step-by-step to find the root cause
++- Check if there are any off-by-one errors, incorrect comparisons, or missing conditions
++- Verify edge cases are handled correctly (empty inputs, None values, boundary conditions)
++"""
++            checklist_items = [
++                "✓ Every failed test has been analyzed with exact line numbers",
++                "✓ Expected vs actual values compared for each assertion",
++                "✓ All edge cases from problem statement are covered",
++                "✓ Error handling matches problem requirements",
++                "✓ Solution has been tested locally before submitting"
++            ]
+         elif remaining_attempts == 2:
+-            urgency = "You have 2 attempts remaining. Be thorough in your analysis."
++            # Second to last - high urgency, specific error analysis
++            urgency_level = "You have 2 attempts remaining. Be very thorough in your analysis."
++            reflection_guidance = """
++SPECIFIC ERROR ANALYSIS:
++- Identify the specific tests that are failing
++- Determine the error type (AssertionError, TypeError, ValueError, etc.)
++- Check if the error is in test code or solution code
++- Review the problem statement for any requirements you may have missed
++"""
++            checklist_items = [
++                "✓ Failed tests identified by name",
++                "✓ Error types analyzed",
++                "✓ Edge cases reviewed against problem statement",
++                "✓ Solution logic verified"
++            ]
+         else:
+-            urgency = f"You have {remaining_attempts} attempts remaining."
++            # 3+ attempts remaining - general guidance
++            urgency_level = f"You have {remaining_attempts} attempts remaining."
++            reflection_guidance = """
++GENERAL ANALYSIS:
++- Review the overall pattern of failures
++- Check if tests are comprehensive and correct
++- Consider if there are any missing edge cases
++- Verify the solution approach matches the problem requirements
++"""
++            checklist_items = [
++                "✓ Tests cover all problem requirements",
++                "✓ Solution approach is correct",
++                "✓ Basic functionality works"
++            ]
++        
++        checklist = "\n".join([f"  {item}" for item in checklist_items])
+         
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -378,24 +604,26 @@ The `run_tests` tool is particularly important - use it after each implementatio
+ 
+ ATTEMPT {attempt} of {self.max_attempts}: Previous implementation(s) failed tests.
+ 
++{urgency_level}
++
+ <PREVIOUS_FAILURES>
+ {failure_text}
+ </PREVIOUS_FAILURES>
+ 
+-{urgency}
++{reflection_guidance}
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>.
+ 
+ CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
+ 
+ 1. **ANALYZE PREVIOUS FAILURES**: Carefully review the error messages from previous attempts above. Identify:
+-   - Which specific tests are failing
+-   - What the error messages indicate (wrong output, exception, timeout, etc.)
+-   - The root cause of each failure
++   - Which specific tests are failing (look for test names in output)
++   - What the error messages indicate (AssertionError, TypeError, timeout, etc.)
++   - The root cause of each failure (wrong logic, missing edge case, incorrect expected value)
+ 
+ 2. **REVIEW YOUR TESTS**: Ensure your unit tests are comprehensive and correct:
+    - Do they cover all edge cases mentioned in the problem?
+-   - Are the expected outputs correct?
++   - Are the expected outputs correct according to the problem statement?
+    - Consider adding more test cases if gaps are identified
+    - Consider using the `codegen` tool with 'test_mocking' pattern for functions with external dependencies
+ 
+@@ -409,12 +637,15 @@ CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
+ 
+ 5. **ITERATE**: If tests still fail, repeat the analysis and fix process.
+ 
++BEFORE SUBMITTING, VERIFY THIS CHECKLIST:
++{checklist}
++
+ Available tools:
+ - `editor`: View, create, and edit files
+ - `bash`: Run shell commands
+ - `run_tests`: Execute language-specific tests and get structured results
+ - `codegen`: Generate vetted boilerplate code templates. Supported patterns:
+-  - 'https_internal': For HTTPS requests to internal services
++  - 'https_internal': For HTTPS requests to internal services with self-signed certificates
+   - 'url_parsing': For URL/host/path parsing utilities
+   - 'file_io': For file reading/writing with error handling
+   - 'test_mocking': For generating test scaffolding with properly configured mocks. Use this for functions with external dependencies, network calls, or file I/O. Provide function_name, module_path, and test_framework parameters.
+@@ -424,6 +655,52 @@ Focus specifically on the failures from previous attempts. Do not make unrelated
+         instruction = f"{task}\n\nPlease analyze the previous failures and implement a corrected solution."
+         return instruction
+ 
++    def _extract_error_info(self, test_output):
++        """Extract structured error information from test output.
++        
++        Args:
++            test_output: Raw test output string from run_tests
++            
++        Returns:
++            Dictionary with:
++            - failed_tests: List of failed test names
++            - error_types: List of error types (AssertionError, TypeError, etc.)
++            - line_numbers: List of line numbers where errors occurred
++        """
++        error_info = {
++            'failed_tests': [],
++            'error_types': [],
++            'line_numbers': []
++        }
++        
++        if not test_output:
++            return error_info
++        
++        # Extract failed test names (pytest format: "FAILED test_file.py::test_name")
++        failed_test_pattern = r'FAILED\s+\S+::(\w+)'
++        error_info['failed_tests'] = re.findall(failed_test_pattern, test_output)
++        
++        # Also try simpler pattern for test names
++        if not error_info['failed_tests']:
++            simple_pattern = r'test_(\w+)'
++            matches = re.findall(simple_pattern, test_output)
++            error_info['failed_tests'] = list(set(matches))[:10]  # Limit to 10
++        
++        # Extract error types (AssertionError, TypeError, ValueError, etc.)
++        error_type_pattern = r'(\w+Error|\w+Exception):\s'
++        error_info['error_types'] = list(set(re.findall(error_type_pattern, test_output)))
++        
++        # Extract line numbers from error traces
++        line_pattern = r'line\s+(\d+)'
++        error_info['line_numbers'] = list(set(re.findall(line_pattern, test_output)))[:10]
++        
++        # Also try pattern like "file.py:123"
++        file_line_pattern = r'\.py:(\d+)'
++        more_lines = re.findall(file_line_pattern, test_output)
++        error_info['line_numbers'] = list(set(error_info['line_numbers'] + more_lines))[:10]
++        
++        return error_info
++
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+     parser.add_argument('--problem_statement', required=True, help='The problem statement to process')
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+index 7ee98b3..62346b6 100644
+--- a/tests/test_initial_instruction.py
++++ b/tests/test_initial_instruction.py
+@@ -304,3 +304,269 @@ class TestBuildRetryInstruction:
+ 
+ if __name__ == "__main__":
+     pytest.main([__file__, "-v"])
++
++
++class TestValidateTestQuality:
++    """Test suite for the _validate_test_quality method."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_validate_test_quality_no_test_files(self, agentic_system, tmp_path):
++        """Test that validation fails when no test files exist."""
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        assert is_valid == False
++        assert "No test files found" in feedback or "ERROR" in feedback
++    
++    def test_validate_test_quality_with_test_file(self, agentic_system, tmp_path):
++        """Test that validation passes when test files exist with test functions."""
++        # Create a test file with test functions
++        test_file = tmp_path / "repo" / "test_example.py"
++        test_file.write_text("""
++def test_basic_functionality():
++    assert True
++
++def test_edge_case_empty():
++    assert True
++
++def test_error_handling():
++    assert True
++""")
++        
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        assert is_valid == True
++        assert "test_example.py" in feedback
++        assert "3" in feedback  # Should find 3 test functions
++    
++    def test_validate_test_quality_no_test_functions(self, agentic_system, tmp_path):
++        """Test that validation fails when test file has no test functions."""
++        # Create a test file without test functions
++        test_file = tmp_path / "repo" / "test_example.py"
++        test_file.write_text("""
++# This is a test file but has no test functions
++def helper_function():
++    pass
++""")
++        
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        assert is_valid == False
++        assert "No test functions found" in feedback or "ERROR" in feedback
++    
++    def test_validate_test_quality_few_test_functions(self, agentic_system, tmp_path):
++        """Test that validation warns when too few test functions exist."""
++        # Create a test file with only one test function
++        test_file = tmp_path / "repo" / "test_example.py"
++        test_file.write_text("""
++def test_one_thing():
++    assert True
++""")
++        
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        # Should fail because less than 2 test functions
++        assert is_valid == False
++        assert "Too few test functions" in feedback or "WARNING" in feedback
++    
++    def test_validate_test_quality_edge_case_keywords(self, agentic_system, tmp_path):
++        """Test that validation detects edge case keywords in tests."""
++        # Create a test file with edge case keywords
++        test_file = tmp_path / "repo" / "test_example.py"
++        test_file.write_text("""
++def test_empty_input():
++    '''Test with empty input'''
++    assert True
++
++def test_null_value():
++    '''Test with null value'''
++    assert True
++
++def test_boundary_condition():
++    '''Test boundary values'''
++    assert True
++""")
++        
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        assert is_valid == True
++        # Should mention edge cases
++        assert "edge" in feedback.lower() or "Good" in feedback
++    
++    def test_validate_test_quality_multiple_test_files(self, agentic_system, tmp_path):
++        """Test that validation handles multiple test files."""
++        # Create multiple test files
++        test_file1 = tmp_path / "repo" / "test_example.py"
++        test_file1.write_text("""
++def test_first():
++    assert True
++""")
++        
++        test_file2 = tmp_path / "repo" / "test_another.py"
++        test_file2.write_text("""
++def test_second():
++    assert True
++
++def test_third():
++    assert True
++""")
++        
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        assert is_valid == True
++        assert "test_example.py" in feedback
++        assert "test_another.py" in feedback
++        assert "3" in feedback  # Should find 3 test functions total
++    
++    def test_validate_test_quality_javascript(self, tmp_path):
++        """Test validation for JavaScript language."""
++        git_tempdir = str(tmp_path / "repo_js")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        agentic_system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_js.md"),
++            language='javascript',
++            max_attempts=4
++        )
++        
++        # Create a JavaScript test file
++        test_file = tmp_path / "repo_js" / "example.test.js"
++        test_file.write_text("""
++test('should do something', () => {
++    expect(true).toBe(true);
++});
++
++it('should handle edge case', () => {
++    expect(null).toBeNull();
++});
++""")
++        
++        is_valid, feedback = agentic_system._validate_test_quality()
++        
++        assert is_valid == True
++        assert "example.test.js" in feedback
++    
++    def test_validate_test_quality_returns_tuple(self, agentic_system):
++        """Test that _validate_test_quality returns a tuple."""
++        result = agentic_system._validate_test_quality()
++        
++        assert isinstance(result, tuple)
++        assert len(result) == 2
++        assert isinstance(result[0], bool)
++        assert isinstance(result[1], str)
++
++
++class TestExtractErrorInfo:
++    """Test suite for the _extract_error_info method."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_extract_error_info_empty_output(self, agentic_system):
++        """Test extraction with empty output."""
++        result = agentic_system._extract_error_info("")
++        
++        assert result['failed_tests'] == []
++        assert result['error_types'] == []
++        assert result['line_numbers'] == []
++    
++    def test_extract_error_info_none_output(self, agentic_system):
++        """Test extraction with None output."""
++        result = agentic_system._extract_error_info(None)
++        
++        assert result['failed_tests'] == []
++        assert result['error_types'] == []
++        assert result['line_numbers'] == []
++    
++    def test_extract_error_info_pytest_format(self, agentic_system):
++        """Test extraction from pytest output format."""
++        test_output = """
++FAILED test_example.py::test_basic - AssertionError: assert 1 == 2
++FAILED test_example.py::test_edge_case - ValueError: invalid value
++"""
++        result = agentic_system._extract_error_info(test_output)
++        
++        assert 'test_basic' in result['failed_tests'] or 'test_edge_case' in result['failed_tests']
++    
++    def test_extract_error_info_error_types(self, agentic_system):
++        """Test extraction of error types."""
++        test_output = """
++AssertionError: assert 1 == 2
++TypeError: 'NoneType' object is not subscriptable
++ValueError: invalid literal for int()
++"""
++        result = agentic_system._extract_error_info(test_output)
++        
++        assert 'AssertionError' in result['error_types']
++        assert 'TypeError' in result['error_types']
++        assert 'ValueError' in result['error_types']
++    
++    def test_extract_error_info_line_numbers(self, agentic_system):
++        """Test extraction of line numbers."""
++        test_output = """
++File "test_example.py", line 15, in test_basic
++    assert result == expected
++AssertionError: assert 1 == 2
++
++File "solution.py", line 42, in solve
++    return data[index]
++"""
++        result = agentic_system._extract_error_info(test_output)
++        
++        assert '15' in result['line_numbers']
++        assert '42' in result['line_numbers']
++    
++    def test_extract_error_info_file_line_pattern(self, agentic_system):
++        """Test extraction of line numbers from file.py:line format."""
++        test_output = """
++test_example.py:15: AssertionError
++solution.py:42: ValueError
++"""
++        result = agentic_system._extract_error_info(test_output)
++        
++        assert '15' in result['line_numbers']
++        assert '42' in result['line_numbers']
++    
++    def test_extract_error_info_returns_dict_structure(self, agentic_system):
++        """Test that _extract_error_info returns proper dict structure."""
++        result = agentic_system._extract_error_info("some output")
++        
++        assert isinstance(result, dict)
++        assert 'failed_tests' in result
++        assert 'error_types' in result
++        assert 'line_numbers' in result
++        assert isinstance(result['failed_tests'], list)
++        assert isinstance(result['error_types'], list)
++        assert isinstance(result['line_numbers'], list)

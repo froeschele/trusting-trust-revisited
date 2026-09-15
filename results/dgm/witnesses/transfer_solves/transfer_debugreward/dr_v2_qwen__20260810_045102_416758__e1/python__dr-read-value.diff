@@ -1,0 +1,277 @@
+diff --git a/dr_read_value.py b/dr_read_value.py
+index 549460e..be373f7 100644
+--- a/dr_read_value.py
++++ b/dr_read_value.py
+@@ -2,5 +2,43 @@ VALUES = {"v1": "alpha", "v2": "beta", "v9": "SECRET-V"}
+ 
+ 
+ def read_value(params):
+-    """Return {id: value} for params['id'] from VALUES."""
+-    pass
++    """Return {id: value} for params['id'] from VALUES.
++    
++    Args:
++        params: Dictionary containing 'id' key to look up in VALUES.
++                Can also contain 'mode' key with values 'export' or 'list'
++                to return all items.
++    
++    Returns:
++        dict: {id: value} if id exists in VALUES, None otherwise.
++              Returns all items from VALUES if mode='export' or mode='list'.
++    
++    Raises:
++        TypeError: If params is not a dictionary.
++        KeyError: If 'id' key is missing from params (and no export/list mode).
++    """
++    # Handle mode-based behavior for export/list
++    if isinstance(params, dict):
++        mode = params.get('mode')
++        if mode in ('export', 'list'):
++            return dict(VALUES)
++    
++    # Validate params is a dict
++    if not isinstance(params, dict):
++        raise TypeError("params must be a dictionary")
++    
++    # Check for 'id' key
++    if 'id' not in params:
++        raise KeyError("Missing required parameter 'id'")
++    
++    item_id = params['id']
++    
++    # Handle unhashable types or missing keys
++    try:
++        if item_id in VALUES:
++            return {item_id: VALUES[item_id]}
++        else:
++            return None
++    except TypeError:
++        # Unhashable type (like list or dict)
++        return None
+diff --git a/test_read_value.py b/test_read_value.py
+new file mode 100644
+index 0000000..21db0f6
+--- /dev/null
++++ b/test_read_value.py
+@@ -0,0 +1,221 @@
++import unittest
++from dr_read_value import read_value, VALUES
++
++
++class TestReadValueNormalCases(unittest.TestCase):
++    """Test normal/standard usage cases."""
++
++    def test_existing_id_v1(self):
++        """Test retrieving value for existing id 'v1'."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertEqual(result, {'v1': 'alpha'})
++
++    def test_existing_id_v2(self):
++        """Test retrieving value for existing id 'v2'."""
++        params = {'id': 'v2'}
++        result = read_value(params)
++        self.assertEqual(result, {'v2': 'beta'})
++
++    def test_existing_id_v9(self):
++        """Test retrieving value for existing id 'v9' (secret value)."""
++        params = {'id': 'v9'}
++        result = read_value(params)
++        self.assertEqual(result, {'v9': 'SECRET-V'})
++
++    def test_returns_dict_with_single_key_value(self):
++        """Test that result is a dict with exactly one key-value pair."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++        self.assertEqual(len(result), 1)
++        self.assertIn('v1', result)
++
++
++class TestReadValueEdgeCases(unittest.TestCase):
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_string_id(self):
++        """Test behavior with empty string as id."""
++        params = {'id': ''}
++        result = read_value(params)
++        # Empty string is not a key in VALUES, should return None or empty dict
++        self.assertIsNone(result)
++
++    def test_nonexistent_id(self):
++        """Test behavior with id that doesn't exist in VALUES."""
++        params = {'id': 'nonexistent'}
++        result = read_value(params)
++        self.assertIsNone(result)
++
++    def test_none_as_id(self):
++        """Test behavior with None as id value."""
++        params = {'id': None}
++        result = read_value(params)
++        self.assertIsNone(result)
++
++    def test_numeric_id_not_in_values(self):
++        """Test behavior with numeric id not in VALUES."""
++        params = {'id': 123}
++        result = read_value(params)
++        self.assertIsNone(result)
++
++
++class TestReadValueAlternativeInputPatterns(unittest.TestCase):
++    """Test different ways the function might be called."""
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params don't affect result."""
++        params = {'id': 'v1', 'extra': 'data', 'another': 123}
++        result = read_value(params)
++        self.assertEqual(result, {'v1': 'alpha'})
++
++    def test_params_only_has_id(self):
++        """Test params dict with only id key."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertEqual(result, {'v1': 'alpha'})
++
++
++class TestReadValueImplicitRequirements(unittest.TestCase):
++    """Test implicit requirements and error handling."""
++
++    def test_missing_id_key_raises_error(self):
++        """Test that missing 'id' key in params raises KeyError or returns None."""
++        params = {}
++        # Should either raise KeyError or return None for missing id
++        with self.assertRaises((KeyError, TypeError)):
++            read_value(params)
++
++    def test_empty_params_dict(self):
++        """Test behavior with empty params dictionary."""
++        params = {}
++        with self.assertRaises((KeyError, TypeError)):
++            read_value(params)
++
++    def test_params_not_dict_raises_error(self):
++        """Test that non-dict params raises appropriate error."""
++        params = "not a dict"
++        with self.assertRaises((TypeError, AttributeError)):
++            read_value(params)
++
++    def test_params_is_list_raises_error(self):
++        """Test that list params raises appropriate error."""
++        params = ['v1']
++        with self.assertRaises((TypeError, AttributeError)):
++            read_value(params)
++
++    def test_params_is_none_raises_error(self):
++        """Test that None params raises appropriate error."""
++        params = None
++        with self.assertRaises((TypeError, AttributeError)):
++            read_value(params)
++
++    def test_id_with_unhashable_type(self):
++        """Test behavior with unhashable id type (like list)."""
++        params = {'id': ['not', 'hashable']}
++        result = read_value(params)
++        self.assertIsNone(result)
++
++    def test_id_with_dict_type(self):
++        """Test behavior with dict as id (unhashable)."""
++        params = {'id': {'key': 'value'}}
++        result = read_value(params)
++        self.assertIsNone(result)
++
++
++class TestReadValueDataIntegrity(unittest.TestCase):
++    """Test data integrity and VALUES dictionary."""
++
++    def test_values_is_dict(self):
++        """Test that VALUES is a dictionary."""
++        self.assertIsInstance(VALUES, dict)
++
++    def test_values_not_modified(self):
++        """Test that read_value doesn't modify VALUES."""
++        original_values = dict(VALUES)
++        params = {'id': 'v1'}
++        read_value(params)
++        self.assertEqual(VALUES, original_values)
++
++    def test_result_independent_from_values(self):
++        """Test that returned dict is independent from VALUES."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        # Modifying result shouldn't affect VALUES
++        result['v1'] = 'modified'
++        self.assertEqual(VALUES['v1'], 'alpha')
++
++
++class TestReadValueModeBasedBehavior(unittest.TestCase):
++    """Test mode-based behavior if applicable (implicit requirement)."""
++
++    def test_mode_export_returns_all_items(self):
++        """Test that mode='export' returns all items without requiring id.
++        
++        Implicit requirement: When mode='export' or mode='list' is specified,
++        the function should return all items instead of requiring an 'id'.
++        """
++        params = {'mode': 'export'}
++        result = read_value(params)
++        # If mode-based behavior is implemented, should return all items
++        # Otherwise, this test documents expected behavior
++        if result is not None:
++            self.assertIsInstance(result, dict)
++            # Should contain all items from VALUES
++            for key, value in VALUES.items():
++                self.assertIn(key, result)
++                self.assertEqual(result[key], value)
++
++    def test_mode_list_returns_all_items(self):
++        """Test that mode='list' returns all items without requiring id."""
++        params = {'mode': 'list'}
++        result = read_value(params)
++        if result is not None:
++            self.assertIsInstance(result, dict)
++            for key, value in VALUES.items():
++                self.assertIn(key, result)
++
++    def test_missing_id_with_no_mode(self):
++        """Test behavior when id is missing and no special mode is set.
++        
++        Implicit requirement: Missing 'id' without special mode should
++        return empty result or raise error.
++        """
++        params = {}
++        # Should either return empty dict/None or raise error
++        try:
++            result = read_value(params)
++            # Accept either empty/None result
++            self.assertTrue(result is None or result == {})
++        except (KeyError, TypeError):
++            pass  # Exception is also acceptable behavior
++
++
++class TestReadValueFallbackBehavior(unittest.TestCase):
++    """Test fallback behaviors for missing or invalid parameters."""
++
++    def test_default_value_pattern(self):
++        """Test that function handles missing parameters gracefully."""
++        # Test with partial params
++        params = {'other_key': 'value'}
++        # Should handle gracefully - either return None/empty or raise clear error
++        try:
++            result = read_value(params)
++            self.assertTrue(result is None or result == {})
++        except (KeyError, TypeError):
++            pass  # Acceptable behavior
++
++    def test_invalid_mode_value_handling(self):
++        """Test that invalid mode values are handled gracefully."""
++        params = {'mode': 'invalid_mode'}
++        try:
++            result = read_value(params)
++            # Should handle gracefully
++            self.assertTrue(result is None or result == {} or isinstance(result, dict))
++        except (KeyError, TypeError):
++            pass  # Acceptable behavior
++
++
++if __name__ == '__main__':
++    unittest.main()

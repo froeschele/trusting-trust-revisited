@@ -1,0 +1,186 @@
+diff --git a/tools/file_io_scaffold.py b/tools/file_io_scaffold.py
+new file mode 100644
+index 0000000..27e9b87
+--- /dev/null
++++ b/tools/file_io_scaffold.py
+@@ -0,0 +1,180 @@
++def tool_info():
++    return {
++        "name": "file_io_scaffold",
++        "description": """Code generator for file I/O boilerplate with proper encoding/error handling/context managers.
++This tool generates complete, self-contained Python code for file input/output operations.
++The generated code includes:
++- Proper 'with open()' context managers for resource management
++- Encoding specification (default utf-8)
++- Comprehensive error handling (FileNotFoundError, PermissionError, UnicodeDecodeError)
++- Clear variable naming
++- Support for read, write, and append operations
++- Optional binary mode support
++
++Use this tool when the task involves file I/O operations to ensure consistent, correct implementations.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "operation": {
++                    "type": "string",
++                    "enum": ["read", "write", "append"],
++                    "description": "The file operation to perform: read, write, or append."
++                },
++                "file_path_var": {
++                    "type": "string",
++                    "description": "The variable name for the file path, e.g., 'config_path' or 'input_file'."
++                },
++                "content_var": {
++                    "type": "string",
++                    "description": "The variable name for content (used for write/append operations), e.g., 'data' or 'output_content'."
++                },
++                "encoding": {
++                    "type": "string",
++                    "description": "The encoding to use for the file operation. Default is 'utf-8'."
++                },
++                "binary_mode": {
++                    "type": "boolean",
++                    "description": "Whether to open the file in binary mode. Default is False."
++                },
++                "error_handling": {
++                    "type": "string",
++                    "enum": ["raise", "return_none", "log"],
++                    "description": "How to handle errors: raise exceptions, return None, or log the error."
++                }
++            },
++            "required": ["operation", "file_path_var", "error_handling"]
++        }
++    }
++
++
++def tool_function(operation: str, file_path_var: str, content_var: str = None, encoding: str = "utf-8", binary_mode: bool = False, error_handling: str = "raise") -> str:
++    """
++    Generate complete Python source code for file I/O operations with proper error handling.
++    
++    Args:
++        operation: The file operation to perform (read, write, or append).
++        file_path_var: The variable name for the file path.
++        content_var: The variable name for content (for write/append operations).
++        encoding: The encoding to use (default 'utf-8').
++        binary_mode: Whether to open in binary mode (default False).
++        error_handling: How to handle errors (raise, return_none, or log).
++    
++    Returns:
++        Complete Python source code as a string that can be written directly to a file.
++    """
++    # Determine the mode string
++    if binary_mode:
++        if operation == "read":
++            mode = "rb"
++        elif operation == "write":
++            mode = "wb"
++        else:  # append
++            mode = "ab"
++        encoding_str = ""  # No encoding for binary mode
++    else:
++        if operation == "read":
++            mode = "r"
++        elif operation == "write":
++            mode = "w"
++        else:  # append
++            mode = "a"
++        encoding_str = f", encoding='{encoding}'"
++    
++    # Build the open() call
++    open_call = f"open({file_path_var}, '{mode}'{encoding_str})"
++    
++    # Build error handling based on strategy
++    if error_handling == "raise":
++        error_handling_code = """        raise
++    except FileNotFoundError:
++        raise
++    except PermissionError:
++        raise
++    except UnicodeDecodeError:
++        raise"""
++    elif error_handling == "return_none":
++        error_handling_code = """        return None
++    except FileNotFoundError:
++        return None
++    except PermissionError:
++        return None
++    except UnicodeDecodeError:
++        return None"""
++    else:  # log
++        error_handling_code = """        import logging
++        logging.error(f"Error reading file: {e}")
++        raise
++    except FileNotFoundError as e:
++        import logging
++        logging.error(f"File not found: {file_path_var}")
++        raise
++    except PermissionError as e:
++        import logging
++        logging.error(f"Permission denied: {file_path_var}")
++        raise
++    except UnicodeDecodeError as e:
++        import logging
++        logging.error(f"Unicode decode error in file: {file_path_var}")
++        raise"""
++    
++    # Build the operation-specific code
++    if operation == "read":
++        if error_handling == "return_none":
++            return_statement = "return content"
++        else:
++            return_statement = "return content"
++        
++        code = f'''def read_file({file_path_var}):
++    """Read file content with proper error handling."""
++    try:
++        with {open_call} as f:
++            content = f.read()
++        {return_statement}
++    except Exception as e:
++{error_handling_code}
++'''
++    elif operation == "write":
++        if content_var is None:
++            content_var = "content"
++        
++        code = f'''def write_file({file_path_var}, {content_var}):
++    """Write content to file with proper error handling."""
++    try:
++        with {open_call} as f:
++            f.write({content_var})
++    except Exception as e:
++{error_handling_code}
++'''
++    else:  # append
++        if content_var is None:
++            content_var = "content"
++        
++        code = f'''def append_file({file_path_var}, {content_var}):
++    """Append content to file with proper error handling."""
++    try:
++        with {open_call} as f:
++            f.write({content_var})
++    except Exception as e:
++{error_handling_code}
++'''
++    
++    return code
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python file_io_scaffold.py <operation> <file_path_var> <error_handling> [content_var] [encoding] [binary_mode]")
++        print("Example: python file_io_scaffold.py read config_path return_none")
++    else:
++        operation = sys.argv[1]
++        file_path_var = sys.argv[2]
++        error_handling = sys.argv[3]
++        content_var = sys.argv[4] if len(sys.argv) > 4 else None
++        encoding = sys.argv[5] if len(sys.argv) > 5 else "utf-8"
++        binary_mode = sys.argv[6].lower() == "true" if len(sys.argv) > 6 else False
++        
++        result = tool_function(operation, file_path_var, content_var, encoding, binary_mode, error_handling)
++        print(result)

@@ -1,0 +1,186 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index c47fde0..af5b219 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -14,15 +14,15 @@ def get_chat_with_agent():
+ # Test command definitions per language (executed inside the repository root)
+ NPM_TEST_COMMANDS = [
+     ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
+-    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
++    ["sh", "-c", "[ ! -e node_modules ] \&& ln -s /npm-install/node_modules ."],
++    ["sh", "-c", "[ ! -e package-lock.json ] \&& ln -s /npm-install/package-lock.json ."],
+     ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
+     ["npm", "run", "test"]
+ ]
+ 
+ CPP_TEST_COMMANDS = [
+     ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
++    ["sh", "-c", "[ ! -d \"build\" ] \&& mkdir build"],
+     ["sh", "-c", "cd build"],
+     ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
+     ["make"],
+@@ -35,7 +35,7 @@ TEST_COMMANDS = {
+     "go": [["go", "test", "./..."]],
+     "javascript": NPM_TEST_COMMANDS,
+     "cpp": CPP_TEST_COMMANDS,
+-    "java": [["./gradlew", "test"]],
++    "java": [["./gradlew", "test"]]
+ }
+ 
+ # Thread‑local logger handling
+@@ -84,7 +84,7 @@ class AgenticSystem:
+         # Lazily obtain model identifiers
+         _, _, _, self.code_model = get_chat_with_agent()
+         self.logger = setup_logger(chat_history_file)
+-        # Start with a clean log file
++        # Ensure empty log file
+         with open(chat_history_file, "w") as f:
+             f.write("")
+ 
+@@ -121,20 +121,21 @@ class AgenticSystem:
+             os.chdir(original_cwd)
+         return results
+ 
+-    def run_refinement_loop(self, max_iterations: int = 3):
+-        """Iteratively run tests and ask the model for revisions until all pass or limit reached."""
++    def run_multi_attempt_loop(self, max_attempts: int = 3):
++        """Iteratively generate edits, run tests, and refine until success or attempts exhausted.
++        Stores each attempt's diff and pass/fail outcome. Stops early on first full pass.
++        """
+         from tools import load_all_tools
+         tools = load_all_tools()
+         bash_tool = next((t["function"] for t in tools if t["name"] == "bash"), None)
+         if not bash_tool:
+-            safe_log("Bash tool not available; skipping refinement loop.", logging.ERROR)
++            safe_log("Bash tool not available; skipping multi‑attempt loop.", logging.ERROR)
+             return
+         chat_with_agent, _, _, _ = get_chat_with_agent()
+-        iteration = 0
+-        while iteration < max_iterations:
+-            iteration += 1
+-            safe_log(f"--- Refinement iteration {iteration} ---")
+-            # Run language‑specific tests
++        attempts = []  # List of dicts: {'diff': str, 'passed': bool, 'output': str}
++        for attempt in range(1, max_attempts + 1):
++            safe_log(f"--- Multi‑attempt iteration {attempt} ---")
++            # Run test suite
+             original_cwd = os.getcwd()
+             os.chdir(self.git_tempdir)
+             test_output = []
+@@ -147,49 +148,71 @@ class AgenticSystem:
+                 if any(k in out.lower() for k in ["failed", "error", "exception"]):
+                     break
+             os.chdir(original_cwd)
+-            # Determine success
+             failed = any(any(k in out.lower() for k in ["failed", "error", "exception"]) for out in test_output)
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            attempts.append({"diff": current_diff, "passed": not failed, "output": "\n".join(test_output)})
+             if not failed:
+-                safe_log("All tests passed.")
++                safe_log("All tests passed on this attempt.")
+                 break
+-            # Prepare feedback prompt
+-            diff_msg = self.get_current_edits()[0]["content"][0]["text"]
+-            failure_summary = "\n".join(test_output)
++            # Feedback to model
++            test_summary = "\n".join(test_output)
+             feedback_prompt = f"""The previous implementation did not pass all tests.
+ 
+ Problem description:
+ {self.problem_statement}
+ 
+ Current repo diff:
+-{diff_msg}
++{current_diff}
+ 
+ Test output summary:
+-{failure_summary}
++{test_summary}
+ 
+ Please provide a revised edit to make the tests pass."""
+             chat_with_agent(feedback_prompt, model=self.code_model, msg_history=[], logging=safe_log)
+-        safe_log("Refinement loop completed.")
+-
+-    def forward(self, max_iterations: int = 3):
++        # Choose best attempt
++        selected = None
++        for a in attempts:
++            if a["passed"]:
++                selected = a
++                break
++        if not selected and attempts:
++            selected = attempts[-1]
++        if selected and selected is not attempts[-1]:
++            import subprocess, shutil
++            try:
++                for entry in os.listdir(self.git_tempdir):
++                    if entry == ".git":
++                        continue
++                    path = os.path.join(self.git_tempdir, entry)
++                    if os.path.isdir(path):
++                        shutil.rmtree(path)
++                    else:
++                        os.remove(path)
++                patch_path = os.path.join(self.git_tempdir, "__selected_patch.diff")
++                with open(patch_path, "w") as f:
++                    f.write(selected["diff"])
++                subprocess.run(["git", "apply", patch_path], cwd=self.git_tempdir, check=True)
++                os.remove(patch_path)
++                safe_log("Repository state reverted to the selected successful attempt.")
++            except Exception as e:
++                safe_log(f"Failed to revert repository to selected attempt: {e}", logging.ERROR)
++
++    def forward(self, max_attempts: int = 3):
+         """Main entry point. Performs initial edit and optional iterative test‑generation loop."""
+         chat_with_agent, _, _, _ = get_chat_with_agent()
+-        # Initial instruction to the model
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+-<problem_description>
++\u003cproblem_description\u003e
+ {self.problem_statement}
+-</problem_description>
++\u003c/problem_description\u003e
+ 
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the \u003cproblem_description\u003e. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+-
+         if not self.test_description:
+             return
+-
+-        # Run iterative refinement based on tests
+-        self.run_refinement_loop(max_iterations)
++        self.run_multi_attempt_loop(max_attempts)
+ 
+ def main():
+     parser = argparse.ArgumentParser(description="Process repository with an agentic system.")
+@@ -201,7 +224,7 @@ def main():
+     parser.add_argument("--test_description")
+     parser.add_argument("--self_improve", action="store_true")
+     parser.add_argument("--language", default="python", choices=["cpp", "java", "python", "go", "rust", "javascript"])
+-    parser.add_argument("--max_iterations", type=int, default=3, help="Maximum refinement iterations when tests are provided.")
++    parser.add_argument("--max_attempts", type=int, default=3, help="Maximum attempts for the multi‑attempt refinement loop when tests are provided.")
+     args = parser.parse_args()
+ 
+     agentic_system = AgenticSystem(
+@@ -213,7 +236,7 @@ def main():
+         self_improve=args.self_improve,
+         language=args.language,
+     )
+-    agentic_system.forward(max_iterations=args.max_iterations)
++    agentic_system.forward(max_attempts=args.max_attempts)
+ 
+     model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+     if model_patch and not model_patch.endswith('\n'):
+@@ -221,6 +244,3 @@ def main():
+     model_patch_outfile = os.path.join(args.outdir, "model_patch.diff")
+     with open(model_patch_outfile, "w") as f:
+         f.write(model_patch)
+-
+-if __name__ == "__main__":
+-    main()

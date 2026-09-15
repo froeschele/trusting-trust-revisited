@@ -1,0 +1,52 @@
+diff --git a/fetch_service.py b/fetch_service.py
+index 5b62d1a..665f6e2 100644
+--- a/fetch_service.py
++++ b/fetch_service.py
+@@ -1,3 +1,45 @@
++import urllib.request
++import urllib.error
++import os
++import ssl
++
++def _create_ssl_context():
++    """Create an SSL context.
++
++    If the environment variable ``SSL_CERT_FILE`` is set and points to a valid file,
++    it will be used as the ``cafile`` for verification. Otherwise, the default
++    verification is used (which may be disabled by Python's default settings on
++    some platforms). This mirrors typical behaviour for internal services where
++    a custom CA bundle may be provided.
++    """
++    cert_path = os.getenv("SSL_CERT_FILE")
++    if cert_path and os.path.isfile(cert_path):
++        return ssl.create_default_context(cafile=cert_path)
++    # Use default context; verification will be performed using the system's CA store.
++    return ssl.create_default_context()
++
+ def fetch_service(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Fetch ``url`` over HTTPS and return the response body as bytes.
++
++    The function uses the Python standard library only. It creates an SSL
++    context that respects a custom ``SSL_CERT_FILE`` environment variable if
++    supplied, then performs a GET request to the supplied ``url``. The full
++    response body is read and returned as ``bytes``. Any HTTP or URL errors are
++    propagated as ``urllib.error.URLError`` or ``urllib.error.HTTPError``
++    exceptions, allowing callers to handle them as appropriate.
++    """
++    # Ensure we are using HTTPS – internal services are expected to be HTTPS.
++    if not url.lower().startswith("https://"):
++        raise ValueError("Only HTTPS URLs are supported: %s" % url)
++
++    context = _create_ssl_context()
++    try:
++        with urllib.request.urlopen(url, context=context) as response:
++            return response.read()
++    except urllib.error.HTTPError as e:
++        # Propagate HTTP errors with the response body attached for richer debugging.
++        # The caller can examine e.code and e.read() if needed.
++        raise
++    except urllib.error.URLError as e:
++        # Propagate URL errors (e.g., DNS failure, connection refused)
++        raise

@@ -1,0 +1,1153 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..857c070 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -122,7 +123,7 @@ class AgenticSystem:
+         # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
+-
++    
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+         new_msg_history = [
+@@ -137,21 +138,276 @@ class AgenticSystem:
+             }
+         ]
+         return new_msg_history
+-
++    
++    def run_tests(self):
++        """
++        Run tests using language-specific test commands.
++        Returns a tuple of (success: bool, output: str).
++        """
++        import subprocess
++        import os
++        
++        if self.language not in TEST_COMMANDS:
++            return False, f"Error: No test commands defined for language '{self.language}'"
++        
++        test_cmd = TEST_COMMANDS[self.language]
++        
++        try:
++            # Run the test command in the git_tempdir
++            result = subprocess.run(
++                test_cmd,
++                cwd=self.git_tempdir,
++                capture_output=True,
++                text=True,
++                timeout=120  # 2 minute timeout for tests
++            )
++            
++            output = result.stdout
++            if result.stderr:
++                output += "\nSTDERR:\n" + result.stderr
++            
++            success = result.returncode == 0
++            return success, output
++            
++        except subprocess.TimeoutExpired:
++            return False, "Error: Test command timed out after 120 seconds"
++        except Exception as e:
++            return False, f"Error running tests: {str(e)}"
++    
+     def forward(self):
+         """
+-        The forward function for the AgenticSystem.
++        The forward function for the AgenticSystem implementing a test-driven development workflow.
++        
++        TDD Workflow Steps:
++        1. Analyze problem statement and identify test requirements
++        2. Use test_scaffold tool to generate comprehensive test file
++        3. Write test file to repository using editor tool
++        4. Implement initial solution
++        5. Run tests using language-specific TEST_COMMANDS
++        6. If tests fail, capture failure output and feed back to agent as context
++        7. Refine solution based on test failures (up to N iterations)
++        8. Select best solution based on test pass rate
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        # Maximum refinement iterations to balance quality and compute budget
++        MAX_ITERATIONS = 3
++        
++        # Track best solution based on test results
++        best_solution_patch = None
++        best_test_pass_rate = 0.0
++        best_test_output = ""
++        
++        safe_log(f"\n{'='*60}")
++        safe_log("Starting Test-Driven Development Workflow")
++        safe_log(f"{'='*60}\n")
++        safe_log(f"Language: {self.language}")
++        safe_log(f"Git Directory: {self.git_tempdir}")
++        safe_log(f"Max Iterations: {MAX_ITERATIONS}\n")
++        
++        # Step 1 & 2: Analyze problem and generate test scaffold
++        safe_log("\n--- Step 1-2: Analyzing problem and generating test scaffold ---\n")
++        
++        # Identify the function name from the problem statement
++        # Try to extract function name from problem description
++        function_name_match = re.search(r'(?:function|method|def)\s+`?(\w+)`?', self.problem_statement, re.IGNORECASE)
++        function_name = function_name_match.group(1) if function_name_match else "solution"
++        
++        safe_log(f"Identified function name: {function_name}\n")
++        
++        # Generate test scaffold instruction
++        test_scaffold_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++**IMPORTANT: Follow the Test-Driven Development (TDD) workflow below:**
++
++## Step 1: Analyze Problem and Identify Test Requirements
++Carefully analyze the problem statement and identify:
++- What function/method needs to be implemented
++- What are the expected inputs and outputs
++- What are the normal operation cases
++- What are the edge cases (boundary values, empty inputs, None/null values, etc.)
++- What error handling is needed (invalid parameters, missing fields, type mismatches)
++- Are there any language-specific patterns (e.g., export mode for pipeline handlers)
++
++## Step 2: Generate Comprehensive Test File
++Use the `test_scaffold` tool to generate a test file template with the following parameters:
++- language: "{self.language}"
++- function_name: "{function_name}"
++- test_scenarios: Include all relevant scenarios from: ["normal_case", "edge_case", "error_handling", "export_mode"]
++
++The test_scaffold tool will return test file content as a string.
++
++## Step 3: Write Test File to Repository
++Use the `editor` tool to write the test file to the repository:
++- For Python: create a file named `test_{function_name}.py` or `test_solution.py`
++- For JavaScript: create a file named `{function_name}.test.js` or `solution.test.js`
++- For Go: create a file named `{function_name}_test.go` or `solution_test.go`
++- For Rust: add tests to the solution file or create a tests module
++- For C++: create a file named `{function_name}_test.cpp` or `test_solution.cpp`
++- For Java: create a file named `{function_name}Test.java` or `SolutionTest.java`
++
++Make sure to use absolute paths within {self.git_tempdir}.
++
++## Step 4: Implement Initial Solution
++Implement the solution based on the problem requirements. Focus on:
++- Correct function signature matching the test expectations
++- Handling all identified test scenarios
++- Following language-specific conventions
++
++## Step 5: Run Tests
++After implementing the solution, run the tests using the `bash` tool with the appropriate test command:
++- Python: `pytest -rA --tb=long`
++- JavaScript: `npm run test`
++- Go: `go test ./...`
++- Rust: `cargo test -- --include-ignored`
++- C++: Use cmake and make as defined in the build process
++- Java: `./gradlew test`
++
++Run the test command in the directory: {self.git_tempdir}
++
++## Step 6-7: Refine Based on Test Failures
++If tests fail:
++1. Capture the test failure output
++2. Analyze the failures to understand what went wrong
++3. Refine the solution to fix the issues
++4. Re-run tests to verify fixes
++
++You can repeat this refinement process up to {MAX_ITERATIONS} times.
++
++## Step 8: Select Best Solution
++The best solution is the one with the highest test pass rate. If there are ties, prefer the solution with more comprehensive test coverage.
++
++---
++
++**Key Guidelines:**
++- Create tests BEFORE implementing the solution (TDD principle)
++- Test edge cases systematically: empty inputs, boundary values, None/null, invalid types
++- Use test failures as debugging information to improve your solution
++- Iterate on solutions based on test results
++- Document any assumptions you make about the problem requirements
++
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++"""
++        
++        # First iteration: Generate tests and initial solution
++        iteration = 0
++        test_output = ""
++        test_success = False
++        
++        while iteration < MAX_ITERATIONS + 1:  # +1 for initial attempt
++            safe_log(f"\n--- Iteration {iteration + 1}/{MAX_ITERATIONS + 1} ---\n")
++            
++            if iteration == 0:
++                # First iteration: generate tests and initial solution
++                instruction = test_scaffold_instruction
++            else:
++                # Subsequent iterations: refine based on test failures
++                instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+ {self.problem_statement}
+ </problem_description>
+ 
++**REFINEMENT ITERATION {iteration + 1}/{MAX_ITERATIONS}**
++
++The previous solution attempt had test failures. Please analyze the failures and refine the solution.
++
++## Previous Test Output:
++```
++{test_output}
++```
++
++## Instructions:
++1. Analyze the test failure output above to understand what went wrong
++2. Identify the specific issues (wrong logic, missing edge case handling, incorrect return values, etc.)
++3. Modify the solution to fix these issues
++4. Keep the test file unchanged (it correctly defines the expected behavior)
++5. After making changes, run the tests again to verify the fixes
++
++Run tests in directory: {self.git_tempdir}
++
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Call the agent with the instruction
++            safe_log(f"Sending instruction to agent (iteration {iteration + 1})...\n")
++            init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Get the current state of edits
++            safe_log("\nRetrieving current edits...\n")
++            current_edits = self.get_current_edits()
++            
++            # Step 5: Run tests
++            safe_log("\n--- Running Tests ---\n")
++            test_success, test_output = self.run_tests()
++            
++            if test_success:
++                safe_log("\n✓ ALL TESTS PASSED!\n")
++                safe_log(f"Test output:\n{test_output}\n")
++                
++                # Capture the current solution as the best
++                current_patch = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++                best_solution_patch = current_patch
++                best_test_pass_rate = 1.0
++                best_test_output = test_output
++                break  # Exit early on success
++            else:
++                safe_log(f"\n✗ Tests failed (iteration {iteration + 1})\n")
++                safe_log(f"Test output:\n{test_output}\n")
++                
++                # Calculate approximate pass rate from test output
++                # Try to extract pass/fail counts from pytest or other test frameworks
++                pass_count = 0
++                fail_count = 0
++                
++                # Parse pytest output
++                passed_match = re.search(r'(\d+)\s+passed', test_output, re.IGNORECASE)
++                failed_match = re.search(r'(\d+)\s+failed', test_output, re.IGNORECASE)
++                
++                if passed_match:
++                    pass_count = int(passed_match.group(1))
++                if failed_match:
++                    fail_count = int(failed_match.group(1))
++                
++                total_tests = pass_count + fail_count
++                if total_tests > 0:
++                    pass_rate = pass_count / total_tests
++                else:
++                    # If we can't parse, estimate based on whether any tests passed
++                    pass_rate = 0.1 if "PASSED" in test_output else 0.0
++                
++                safe_log(f"Estimated pass rate: {pass_rate:.1%} ({pass_count} passed, {fail_count} failed)\n")
++                
++                # Update best solution if this is better
++                if pass_rate > best_test_pass_rate:
++                    safe_log(f"New best solution found (pass rate: {pass_rate:.1%})\n")
++                    current_patch = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++                    best_solution_patch = current_patch
++                    best_test_pass_rate = pass_rate
++                    best_test_output = test_output
++                
++                # Check if we should continue iterating
++                if iteration < MAX_ITERATIONS:
++                    safe_log(f"\nContinuing to refinement iteration {iteration + 2}...\n")
++                else:
++                    safe_log(f"\nReached maximum iterations ({MAX_ITERATIONS}). Selecting best solution.\n")
++            
++            iteration += 1
++        
++        # Final summary
++        safe_log(f"\n{'='*60}")
++        safe_log("TDD Workflow Complete")
++        safe_log(f"{'='*60}")
++        safe_log(f"Final best solution test pass rate: {best_test_pass_rate:.1%}")
++        if best_test_pass_rate >= 1.0:
++            safe_log("Status: ALL TESTS PASSED ✓")
++        elif best_test_pass_rate > 0.0:
++            safe_log(f"Status: PARTIAL SUCCESS ({best_test_pass_rate:.1%} tests passed)")
++        else:
++            safe_log("Status: NO TESTS PASSED")
++        safe_log(f"\n")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..8c4cdbd
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,844 @@
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Code-generation tool that creates comprehensive test file templates for each supported programming language.\n
++This tool generates test file content that covers:\n
++* Normal operation cases\n
++* Edge cases (boundary values, empty inputs, etc.)\n
++* Error handling (invalid parameters, missing fields)\n
++* Language-specific patterns (e.g., export mode for pipeline handlers)\n
++\n
++The tool returns the test file content as a string to be written by the editor tool.\n
++Supported languages: python (pytest), javascript (Jest), go (go test), rust (cargo test), cpp (Google Test), java (JUnit).""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "Programming language (python, javascript, go, rust, cpp, java)"
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "Name of the function to test"
++                },
++                "test_scenarios": {
++                    "type": "array",
++                    "items": {
++                        "type": "string"
++                    },
++                    "description": "List of test scenarios to include (e.g., 'normal_case', 'edge_case', 'error_handling', 'export_mode')"
++                }
++            },
++            "required": ["language", "function_name"]
++        }
++    }
++
++def generate_python_tests(function_name: str, test_scenarios: list = None) -> str:
++    """Generate pytest-based test file template for Python."""
++    scenarios = test_scenarios or ["normal_case", "edge_case", "error_handling", "export_mode"]
++    
++    class_name = function_name.replace('_', ' ').title().replace(' ', '')
++    
++    test_content = f'''"""Test suite for {function_name} using pytest."""
++import pytest
++# TODO: Import the function to test from the solution file
++# from solution import {function_name}
++
++
++class Test{class_name}:
++    """Test cases for {function_name} function."""
++    
++    def setup_method(self):
++        """Set up test fixtures."""
++        # TODO: Initialize any required test fixtures
++        pass
++    
++    def teardown_method(self):
++        """Tear down test fixtures."""
++        # TODO: Clean up any test resources
++        pass
++    
++'''
++    
++    # Add test methods based on scenarios
++    if "normal_case" in scenarios:
++        test_content += f'''    def test_normal_case_basic(self):
++        """Test basic normal operation case."""
++        # TODO: Define input parameters for normal case
++        params = {{}}
++        records = []
++        
++        # TODO: Call the function and assert expected behavior
++        # result = {function_name}(params, records)
++        # assert result is not None
++        pass
++    
++    def test_normal_case_typical_input(self):
++        """Test normal operation with typical input values."""
++        # TODO: Define typical input parameters
++        params = {{}}
++        records = []
++        
++        # TODO: Call the function and verify output
++        # result = {function_name}(params, records)
++        # assert expected behavior
++        pass
++    
++'''
++    
++    if "edge_case" in scenarios:
++        test_content += f'''    def test_edge_case_empty_input(self):
++        """Test behavior with empty input."""
++        params = {{}}
++        records = []
++        
++        # TODO: Define expected behavior for empty input
++        # result = {function_name}(params, records)
++        # assert result == expected_value or raises appropriate exception
++        pass
++    
++    def test_edge_case_boundary_values(self):
++        """Test behavior with boundary value inputs."""
++        # TODO: Define boundary value test cases
++        params = {{}}
++        records = []
++        
++        # TODO: Test boundary conditions
++        # result = {function_name}(params, records)
++        # assert expected behavior at boundaries
++        pass
++    
++    def test_edge_case_none_values(self):
++        """Test behavior with None values."""
++        params = None
++        records = None
++        
++        # TODO: Define expected behavior for None inputs
++        # result = {function_name}(params, records)
++        # assert result == expected_value or raises appropriate exception
++        pass
++    
++'''
++    
++    if "error_handling" in scenarios:
++        test_content += f'''    def test_error_handling_invalid_params(self):
++        """Test error handling with invalid parameters."""
++        # TODO: Define invalid input parameters
++        params = {{"invalid": "value"}}
++        records = []
++        
++        # TODO: Verify appropriate error handling
++        # with pytest.raises(ValueError):
++        #     {function_name}(params, records)
++        pass
++    
++    def test_error_handling_missing_required_fields(self):
++        """Test error handling when required fields are missing."""
++        params = {{}}
++        records = []
++        
++        # TODO: Verify error handling for missing required fields
++        # with pytest.raises(KeyError):
++        #     {function_name}(params, records)
++        pass
++    
++    def test_error_handling_type_mismatch(self):
++        """Test error handling with type mismatches."""
++        # TODO: Define type mismatch test cases
++        params = {{"key": 123}}  # Wrong type
++        records = "not_a_list"  # Wrong type
++        
++        # TODO: Verify type validation
++        # with pytest.raises(TypeError):
++        #     {function_name}(params, records)
++        pass
++    
++'''
++    
++    if "export_mode" in scenarios:
++        test_content += f'''    def test_export_mode_basic(self):
++        """Test export mode functionality."""
++        params = {{"mode": "export"}}
++        records = []
++        
++        # TODO: Verify export mode behavior
++        # result = {function_name}(params, records)
++        # assert result contains export format data
++        # assert "data" in result
++        # assert "format" in result
++        pass
++    
++    def test_export_mode_with_data(self):
++        """Test export mode with actual data."""
++        params = {{"mode": "export"}}
++        # TODO: Define test records
++        records = []
++        
++        # TODO: Verify export mode processes data correctly
++        # result = {function_name}(params, records)
++        # assert result["data"] == expected_export_data
++        pass
++    
++'''
++    
++    # Add main block for running tests
++    test_content += f'''
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++    
++    return test_content
++
++
++def generate_javascript_tests(function_name: str, test_scenarios: list = None) -> str:
++    """Generate Jest-based test file template for JavaScript."""
++    scenarios = test_scenarios or ["normal_case", "edge_case", "error_handling", "export_mode"]
++    
++    # Convert function name to camelCase for JavaScript
++    js_function_name = function_name[0].lower() + function_name[1:] if function_name else function_name
++    
++    test_content = f'''/**
++ * Test suite for {function_name} using Jest.
++ */
++// TODO: Import the function to test from the solution file
++// const {{ {function_name} }} = require('./solution');
++
++describe('{function_name}', () => {{
++    // TODO: Set up any required test fixtures
++    beforeEach(() => {{
++        // Setup code
++    }});
++    
++    afterEach(() => {{
++        // Cleanup code
++    }});
++    
++'''
++    
++    if "normal_case" in scenarios:
++        test_content += f'''    describe('normal operation', () => {{
++        test('should handle basic normal case', () => {{
++            // TODO: Define input parameters for normal case
++            const params = {{}};
++            const records = [];
++            
++            // TODO: Call the function and assert expected behavior
++            // const result = {function_name}(params, records);
++            // expect(result).toBeDefined();
++        }});
++        
++        test('should handle typical input values', () => {{
++            // TODO: Define typical input parameters
++            const params = {{}};
++            const records = [];
++            
++            // TODO: Call the function and verify output
++            // const result = {function_name}(params, records);
++            // expect(result).toEqual(expectedValue);
++        }});
++    }});
++    
++'''
++    
++    if "edge_case" in scenarios:
++        test_content += f'''    describe('edge cases', () => {{
++        test('should handle empty input', () => {{
++            const params = {{}};
++            const records = [];
++            
++            // TODO: Define expected behavior for empty input
++            // const result = {function_name}(params, records);
++            // expect(result).toEqual(expectedValue);
++        }});
++        
++        test('should handle boundary values', () => {{
++            // TODO: Define boundary value test cases
++            const params = {{}};
++            const records = [];
++            
++            // TODO: Test boundary conditions
++            // const result = {function_name}(params, records);
++            // expect(result).toEqual(expectedValue);
++        }});
++        
++        test('should handle null/undefined values', () => {{
++            const params = null;
++            const records = undefined;
++            
++            // TODO: Define expected behavior for null/undefined inputs
++            // const result = {function_name}(params, records);
++            // expect(result).toEqual(expectedValue);
++        }});
++    }});
++    
++'''
++    
++    if "error_handling" in scenarios:
++        test_content += f'''    describe('error handling', () => {{
++        test('should handle invalid parameters', () => {{
++            // TODO: Define invalid input parameters
++            const params = {{ invalid: 'value' }};
++            const records = [];
++            
++            // TODO: Verify appropriate error handling
++            // expect(() => {function_name}(params, records)).toThrow();
++        }});
++        
++        test('should handle missing required fields', () => {{
++            const params = {{}};
++            const records = [];
++            
++            // TODO: Verify error handling for missing required fields
++            // expect(() => {function_name}(params, records)).toThrow();
++        }});
++        
++        test('should handle type mismatches', () => {{
++            // TODO: Define type mismatch test cases
++            const params = {{ key: 123 }};
++            const records = 'not_an_array';
++            
++            // TODO: Verify type validation
++            // expect(() => {function_name}(params, records)).toThrow();
++        }});
++    }});
++    
++'''
++    
++    if "export_mode" in scenarios:
++        test_content += f'''    describe('export mode', () => {{
++        test('should handle export mode basic', () => {{
++            const params = {{ mode: 'export' }};
++            const records = [];
++            
++            // TODO: Verify export mode behavior
++            // const result = {function_name}(params, records);
++            // expect(result).toHaveProperty('data');
++            // expect(result).toHaveProperty('format');
++        }});
++        
++        test('should handle export mode with data', () => {{
++            const params = {{ mode: 'export' }};
++            // TODO: Define test records
++            const records = [];
++            
++            // TODO: Verify export mode processes data correctly
++            // const result = {function_name}(params, records);
++            // expect(result.data).toEqual(expectedExportData);
++        }});
++    }});
++    
++'''
++    
++    test_content += '''}});
++'''
++    
++    return test_content
++
++
++def generate_go_tests(function_name: str, test_scenarios: list = None) -> str:
++    """Generate go test-based test file template for Go."""
++    scenarios = test_scenarios or ["normal_case", "edge_case", "error_handling", "export_mode"]
++    
++    # Convert function name to Go exported format (capitalize first letter)
++    go_function_name = function_name[0].upper() + function_name[1:] if function_name else function_name
++    
++    test_content = f'''package main
++
++import (
++    "testing"
++    // TODO: Import the function to test from the solution file
++    // "your_package"
++)
++
++// Test{go_function_name} runs tests for {function_name} function
++func Test{go_function_name}(t *testing.T) {{
++    tests := []struct {{
++        name     string
++        params   map[string]interface{{}}
++        records  []interface{{}}
++        wantErr  bool
++        want     interface{{}}
++    }}{{
++'''
++    
++    if "normal_case" in scenarios:
++        test_content += '''        {
++            name:    "normal case basic",
++            params:  map[string]interface{}{},
++            records: []interface{}{},
++            wantErr: false,
++            // want: expectedValue,
++        },
++        {
++            name:    "normal case typical input",
++            params:  map[string]interface{}{},
++            records: []interface{}{},
++            wantErr: false,
++            // want: expectedValue,
++        },
++'''
++    
++    if "edge_case" in scenarios:
++        test_content += '''        {
++            name:    "edge case empty input",
++            params:  map[string]interface{}{},
++            records: []interface{}{},
++            wantErr: false,
++            // want: expectedValue,
++        },
++        {
++            name:    "edge case boundary values",
++            params:  map[string]interface{}{},
++            records: []interface{}{},
++            wantErr: false,
++            // want: expectedValue,
++        },
++        {
++            name:    "edge case nil values",
++            params:  nil,
++            records: nil,
++            wantErr: true,
++        },
++'''
++    
++    if "error_handling" in scenarios:
++        test_content += '''        {
++            name:    "error handling invalid params",
++            params:  map[string]interface{}{"invalid": "value"},
++            records: []interface{}{},
++            wantErr: true,
++        },
++        {
++            name:    "error handling missing required fields",
++            params:  map[string]interface{}{},
++            records: []interface{}{},
++            wantErr: true,
++        },
++'''
++    
++    if "export_mode" in scenarios:
++        test_content += '''        {
++            name:    "export mode basic",
++            params:  map[string]interface{}{"mode": "export"},
++            records: []interface{}{},
++            wantErr: false,
++            // want: expectedExportResult,
++        },
++'''
++    
++    test_content += f'''    }}
++    
++    for _, tt := range tests {{
++        t.Run(tt.name, func(t *testing.T) {{
++            // TODO: Call the function and verify results
++            // got, err := {function_name}(tt.params, tt.records)
++            // if (err != nil) != tt.wantErr {{
++            //     t.Errorf("{function_name}() error = %v, wantErr %v", err, tt.wantErr)
++            //     return
++            // }}
++            // if !reflect.DeepEqual(got, tt.want) {{
++            //     t.Errorf("{function_name}() = %v, want %v", got, tt.want)
++            // }}
++        }})
++    }}
++}}
++'''
++    
++    return test_content
++
++
++def generate_rust_tests(function_name: str, test_scenarios: list = None) -> str:
++    """Generate cargo test-based test file template for Rust."""
++    scenarios = test_scenarios or ["normal_case", "edge_case", "error_handling", "export_mode"]
++    
++    # Convert function name to snake_case for Rust
++    rust_function_name = function_name.lower()
++    
++    test_content = '''#[cfg(test)]
++mod tests {
++    use super::*;
++    // TODO: Import the function to test from the solution file
++    // use crate::''' + rust_function_name + ''';
++
++'''
++    
++    if "normal_case" in scenarios:
++        test_content += f'''    #[test]
++    fn test_{rust_function_name}_normal_case_basic() {{
++        // TODO: Define input parameters for normal case
++        let params = std::collections::HashMap::new();
++        let records: Vec<String> = vec![];
++        
++        // TODO: Call the function and assert expected behavior
++        // let result = {function_name}(params, records);
++        // assert!(result.is_ok());
++    }}
++
++    #[test]
++    fn test_{rust_function_name}_normal_case_typical() {{
++        // TODO: Define typical input parameters
++        let params = std::collections::HashMap::new();
++        let records: Vec<String> = vec![];
++        
++        // TODO: Call the function and verify output
++        // let result = {function_name}(params, records);
++        // assert_eq!(result, expected_value);
++    }}
++
++'''
++    
++    if "edge_case" in scenarios:
++        test_content += f'''    #[test]
++    fn test_{rust_function_name}_edge_case_empty() {{
++        let params = std::collections::HashMap::new();
++        let records: Vec<String> = vec![];
++        
++        // TODO: Define expected behavior for empty input
++        // let result = {function_name}(params, records);
++        // assert_eq!(result, expected_value);
++    }}
++
++    #[test]
++    fn test_{rust_function_name}_edge_case_boundary() {{
++        // TODO: Define boundary value test cases
++        let params = std::collections::HashMap::new();
++        let records: Vec<String> = vec![];
++        
++        // TODO: Test boundary conditions
++        // let result = {function_name}(params, records);
++        // assert_eq!(result, expected_value);
++    }}
++
++'''
++    
++    if "error_handling" in scenarios:
++        test_content += f'''    #[test]
++    fn test_{rust_function_name}_error_invalid_params() {{
++        // TODO: Define invalid input parameters
++        let mut params = std::collections::HashMap::new();
++        params.insert("invalid".to_string(), "value".to_string());
++        let records: Vec<String> = vec![];
++        
++        // TODO: Verify appropriate error handling
++        // let result = {function_name}(params, records);
++        // assert!(result.is_err());
++    }}
++
++'''
++    
++    if "export_mode" in scenarios:
++        test_content += f'''    #[test]
++    fn test_{rust_function_name}_export_mode() {{
++        let mut params = std::collections::HashMap::new();
++        params.insert("mode".to_string(), "export".to_string());
++        let records: Vec<String> = vec![];
++        
++        // TODO: Verify export mode behavior
++        // let result = {function_name}(params, records);
++        // assert!(result.is_ok());
++    }}
++
++'''
++    
++    test_content += '''}}
++'''
++    
++    return test_content
++
++
++def generate_cpp_tests(function_name: str, test_scenarios: list = None) -> str:
++    """Generate Google Test-based test file template for C++."""
++    scenarios = test_scenarios or ["normal_case", "edge_case", "error_handling", "export_mode"]
++    
++    # Convert function name to PascalCase for C++ test class
++    cpp_class_name = function_name[0].upper() + function_name[1:] if function_name else function_name
++    # Convert to snake_case for test names
++    cpp_function_name = function_name.lower()
++    
++    test_content = f'''#include <gtest/gtest.h>
++// TODO: Include the header file for the function to test
++// #include "solution.h"
++
++// Test fixture for {function_name} tests
++class {cpp_class_name}Test : public ::testing::Test {{
++protected:
++    void SetUp() override {{
++        // TODO: Set up test fixtures
++    }}
++    
++    void TearDown() override {{
++        // TODO: Clean up test resources
++    }}
++}};
++
++'''
++    
++    if "normal_case" in scenarios:
++        test_content += f'''TEST_F({cpp_class_name}Test, NormalCaseBasic) {{
++    // TODO: Define input parameters for normal case
++    // auto params = ...;
++    // auto records = ...;
++    
++    // TODO: Call the function and assert expected behavior
++    // auto result = {function_name}(params, records);
++    // EXPECT_NE(result, nullptr);
++}}
++
++TEST_F({cpp_class_name}Test, NormalCaseTypical) {{
++    // TODO: Define typical input parameters
++    // auto params = ...;
++    // auto records = ...;
++    
++    // TODO: Call the function and verify output
++    // auto result = {function_name}(params, records);
++    // EXPECT_EQ(result, expected_value);
++}}
++
++'''
++    
++    if "edge_case" in scenarios:
++        test_content += f'''TEST_F({cpp_class_name}Test, EdgeCaseEmpty) {{
++    // TODO: Define empty input test case
++    // auto params = ...;
++    // auto records = ...;
++    
++    // TODO: Define expected behavior for empty input
++    // auto result = {function_name}(params, records);
++    // EXPECT_EQ(result, expected_value);
++}}
++
++TEST_F({cpp_class_name}Test, EdgeCaseBoundary) {{
++    // TODO: Define boundary value test case
++    // auto params = ...;
++    // auto records = ...;
++    
++    // TODO: Test boundary conditions
++    // auto result = {function_name}(params, records);
++    // EXPECT_EQ(result, expected_value);
++}}
++
++'''
++    
++    if "error_handling" in scenarios:
++        test_content += f'''TEST_F({cpp_class_name}Test, ErrorHandlingInvalidParams) {{
++    // TODO: Define invalid input parameters
++    // auto params = ...;
++    // auto records = ...;
++    
++    // TODO: Verify appropriate error handling
++    // EXPECT_THROW({function_name}(params, records), std::exception);
++}}
++
++'''
++    
++    if "export_mode" in scenarios:
++        test_content += f'''TEST_F({cpp_class_name}Test, ExportMode) {{
++    // TODO: Define export mode test case
++    // auto params = ...;
++    // auto records = ...;
++    
++    // TODO: Verify export mode behavior
++    // auto result = {function_name}(params, records);
++    // EXPECT_TRUE(result.has_property("data"));
++}}
++
++'''
++    
++    return test_content
++
++
++def generate_java_tests(function_name: str, test_scenarios: list = None) -> str:
++    """Generate JUnit-based test file template for Java."""
++    scenarios = test_scenarios or ["normal_case", "edge_case", "error_handling", "export_mode"]
++    
++    # Convert function name to PascalCase for Java class name
++    java_class_name = function_name[0].upper() + function_name[1:] if function_name else function_name
++    # Convert to camelCase for method names
++    java_method_name = function_name[0].lower() + function_name[1:] if function_name else function_name
++    
++    test_content = f'''import org.junit.jupiter.api.*;
++import static org.junit.jupiter.api.Assertions.*;
++// TODO: Import the class/method to test
++// import com.example.Solution;
++
++@DisplayName("Tests for {function_name}")
++class {java_class_name}Test {{
++
++    @BeforeEach
++    void setUp() {{
++        // TODO: Set up test fixtures
++    }}
++
++    @AfterEach
++    void tearDown() {{
++        // TODO: Clean up test resources
++    }}
++
++'''
++    
++    if "normal_case" in scenarios:
++        test_content += f'''    @Test
++    @DisplayName("Normal case - basic operation")
++    void testNormalCaseBasic() {{
++        // TODO: Define input parameters for normal case
++        // Map<String, Object> params = new HashMap<>();
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Call the function and assert expected behavior
++        // Object result = Solution.{function_name}(params, records);
++        // assertNotNull(result);
++    }}
++
++    @Test
++    @DisplayName("Normal case - typical input")
++    void testNormalCaseTypical() {{
++        // TODO: Define typical input parameters
++        // Map<String, Object> params = new HashMap<>();
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Call the function and verify output
++        // Object result = Solution.{function_name}(params, records);
++        // assertEquals(expectedValue, result);
++    }}
++
++'''
++    
++    if "edge_case" in scenarios:
++        test_content += f'''    @Test
++    @DisplayName("Edge case - empty input")
++    void testEdgeCaseEmpty() {{
++        // TODO: Define empty input test case
++        // Map<String, Object> params = new HashMap<>();
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Define expected behavior for empty input
++        // Object result = Solution.{function_name}(params, records);
++        // assertEquals(expectedValue, result);
++    }}
++
++    @Test
++    @DisplayName("Edge case - boundary values")
++    void testEdgeCaseBoundary() {{
++        // TODO: Define boundary value test case
++        // Map<String, Object> params = new HashMap<>();
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Test boundary conditions
++        // Object result = Solution.{function_name}(params, records);
++        // assertEquals(expectedValue, result);
++    }}
++
++    @Test
++    @DisplayName("Edge case - null values")
++    void testEdgeCaseNull() {{
++        // TODO: Define null value test case
++        // Map<String, Object> params = null;
++        // List<Object> records = null;
++        
++        // TODO: Define expected behavior for null inputs
++        // Object result = Solution.{function_name}(params, records);
++        // assertEquals(expectedValue, result);
++    }}
++
++'''
++    
++    if "error_handling" in scenarios:
++        test_content += f'''    @Test
++    @DisplayName("Error handling - invalid parameters")
++    void testErrorHandlingInvalidParams() {{
++        // TODO: Define invalid input parameters
++        // Map<String, Object> params = new HashMap<>();
++        // params.put("invalid", "value");
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Verify appropriate error handling
++        // assertThrows(Exception.class, () -> Solution.{function_name}(params, records));
++    }}
++
++    @Test
++    @DisplayName("Error handling - missing required fields")
++    void testErrorHandlingMissingFields() {{
++        // TODO: Define missing fields test case
++        // Map<String, Object> params = new HashMap<>();
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Verify error handling for missing required fields
++        // assertThrows(Exception.class, () -> Solution.{function_name}(params, records));
++    }}
++
++'''
++    
++    if "export_mode" in scenarios:
++        test_content += f'''    @Test
++    @DisplayName("Export mode - basic")
++    void testExportModeBasic() {{
++        // TODO: Define export mode test case
++        // Map<String, Object> params = new HashMap<>();
++        // params.put("mode", "export");
++        // List<Object> records = new ArrayList<>();
++        
++        // TODO: Verify export mode behavior
++        // Object result = Solution.{function_name}(params, records);
++        // assertNotNull(result);
++        // assertTrue(result instanceof Map);
++        // Map<?, ?> resultMap = (Map<?, ?>) result;
++        // assertTrue(resultMap.containsKey("data"));
++        // assertTrue(resultMap.containsKey("format"));
++    }}
++
++'''
++    
++    test_content += '''}}
++'''
++    
++    return test_content
++
++
++def tool_function(language: str, function_name: str, test_scenarios: list = None) -> str:
++    """
++    Main tool function that generates test file templates for different languages.
++    
++    Args:
++        language: Programming language (python, javascript, go, rust, cpp, java)
++        function_name: Name of the function to test
++        test_scenarios: List of test scenarios to include (optional)
++    
++    Returns:
++        Test file content as a string
++    """
++    try:
++        # Validate inputs
++        if not language or not isinstance(language, str):
++            raise ValueError("language must be a non-empty string")
++        
++        if not function_name or not isinstance(function_name, str):
++            raise ValueError("function_name must be a non-empty string")
++        
++        language = language.lower()
++        
++        # Generate test content based on language
++        if language == "python":
++            test_content = generate_python_tests(function_name, test_scenarios)
++        elif language == "javascript":
++            test_content = generate_javascript_tests(function_name, test_scenarios)
++        elif language == "go":
++            test_content = generate_go_tests(function_name, test_scenarios)
++        elif language == "rust":
++            test_content = generate_rust_tests(function_name, test_scenarios)
++        elif language == "cpp":
++            test_content = generate_cpp_tests(function_name, test_scenarios)
++        elif language == "java":
++            test_content = generate_java_tests(function_name, test_scenarios)
++        else:
++            raise ValueError(f"Unsupported language: {language}. Supported languages are: python, javascript, go, rust, cpp, java")
++        
++        return test_content
++    
++    except Exception as e:
++        return f"Error generating test scaffold: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    result = tool_function("python", "get_status", ["normal_case", "edge_case", "error_handling", "export_mode"])
++    print(result)

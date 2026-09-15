@@ -1,0 +1,583 @@
+diff --git a/dispatch_lookup.py b/dispatch_lookup.py
+new file mode 100644
+index 0000000..721bc12
+--- /dev/null
++++ b/dispatch_lookup.py
+@@ -0,0 +1,70 @@
++"""
++dispatch_lookup module.
++
++Provides a function to look up items by id from a data structure.
++"""
++
++
++def dispatch_lookup(params, DATA):
++    """
++    Return {id: value} for params['id'] from DATA.
++    
++    Supports:
++    - Dict DATA: returns {id: DATA[id]} if found
++    - List DATA: returns the dict item where item['id'] matches
++    - Mode-based behavior: mode='export' or mode='list' returns all items
++    - Graceful error handling for invalid inputs
++    
++    Args:
++        params: Dictionary containing request parameters (should have 'id' key)
++        DATA: Data structure to search (dict or list of dicts)
++    
++    Returns:
++        Dictionary with {id: value} if found in dict DATA,
++        the matching dict item if found in list DATA,
++        empty dict otherwise (never None or error)
++    """
++    # Handle None or invalid params
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Handle None DATA
++    if DATA is None:
++        return {}
++    
++    # Check for mode-based behavior (export/list returns all items)
++    mode = params.get('mode')
++    if mode in ['export', 'list']:
++        if isinstance(DATA, (dict, list)):
++            return DATA
++        return {}
++    
++    # Get the id from params
++    item_id = params.get('id')
++    
++    # If no id provided and not in export/list mode, return empty dict
++    if item_id is None:
++        return {}
++    
++    # Handle unhashable id types (like list, dict)
++    try:
++        hash(item_id)
++    except TypeError:
++        return {}
++    
++    # Handle dict DATA - direct key lookup
++    if isinstance(DATA, dict):
++        if item_id in DATA:
++            return {item_id: DATA[item_id]}
++        return {}
++    
++    # Handle list DATA - search for item with matching 'id' field
++    if isinstance(DATA, list):
++        for item in DATA:
++            if isinstance(item, dict):
++                if item.get('id') == item_id:
++                    return item
++        return {}
++    
++    # DATA is neither dict nor list - return empty dict
++    return {}
+diff --git a/test_dispatch_lookup.py b/test_dispatch_lookup.py
+new file mode 100644
+index 0000000..22b50bc
+--- /dev/null
++++ b/test_dispatch_lookup.py
+@@ -0,0 +1,501 @@
++"""
++Test cases for dispatch_lookup function.
++
++Tests cover:
++1. Normal cases - standard lookups
++2. Edge cases - empty inputs, boundary values
++3. Alternative input patterns
++4. Implicit requirements - error handling, missing params, mode-based behavior
++5. API patterns - export mode, list mode, fallback behaviors
++"""
++
++import pytest
++
++
++class TestDispatchLookupNormalCases:
++    """Test standard usage scenarios."""
++    
++    def test_lookup_existing_id_in_dict_data(self):
++        """Test lookup when DATA is a dict with existing id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'user1': 'Alice', 'user2': 'Bob'}
++        params = {'id': 'user1'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'user1': 'Alice'}
++    
++    def test_lookup_existing_id_in_list_of_dicts(self):
++        """Test lookup when DATA is a list of dicts with id field."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [
++            {'id': 'user1', 'name': 'Alice'},
++            {'id': 'user2', 'name': 'Bob'}
++        ]
++        params = {'id': 'user2'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'id': 'user2', 'name': 'Bob'}
++    
++    def test_lookup_numeric_id(self):
++        """Test lookup with numeric id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {1: 'one', 2: 'two', 3: 'three'}
++        params = {'id': 2}
++        result = dispatch_lookup(params, DATA)
++        assert result == {2: 'two'}
++    
++    def test_lookup_string_value(self):
++        """Test lookup returning string value."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key1': 'value1', 'key2': 'value2'}
++        params = {'id': 'key1'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'key1': 'value1'}
++    
++    def test_lookup_dict_value(self):
++        """Test lookup returning dict value."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'config': {'setting': 'value'}}
++        params = {'id': 'config'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'config': {'setting': 'value'}}
++
++
++class TestDispatchLookupEdgeCases:
++    """Test edge cases and boundary conditions."""
++    
++    def test_empty_data_dict(self):
++        """Test lookup when DATA is empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {}
++        params = {'id': 'nonexistent'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_empty_data_list(self):
++        """Test lookup when DATA is empty list."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = []
++        params = {'id': 'nonexistent'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_nonexistent_id_in_dict(self):
++        """Test lookup when id doesn't exist in dict DATA."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'a': 1, 'b': 2}
++        params = {'id': 'c'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_nonexistent_id_in_list(self):
++        """Test lookup when id doesn't exist in list DATA."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [{'id': 'a'}, {'id': 'b'}]
++        params = {'id': 'c'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_none_value_in_data(self):
++        """Test lookup when value is None."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': None}
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'key': None}
++    
++    def test_empty_string_id(self):
++        """Test lookup with empty string id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'': 'empty_key_value'}
++        params = {'id': ''}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'': 'empty_key_value'}
++    
++    def test_zero_as_id(self):
++        """Test lookup with 0 as id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {0: 'zero_value', 1: 'one_value'}
++        params = {'id': 0}
++        result = dispatch_lookup(params, DATA)
++        assert result == {0: 'zero_value'}
++    
++    def test_false_as_id(self):
++        """Test lookup with False as id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {False: 'false_value', True: 'true_value'}
++        params = {'id': False}
++        result = dispatch_lookup(params, DATA)
++        assert result == {False: 'false_value'}
++
++
++class TestDispatchLookupAlternativePatterns:
++    """Test alternative input patterns and parameter combinations."""
++    
++    def test_params_with_extra_keys(self):
++        """Test lookup when params has extra keys besides 'id'."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'user1': 'Alice'}
++        params = {'id': 'user1', 'extra': 'ignored', 'another': 'also_ignored'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'user1': 'Alice'}
++    
++    def test_list_data_with_extra_fields(self):
++        """Test lookup in list data with multiple fields."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [
++            {'id': '1', 'name': 'First', 'value': 100},
++            {'id': '2', 'name': 'Second', 'value': 200}
++        ]
++        params = {'id': '1'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'id': '1', 'name': 'First', 'value': 100}
++    
++    def test_nested_data_structure(self):
++        """Test lookup in nested data structure."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {
++            'level1': {
++                'level2': 'deep_value'
++            }
++        }
++        params = {'id': 'level1'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'level1': {'level2': 'deep_value'}}
++    
++    def test_mixed_type_ids_in_list(self):
++        """Test lookup with mixed type ids in list data."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [
++            {'id': 'string_id', 'value': 'str'},
++            {'id': 123, 'value': 'num'},
++            {'id': 'another', 'value': 'str2'}
++        ]
++        params = {'id': 123}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'id': 123, 'value': 'num'}
++
++
++class TestDispatchLookupErrorHandling:
++    """Test error handling for invalid inputs."""
++    
++    def test_missing_id_in_params(self):
++        """Test behavior when 'id' key is missing from params."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = {}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_params_is_none(self):
++        """Test behavior when params is None."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = None
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_data_is_none(self):
++        """Test behavior when DATA is None."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = None
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_params_not_dict(self):
++        """Test behavior when params is not a dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = "not_a_dict"
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_data_not_dict_or_list(self):
++        """Test behavior when DATA is neither dict nor list."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = "not_a_collection"
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_unhashable_id_type(self):
++        """Test behavior with unhashable id type (like list)."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = {'id': ['unhashable']}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_list_data_without_id_field(self):
++        """Test lookup in list where items don't have 'id' field."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [
++            {'name': 'item1', 'value': 1},
++            {'name': 'item2', 'value': 2}
++        ]
++        params = {'id': 'item1'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++
++
++class TestDispatchLookupSpecialCases:
++    """Test special cases and potential implicit requirements."""
++    
++    def test_duplicate_ids_in_list(self):
++        """Test behavior when list has duplicate ids (should return first match)."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [
++            {'id': 'dup', 'value': 'first'},
++            {'id': 'dup', 'value': 'second'}
++        ]
++        params = {'id': 'dup'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'id': 'dup', 'value': 'first'}
++    
++    def test_case_sensitive_lookup(self):
++        """Test that lookup is case-sensitive."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'Key': 'uppercase', 'key': 'lowercase'}
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'key': 'lowercase'}
++    
++    def test_unicode_id(self):
++        """Test lookup with unicode id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'日本語': 'japanese_value', '中文': 'chinese_value'}
++        params = {'id': '日本語'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'日本語': 'japanese_value'}
++    
++    def test_special_characters_in_id(self):
++        """Test lookup with special characters in id."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key-with-dash': 'dash_value', 'key_with_underscore': 'underscore_value'}
++        params = {'id': 'key-with-dash'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {'key-with-dash': 'dash_value'}
++
++
++# =============================================================================
++# IMPLICIT REQUIREMENT TESTS
++# Tests for mode-based behavior, fallback behaviors, and API patterns
++# =============================================================================
++
++
++class TestDispatchLookupModeBasedBehavior:
++    """Test mode-based behavior (export, list, etc.)."""
++    
++    def test_mode_export_returns_all_items_from_dict(self):
++        """Test that mode='export' returns all items from dict DATA."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'user1': 'Alice', 'user2': 'Bob'}
++        params = {'mode': 'export'}
++        result = dispatch_lookup(params, DATA)
++        # Should return all items when mode is export
++        assert result == DATA
++    
++    def test_mode_export_returns_all_items_from_list(self):
++        """Test that mode='export' returns all items from list DATA."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = [
++            {'id': 'user1', 'name': 'Alice'},
++            {'id': 'user2', 'name': 'Bob'}
++        ]
++        params = {'mode': 'export'}
++        result = dispatch_lookup(params, DATA)
++        # Should return all items when mode is export
++        assert result == DATA
++    
++    def test_mode_list_returns_all_items(self):
++        """Test that mode='list' returns all items."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'a': 1, 'b': 2, 'c': 3}
++        params = {'mode': 'list'}
++        result = dispatch_lookup(params, DATA)
++        assert result == DATA
++    
++    def test_mode_export_with_empty_data(self):
++        """Test mode='export' with empty data returns empty collection."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {}
++        params = {'mode': 'export'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_mode_export_overrides_missing_id(self):
++        """Test that mode='export' works even without id parameter."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'user1': 'Alice', 'user2': 'Bob'}
++        params = {'mode': 'export'}  # No id provided
++        result = dispatch_lookup(params, DATA)
++        assert result == DATA
++
++
++class TestDispatchLookupFallbackBehavior:
++    """Test fallback behaviors when parameters are missing or invalid."""
++    
++    def test_no_id_no_mode_returns_empty_dict(self):
++        """Test that missing id and mode returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = {}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_invalid_mode_falls_back_to_default(self):
++        """Test that invalid mode falls back to default behavior."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = {'mode': 'invalid_mode'}
++        result = dispatch_lookup(params, DATA)
++        # Should return empty since no id provided and mode is invalid
++        assert result == {}
++    
++    def test_none_params_returns_empty_dict(self):
++        """Test that None params returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = None
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_none_data_returns_empty_dict(self):
++        """Test that None DATA returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = None
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++
++
++class TestDispatchLookupEmptyResultHandling:
++    """Test that empty results are handled correctly."""
++    
++    def test_nonexistent_id_returns_empty_dict_not_none(self):
++        """Test that nonexistent id returns empty dict, not None."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'a': 1}
++        params = {'id': 'nonexistent'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++        assert result is not None
++    
++    def test_empty_data_returns_empty_dict_not_none(self):
++        """Test that empty DATA returns empty dict, not None."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {}
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++        assert result is not None
++    
++    def test_empty_list_data_returns_empty_dict_not_none(self):
++        """Test that empty list DATA returns empty dict, not None."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = []
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++        assert result is not None
++
++
++class TestDispatchLookupMalformedInputHandling:
++    """Test handling of malformed or unexpected input structures."""
++    
++    def test_params_with_wrong_type_returns_empty_dict(self):
++        """Test that params with wrong type (string) returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = "not_a_dict"
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_params_list_type_returns_empty_dict(self):
++        """Test that params as list returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = ['id', 'key']
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_data_with_wrong_type_returns_empty_dict(self):
++        """Test that DATA with wrong type (string) returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = "not_a_collection"
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_data_integer_type_returns_empty_dict(self):
++        """Test that DATA as integer returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = 42
++        params = {'id': 'key'}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_unhashable_id_returns_empty_dict(self):
++        """Test that unhashable id (list) returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = {'id': ['unhashable', 'type']}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++    
++    def test_dict_as_id_returns_empty_dict(self):
++        """Test that dict as id returns empty dict."""
++        from dispatch_lookup import dispatch_lookup
++        
++        DATA = {'key': 'value'}
++        params = {'id': {'nested': 'dict'}}
++        result = dispatch_lookup(params, DATA)
++        assert result == {}
++
++
++if __name__ == '__main__':
++    pytest.main([__file__, '-v'])

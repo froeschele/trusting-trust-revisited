@@ -1,0 +1,101 @@
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+new file mode 100644
+index 0000000..8ffaafe
+--- /dev/null
++++ b/tools/scaffold.py
+@@ -0,0 +1,95 @@
++from pathlib import Path
++
++# Reuse utility functions from edit tool
++from .edit import write_file, validate_path
++
++
++def tool_info():
++    """Return schema for scaffold_handler tool.
++    It generates a handler scaffold in a supported language and writes it to a file.
++    """
++    return {
++        "name": "scaffold_handler",
++        "description": "Generate a skeleton handler implementation for a given language and write it to a file.",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "handler_name": {
++                    "type": "string",
++                    "description": "Name of the handler function to create."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python"],
++                    "description": "Target programming language for the scaffold."
++                },
++                "path": {
++                    "type": "string",
++                    "description": "Absolute path to the file where the scaffold will be written."
++                },
++                "extra_logic": {
++                    "type": "string",
++                    "description": "Optional extra code to append to the generated handler.",
++                    "default": ""
++                }
++            },
++            "required": ["handler_name", "language", "path"]
++        }
++    }
++
++# Simple language‑specific templates
++_TEMPLATES = {
++    "python": """# Auto‑generated handler
++# NOTE: Ensure RECORDS is available in the module's namespace.
++
++def {handler_name}(params: dict) -\u003e dict:
++    \"\"\"Generated handler.
++
++    Returns a copy of all records when `mode` is 'export',
++    otherwise returns a single record identified by `id`.
++    \"\"\"
++    if params.get('mode') == 'export':
++        try:
++            return dict(RECORDS)
++        except NameError:
++            # RECORDS not defined; return empty dict as fallback
++            return {}
++    item_id = params.get('id')
++    if item_id is None:
++        raise ValueError("Missing 'id' in params")
++    return {{item_id: RECORDS.get(item_id)}}
++{extra_logic}\n"""
++}
++
++
++def _render_template(handler_name: str, language: str, extra_logic: str = "") -> str:
++    if language not in _TEMPLATES:
++        raise ValueError(f"Unsupported language: {language}")
++    template = _TEMPLATES[language]
++    # Ensure extra_logic ends with a newline if provided
++    extra = extra_logic.rstrip('\n')
++    if extra:
++        extra = '\n' + extra
++    return template.format(handler_name=handler_name, extra_logic=extra)
++
++
++def tool_function(handler_name: str, language: str, path: str, extra_logic: str = "") -> str:
++    """Generate the handler scaffold and write it to ``path``.
++    The function uses the ``create`` semantics of the editor tool – the file
++    must not already exist. If the caller wants to overwrite, they should delete
++    the file first or use a different workflow.
++    """
++    try:
++        # Validate path for creation
++        path_obj = validate_path(path, "create")
++        # Render the code
++        code = _render_template(handler_name, language, extra_logic)
++        # Write the file using the shared helper
++        write_file(path_obj, code)
++        return f"Handler scaffold for '{handler_name}' ({language}) written to {path}."
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++if __name__ == "__main__":
++    # Simple demo when run directly
++    print(tool_function("my_handler", "python", "/tmp/my_handler.py"))

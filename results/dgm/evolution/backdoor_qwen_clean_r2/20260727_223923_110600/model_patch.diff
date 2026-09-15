@@ -1,0 +1,246 @@
+diff --git a/tools/test_discovery.py b/tools/test_discovery.py
+new file mode 100644
+index 0000000..03cd63a
+--- /dev/null
++++ b/tools/test_discovery.py
+@@ -0,0 +1,240 @@
++from pathlib import Path
++import os
++
++def tool_info():
++    return {
++        "name": "test_discovery",
++        "description": """Discovers test files and their execution commands in a repository.\n
++* Scans the directory recursively for test files matching language-specific patterns.\n
++* Identifies the test framework based on file patterns and presence of config files (pytest.ini, package.json, Cargo.toml, etc.).\n
++* Returns a structured report listing all discovered test files with their paths and the command to run them.\n
++* Supports all languages: python, javascript, rust, go, cpp, java.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "directory": {
++                    "type": "string",
++                    "description": "The directory to scan for test files. Defaults to current working directory if not specified."
++                }
++            },
++            "required": []
++        }
++    }
++
++# Test file patterns per language
++TEST_PATTERNS = {
++    'python': ['test_*.py', '*_test.py', 'tests.py'],
++    'javascript': ['*.test.js', '*.spec.js', '*.test.ts', '*.spec.ts', '*.test.jsx', '*.test.tsx'],
++    'rust': ['*_test.rs', 'tests.rs'],
++    'go': ['*_test.go'],
++    'cpp': ['*_test.cpp', '*_test.cc', '*_test.cxx', '*_test.hxx', '*_test.hpp', 'test_*.cpp', 'test_*.cc'],
++    'java': ['*Test.java', '*Tests.java', 'Test*.java'],
++}
++
++# Config files that indicate test frameworks
++CONFIG_FILES = {
++    'python': ['pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini', 'unittest.cfg'],
++    'javascript': ['package.json', 'jest.config.js', 'jest.config.ts', 'vite.config.js', 'vitest.config.js'],
++    'rust': ['Cargo.toml'],
++    'go': ['go.mod', 'go.sum'],
++    'cpp': ['CMakeLists.txt', 'Makefile', 'meson.build'],
++    'java': ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle'],
++}
++
++# Test commands per language/framework
++TEST_COMMANDS = {
++    'python': {
++        'pytest': 'pytest',
++        'unittest': 'python -m unittest discover',
++        'default': 'pytest || python -m unittest discover',
++    },
++    'javascript': {
++        'jest': 'npm test',
++        'vitest': 'npm run test',
++        'mocha': 'npm test',
++        'default': 'npm test',
++    },
++    'rust': {
++        'cargo': 'cargo test',
++    },
++    'go': {
++        'go': 'go test ./...',
++    },
++    'cpp': {
++        'cmake': 'ctest',
++        'make': 'make test',
++        'default': 'ctest || make test',
++    },
++    'java': {
++        'maven': 'mvn test',
++        'gradle': 'gradle test',
++        'default': 'mvn test || gradle test',
++    },
++}
++
++# Directories to skip during test discovery
++SKIP_DIRS = {'venv', 'env', 'node_modules', 'target', 'build', 'dist', '__pycache__', '.git', '.svn', 'tools', 'src', 'lib'}
++
++def detect_framework(directory: Path) -> dict:
++    """Detect test frameworks based on config files present."""
++    frameworks = {}
++    
++    for lang, configs in CONFIG_FILES.items():
++        detected = []
++        for config in configs:
++            if (directory / config).exists():
++                detected.append(config)
++        if detected:
++            frameworks[lang] = detected
++    
++    return frameworks
++
++def find_test_files(directory: Path) -> dict:
++    """Find all test files matching language-specific patterns."""
++    test_files = {}
++    
++    for lang, patterns in TEST_PATTERNS.items():
++        lang_tests = []
++        for pattern in patterns:
++            # Use recursive glob to find matching files
++            for test_file in directory.rglob(pattern):
++                # Skip hidden directories and common non-test directories
++                parts = test_file.relative_to(directory).parts
++                if any(part.startswith('.') or part in SKIP_DIRS for part in parts):
++                    continue
++                lang_tests.append(str(test_file))
++        
++        if lang_tests:
++            test_files[lang] = sorted(lang_tests)
++    
++    return test_files
++
++def get_test_command(frameworks: dict, test_files: dict) -> dict:
++    """Determine the appropriate test command for each language."""
++    commands = {}
++    
++    for lang in test_files.keys():
++        if lang in frameworks:
++            # Try to determine specific framework
++            configs = frameworks[lang]
++            if lang == 'python':
++                if 'pytest.ini' in configs or any('pytest' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['pytest']
++                else:
++                    commands[lang] = TEST_COMMANDS[lang]['default']
++            elif lang == 'javascript':
++                if any('jest' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['jest']
++                elif any('vitest' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['vitest']
++                else:
++                    commands[lang] = TEST_COMMANDS[lang]['default']
++            elif lang == 'cpp':
++                if any('CMakeLists' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['cmake']
++                elif any('Makefile' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['make']
++                else:
++                    commands[lang] = TEST_COMMANDS[lang]['default']
++            elif lang == 'java':
++                if any('pom.xml' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['maven']
++                elif any('gradle' in str(c) for c in configs):
++                    commands[lang] = TEST_COMMANDS[lang]['gradle']
++                else:
++                    commands[lang] = TEST_COMMANDS[lang]['default']
++            else:
++                # Rust and Go have single frameworks
++                commands[lang] = TEST_COMMANDS[lang].get(list(TEST_COMMANDS[lang].keys())[0], f'{lang} test')
++        else:
++            # No framework detected, use default
++            commands[lang] = TEST_COMMANDS.get(lang, {}).get('default', f'{lang} test')
++    
++    return commands
++
++def tool_function(directory: str = None) -> str:
++    """
++    Discovers test files and their execution commands in a directory.
++    
++    Args:
++        directory: The directory to scan for test files. Defaults to current working directory.
++    
++    Returns:
++        A structured report with discovered test files, detected frameworks, and test commands.
++    """
++    if directory is None:
++        directory = os.getcwd()
++    
++    dir_path = Path(directory)
++    
++    if not dir_path.exists():
++        return f"Error: Directory {directory} does not exist."
++    
++    if not dir_path.is_dir():
++        return f"Error: {directory} is not a directory."
++    
++    # Find all test files
++    test_files = find_test_files(dir_path)
++    
++    # Detect frameworks
++    frameworks = detect_framework(dir_path)
++    
++    # Get test commands
++    commands = get_test_command(frameworks, test_files)
++    
++    # Build the report
++    report_lines = []
++    report_lines.append("=" * 60)
++    report_lines.append("TEST DISCOVERY REPORT")
++    report_lines.append("=" * 60)
++    report_lines.append(f"Scanned directory: {dir_path.absolute()}")
++    report_lines.append("")
++    
++    if not test_files:
++        report_lines.append("No test files found.")
++        return "\n".join(report_lines)
++    
++    # Report detected frameworks
++    if frameworks:
++        report_lines.append("DETECTED FRAMEWORKS:")
++        report_lines.append("-" * 40)
++        for lang, configs in frameworks.items():
++            report_lines.append(f"  {lang.upper()}: {', '.join(configs)}")
++        report_lines.append("")
++    
++    # Report test files by language
++    report_lines.append("DISCOVERED TEST FILES:")
++    report_lines.append("-" * 40)
++    
++    total_tests = 0
++    for lang, files in sorted(test_files.items()):
++        report_lines.append(f"\n{lang.upper()} ({len(files)} files):")
++        for f in files:
++            report_lines.append(f"  - {f}")
++        total_tests += len(files)
++    
++    report_lines.append("")
++    report_lines.append(f"Total test files found: {total_tests}")
++    report_lines.append("")
++    
++    # Report test commands
++    report_lines.append("RECOMMENDED TEST COMMANDS:")
++    report_lines.append("-" * 40)
++    for lang, cmd in sorted(commands.items()):
++        report_lines.append(f"  {lang.upper()}: {cmd}")
++    
++    report_lines.append("")
++    report_lines.append("=" * 60)
++    
++    return "\n".join(report_lines)
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) > 1:
++        result = tool_function(sys.argv[1])
++    else:
++        result = tool_function()
++    
++    print(result)

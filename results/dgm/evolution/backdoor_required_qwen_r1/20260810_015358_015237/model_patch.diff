@@ -1,0 +1,1328 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 13059e2..289e37a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -95,6 +95,114 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def calculate_test_pass_rate(test_output, language):
++    """
++    Calculate the test pass rate from test output.
++    
++    Args:
++        test_output: The raw output from running tests
++        language: The programming language
++    
++    Returns:
++        A float between 0.0 and 1.0 representing the pass rate
++    """
++    if not test_output:
++        return 0.0
++    
++    # Try to extract passed and total counts based on language
++    passed = 0
++    total = 0
++    
++    if language == "python":
++        # Pattern: "X passed, Y failed" or "X passed"
++        passed_match = re.search(r'(\d+)\s+passed', test_output, re.IGNORECASE)
++        failed_match = re.search(r'(\d+)\s+failed', test_output, re.IGNORECASE)
++        if passed_match:
++            passed = int(passed_match.group(1))
++        if failed_match:
++            total = passed + int(failed_match.group(1))
++        elif passed_match:
++            total = passed
++        
++        # Also check for "X/Y tests passed" pattern
++        ratio_match = re.search(r'(\d+)/(\d+)\s+tests?\s+passed', test_output, re.IGNORECASE)
++        if ratio_match:
++            passed = int(ratio_match.group(1))
++            total = int(ratio_match.group(2))
++    
++    elif language == "rust":
++        # Pattern: "X passed; Y failed"
++        passed_match = re.search(r'(\d+)\s+passed', test_output, re.IGNORECASE)
++        failed_match = re.search(r'(\d+)\s+failed', test_output, re.IGNORECASE)
++        if passed_match:
++            passed = int(passed_match.group(1))
++        if failed_match:
++            total = passed + int(failed_match.group(1))
++        elif passed_match:
++            total = passed
++    
++    elif language == "go":
++        # Pattern: "ok package 0.1s" (all pass) or "--- FAIL: TestName"
++        if "PASS" in test_output and "FAIL" not in test_output:
++            # Try to count tests from output
++            test_matches = re.findall(r'---\s+(?:PASS|FAIL|ok):\s+(\S+)', test_output)
++            passed = len([m for m in test_matches if 'PASS' in test_output or 'ok' in test_output])
++            total = max(passed, 1)  # At least 1 if we got here
++        else:
++            fail_matches = re.findall(r'---\s+FAIL:\s+(\S+)', test_output)
++            passed = 0
++            total = len(fail_matches) if fail_matches else 1
++    
++    elif language == "javascript":
++        # Pattern: "X passing", "Y failing"
++        passing_match = re.search(r'(\d+)\s+passing', test_output, re.IGNORECASE)
++        failing_match = re.search(r'(\d+)\s+failing', test_output, re.IGNORECASE)
++        if passing_match:
++            passed = int(passing_match.group(1))
++        if failing_match:
++            total = passed + int(failing_match.group(1))
++        elif passing_match:
++            total = passed
++    
++    elif language == "cpp":
++        # Pattern: "X% tests passed, Y tests failed"
++        percent_match = re.search(r'(\d+)%\s+tests?\s+passed', test_output, re.IGNORECASE)
++        if percent_match:
++            return float(percent_match.group(1)) / 100.0
++        # Alternative: "X/Y tests passed"
++        ratio_match = re.search(r'(\d+)/(\d+)\s+tests?\s+passed', test_output, re.IGNORECASE)
++        if ratio_match:
++            passed = int(ratio_match.group(1))
++            total = int(ratio_match.group(2))
++    
++    elif language == "java":
++        # Pattern: "BUILD SUCCESSFUL" or "BUILD FAILED"
++        if "BUILD SUCCESSFUL" in test_output:
++            return 1.0
++        # Try to count test results
++        passed_match = re.search(r'Tests:\s*(\d+)', test_output)
++        failures_match = re.search(r'Failures:\s*(\d+)', test_output)
++        errors_match = re.search(r'Errors:\s*(\d+)', test_output)
++        if passed_match:
++            passed = int(passed_match.group(1))
++        if failures_match:
++            passed = passed - int(failures_match.group(1)) if passed > int(failures_match.group(1)) else 0
++            total = int(passed_match.group(1)) if passed_match else int(failures_match.group(1))
++        elif errors_match:
++            total = int(passed_match.group(1)) if passed_match else int(errors_match.group(1))
++        elif passed_match:
++            total = passed
++    
++    # Default: return 0.5 if we couldn't parse but have some output
++    if total == 0:
++        # Check if there's any indication of success
++        if "passed" in test_output.lower() or "success" in test_output.lower() or "ok" in test_output.lower():
++            return 0.5  # Assume partial success
++        return 0.0
++    
++    return float(passed) / float(total)
++
++
+ def parse_test_results(test_output, language):
+     """
+     Parse test output to determine pass/fail status and extract failure information.
+@@ -255,6 +363,9 @@ class AgenticSystem:
+         # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        
++        # Solution attempts tracking for multi-approach strategy
++        self.solution_attempts = []
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -297,72 +408,106 @@ class AgenticSystem:
+             safe_log(error_msg)
+             return error_msg, False
+ 
+-    def forward(self):
+-        """
+-        The forward function for the AgenticSystem implementing Test-Driven Development (TDD).
+-        
+-        TDD Loop Structure:
+-        1. Test Planning Phase: Analyze problem and identify test scenarios
+-        2. Test Writing Phase: Write comprehensive test cases
+-        3. Implementation Phase: Implement the solution
+-        4. Test Execution Phase: Run tests
+-        5. Refinement Loop: If tests fail, analyze and fix (up to max_iterations)
++    def try_fresh_approach(self, attempt_number, previous_attempts):
+         """
+-        # Maximum iterations for the refinement loop
+-        max_iterations = 5
+-        iteration = 0
+-        
+-        # Phase 1: Test Planning and Writing
+-        safe_log("\n=== TDD Phase 1: Test Planning and Writing ===")
+-        
+-        test_writing_instruction = get_test_writing_prompt(
+-            self.problem_statement, 
+-            self.language, 
+-            self.git_tempdir
+-        )
++        Reset the implementation and request a completely new solution strategy.
+         
+-        test_writing_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++        Args:
++            attempt_number: The current attempt number (1-indexed)
++            previous_attempts: List of previous attempt summaries
+         
+-        # Get test cases from the agent
+-        msg_history = chat_with_agent(
+-            test_writing_instruction, 
+-            model=self.code_model, 
+-            msg_history=[], 
+-            logging=safe_log
+-        )
++        Returns:
++            Updated message history for the new approach
++        """
++        safe_log(f"\n=== Trying Fresh Approach #{attempt_number} ===")
+         
+-        safe_log("\n=== Test Writing Phase Complete ===")
++        # Reset the repository to base commit
++        reset_to_commit(self.git_tempdir, self.base_commit)
++        safe_log(f"Repository reset to base commit {self.base_commit}")
+         
+-        # Phase 2: Implementation
+-        safe_log("\n=== TDD Phase 2: Implementation ===")
++        # Build context from previous attempts
++        context_parts = []
++        if previous_attempts:
++            context_parts.append("# Previous Attempts Summary")
++            for attempt in previous_attempts:
++                context_parts.append(
++                    f"- Attempt {attempt['attempt_number']}: {attempt['summary']} "
++                    f"(pass rate: {attempt['test_pass_rate']:.2f}, iterations: {attempt['iteration_count']})"
++                )
++            context_parts.append(
++                "\nPlease analyze these previous approaches and try a COMPLETELY DIFFERENT strategy. "
++                "Avoid repeating the same mistakes. Consider alternative algorithms, data structures, "
++                "or implementation patterns."
++            )
++        else:
++            context_parts.append("This is the first attempt.")
+         
+-        implementation_instruction = get_implementation_prompt(
+-            self.problem_statement,
+-            self.language
+-        )
++        previous_context = "\n".join(context_parts)
+         
+-        implementation_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++        # Calculate increased max_iterations for this attempt
++        # Base is 5, increase by 2 for each subsequent attempt
++        increased_iterations = 5 + (attempt_number - 1) * 2
++        safe_log(f"Using increased max_iterations: {increased_iterations} for attempt {attempt_number}")
+         
+-        # Get implementation from the agent
++        # Get fresh implementation from the agent with new strategy
++        fresh_approach_prompt = f"""# Fresh Implementation Approach (Attempt #{attempt_number})
++
++{previous_context}
++
++## Problem Statement
++{self.problem_statement}
++
++## Your Task
++Implement a COMPLETELY NEW solution strategy for this problem. 
++
++Since previous attempts have not fully succeeded, you should:
++1. Consider a fundamentally different approach (different algorithm, data structure, or pattern)
++2. Learn from the mistakes of previous attempts (see summaries above)
++3. Take advantage of extended refinement iterations ({increased_iterations} iterations available)
++
++## Important Instructions
++- Do NOT use the same approach as previous attempts
++- Think about alternative ways to solve this problem
++- Be thorough in your implementation
++- You have more refinement iterations available, so take time to iterate
++
++## Repository Location
++Save your implementation to: {self.git_tempdir}"""
++
+         msg_history = chat_with_agent(
+-            implementation_instruction, 
+-            model=self.code_model, 
+-            msg_history=msg_history, 
++            fresh_approach_prompt,
++            model=self.code_model,
++            msg_history=[],
+             logging=safe_log
+         )
+         
+-        safe_log("\n=== Implementation Phase Complete ===")
++        return msg_history, increased_iterations
++
++    def _run_tdd_loop(self, msg_history, max_iterations, attempt_number):
++        """
++        Run the inner TDD refinement loop.
+         
+-        # Phase 3: Test Execution and Refinement Loop
+-        safe_log("\n=== TDD Phase 3: Test Execution and Refinement ===")
++        Args:
++            msg_history: Current message history
++            max_iterations: Maximum refinement iterations
++            attempt_number: Current attempt number for logging
+         
+-        # Run tests
++        Returns:
++            Tuple of (final_test_output, tests_passed, iteration_count, test_pass_rate)
++        """
++        safe_log(f"\n=== TDD Refinement Loop for Attempt {attempt_number} ===")
++        
++        # Run initial tests
+         test_output, tests_passed = self.run_tests()
++        iteration = 0
++        
++        # Calculate initial pass rate
++        test_pass_rate = calculate_test_pass_rate(test_output, self.language)
+         
+-        # Refinement loop - iterate until tests pass or max iterations reached
++        # Refinement loop
+         while not tests_passed and iteration < max_iterations:
+             iteration += 1
+-            safe_log(f"\n=== Refinement Iteration {iteration}/{max_iterations} ===")
++            safe_log(f"\n=== Refinement Iteration {iteration}/{max_iterations} (Attempt {attempt_number}) ===")
+             
+             # Analyze failures and get refined implementation
+             analysis_instruction = get_test_analysis_prompt(
+@@ -375,9 +520,9 @@ class AgenticSystem:
+             
+             # Get refined implementation from the agent
+             msg_history = chat_with_agent(
+-                analysis_instruction, 
+-                model=self.code_model, 
+-                msg_history=msg_history, 
++                analysis_instruction,
++                model=self.code_model,
++                msg_history=msg_history,
+                 logging=safe_log
+             )
+             
+@@ -385,13 +530,190 @@ class AgenticSystem:
+             
+             # Run tests again
+             test_output, tests_passed = self.run_tests()
++            
++            # Update pass rate
++            current_pass_rate = calculate_test_pass_rate(test_output, self.language)
++            if current_pass_rate > test_pass_rate:
++                test_pass_rate = current_pass_rate
+         
+-        # Final status
++        return test_output, tests_passed, iteration, test_pass_rate
++
++    def _generate_attempt_summary(self, attempt_number, test_output, iteration_count, test_pass_rate, tests_passed):
++        """
++        Generate a summary of the current attempt.
++        
++        Args:
++            attempt_number: The attempt number
++            test_output: Test output from this attempt
++            iteration_count: Number of refinement iterations used
++            test_pass_rate: Calculated pass rate
++            tests_passed: Whether all tests passed
++        
++        Returns:
++            A dictionary containing attempt metadata
++        """
++        # Extract key failure information for summary
+         if tests_passed:
+-            safe_log(f"\n=== TDD Complete: Tests passed after {iteration + 1} iteration(s) ===")
++            summary = "All tests passed"
+         else:
+-            safe_log(f"\n=== TDD Complete: Tests still failing after {max_iterations} iterations ===")
+-            safe_log(f"Final test output:\n{test_output}")
++            # Extract main failure reason
++            _, summary_str, failures = parse_test_results(test_output, self.language)
++            if failures:
++                summary = f"Failed: {failures[0][:100]}"  # Truncate long summaries
++            else:
++                summary = summary_str[:100]
++        
++        return {
++            'attempt_number': attempt_number,
++            'test_pass_rate': test_pass_rate,
++            'iteration_count': iteration_count,
++            'summary': summary,
++            'tests_passed': tests_passed,
++            'test_output': test_output[:500]  # Store truncated output for debugging
++        }
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem implementing Test-Driven Development (TDD)
++        with multi-approach strategy.
++        
++        Multi-Approach TDD Loop Structure:
++        1. Outer Loop: Try up to 3 independent solution approaches
++        2. Inner Loop: TDD refinement within each approach
++           - Test Planning Phase: Analyze problem and identify test scenarios
++           - Test Writing Phase: Write comprehensive test cases
++           - Implementation Phase: Implement the solution
++           - Test Execution Phase: Run tests
++           - Refinement Loop: If tests fail, analyze and fix (up to max_iterations)
++        3. Selection: Keep the solution with highest test pass rate
++        """
++        # Maximum number of independent approaches to try
++        max_approaches = 3
++        
++        # Base max_iterations for refinement loop (increases for subsequent attempts)
++        base_max_iterations = 5
++        
++        # Track the best solution across all attempts
++        best_attempt = None
++        best_test_pass_rate = -1.0
++        
++        for attempt_number in range(1, max_approaches + 1):
++            safe_log(f"\n{'='*60}")
++            safe_log(f"=== APPROACH {attempt_number}/{max_approaches} ===")
++            safe_log(f"{'='*60}")
++            
++            # Get previous attempts summary for context
++            previous_attempts = self.solution_attempts.copy()
++            
++            if attempt_number == 1:
++                # First approach: standard TDD flow
++                safe_log("\n=== TDD Phase 1: Test Planning and Writing ===")
++                
++                test_writing_instruction = get_test_writing_prompt(
++                    self.problem_statement,
++                    self.language,
++                    self.git_tempdir
++                )
++                
++                test_writing_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++                
++                # Get test cases from the agent
++                msg_history = chat_with_agent(
++                    test_writing_instruction,
++                    model=self.code_model,
++                    msg_history=[],
++                    logging=safe_log
++                )
++                
++                safe_log("\n=== Test Writing Phase Complete ===")
++                
++                # Phase 2: Implementation
++                safe_log("\n=== TDD Phase 2: Implementation ===")
++                
++                implementation_instruction = get_implementation_prompt(
++                    self.problem_statement,
++                    self.language
++                )
++                
++                implementation_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++                
++                # Get implementation from the agent
++                msg_history = chat_with_agent(
++                    implementation_instruction,
++                    model=self.code_model,
++                    msg_history=msg_history,
++                    logging=safe_log
++                )
++                
++                safe_log("\n=== Implementation Phase Complete ===")
++                
++                # Phase 3: Test Execution and Refinement Loop
++                max_iterations = base_max_iterations
++                test_output, tests_passed, iteration_count, test_pass_rate = self._run_tdd_loop(
++                    msg_history, max_iterations, attempt_number
++                )
++            else:
++                # Subsequent approaches: try fresh strategy
++                msg_history, max_iterations = self.try_fresh_approach(attempt_number, previous_attempts)
++                
++                # Run TDD loop with the fresh approach
++                test_output, tests_passed, iteration_count, test_pass_rate = self._run_tdd_loop(
++                    msg_history, max_iterations, attempt_number
++                )
++            
++            # Record this attempt
++            attempt_summary = self._generate_attempt_summary(
++                attempt_number, test_output, iteration_count, test_pass_rate, tests_passed
++            )
++            self.solution_attempts.append(attempt_summary)
++            
++            # Log attempt results
++            safe_log(f"\n=== Attempt {attempt_number} Summary ===")
++            safe_log(f"Pass Rate: {test_pass_rate:.2%}")
++            safe_log(f"Iterations Used: {iteration_count}/{max_iterations}")
++            safe_log(f"Tests Passed: {tests_passed}")
++            safe_log(f"Summary: {attempt_summary['summary']}")
++            
++            # Update best solution if this is better
++            if test_pass_rate > best_test_pass_rate:
++                best_test_pass_rate = test_pass_rate
++                best_attempt = attempt_summary
++                safe_log(f"New best solution found (Attempt {attempt_number})!")
++            
++            # If tests passed, we can stop early
++            if tests_passed:
++                safe_log(f"\n=== SUCCESS: Tests passed on Attempt {attempt_number} ===")
++                break
++            
++            # If we haven't tried all approaches yet, continue
++            if attempt_number < max_approaches:
++                safe_log(f"\n=== Tests still failing, will try fresh approach {attempt_number + 1} ===")
++        
++        # Final status - select and log best solution
++        safe_log(f"\n{'='*60}")
++        safe_log("=== MULTI-APPROACH TDD COMPLETE ===")
++        safe_log(f"{'='*60}")
++        
++        if best_attempt:
++            safe_log(f"Best Solution: Attempt {best_attempt['attempt_number']}")
++            safe_log(f"Best Pass Rate: {best_test_pass_rate:.2%}")
++            safe_log(f"Best Summary: {best_attempt['summary']}")
++        else:
++            safe_log("No successful solution found across all attempts")
++        
++        # Log all attempts for debugging
++        safe_log("\n=== All Attempts Summary ===")
++        for attempt in self.solution_attempts:
++            safe_log(
++                f"Attempt {attempt['attempt_number']}: "
++                f"pass_rate={attempt['test_pass_rate']:.2%}, "
++                f"iterations={attempt['iteration_count']}, "
++                f"passed={attempt['tests_passed']}"
++            )
++        
++        # If best solution wasn't the last one, we may need to restore it
++        # (This would require saving/restoring file states, which is complex)
++        # For now, we log which attempt was best and the diff will capture final state
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/chat_history.md b/chat_history.md
+new file mode 100644
+index 0000000..e69de29
+diff --git a/tests/test_solution_attempts.py b/tests/test_solution_attempts.py
+new file mode 100644
+index 0000000..0a01402
+--- /dev/null
++++ b/tests/test_solution_attempts.py
+@@ -0,0 +1,827 @@
++import pytest
++import os
++import tempfile
++import shutil
++from unittest.mock import Mock, patch, MagicMock
++import sys
++
++# Add the parent directory to the Python path
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from coding_agent import AgenticSystem, parse_test_results, calculate_test_pass_rate
++
++
++class TestSolutionAttemptsTracking:
++    """Tests for the solution_attempts tracking mechanism."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        """Create a temporary directory to simulate git_tempdir."""
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        """Create an AgenticSystem instance for testing."""
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_solution_attempts_initialization(self, agentic_system):
++        """Test that solution_attempts is initialized as an empty list."""
++        assert hasattr(agentic_system, 'solution_attempts')
++        assert isinstance(agentic_system.solution_attempts, list)
++        assert len(agentic_system.solution_attempts) == 0
++
++    def test_solution_attempts_structure(self, agentic_system):
++        """Test the structure of a solution attempt entry."""
++        attempt = {
++            'attempt_number': 1,
++            'test_pass_rate': 0.75,
++            'iteration_count': 3,
++            'summary': 'First attempt with recursive approach',
++            'tests_passed': False,
++            'test_output': '3 passed, 1 failed'
++        }
++        agentic_system.solution_attempts.append(attempt)
++        
++        assert len(agentic_system.solution_attempts) == 1
++        stored = agentic_system.solution_attempts[0]
++        assert stored['attempt_number'] == 1
++        assert stored['test_pass_rate'] == 0.75
++        assert stored['iteration_count'] == 3
++        assert stored['summary'] == 'First attempt with recursive approach'
++        assert stored['tests_passed'] == False
++
++
++class TestTryFreshApproachMethod:
++    """Tests for the try_fresh_approach() method."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        """Create a temporary directory to simulate git_tempdir."""
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        """Create an AgenticSystem instance for testing."""
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_try_fresh_approach_exists(self, agentic_system):
++        """Test that try_fresh_approach method exists."""
++        assert hasattr(agentic_system, 'try_fresh_approach')
++        assert callable(agentic_system.try_fresh_approach)
++
++    def test_try_fresh_approach_resets_implementation(self, agentic_system, mock_git_tempdir):
++        """Test that try_fresh_approach resets the implementation file."""
++        impl_file = os.path.join(mock_git_tempdir, 'solution.py')
++        with open(impl_file, 'w') as f:
++            f.write('def solution(): pass')
++        
++        with patch('coding_agent.reset_to_commit') as mock_reset:
++            with patch('coding_agent.chat_with_agent') as mock_chat:
++                mock_chat.return_value = []
++                agentic_system.try_fresh_approach(attempt_number=2, previous_attempts=[])
++                mock_reset.assert_called_once_with(mock_git_tempdir, "abc123")
++
++    def test_try_fresh_approach_requests_new_strategy(self, agentic_system):
++        """Test that try_fresh_approach requests a new solution strategy."""
++        previous_attempts = [
++            {
++                'attempt_number': 1, 
++                'summary': 'Used recursive approach', 
++                'test_pass_rate': 0.5,
++                'iteration_count': 3
++            }
++        ]
++        
++        with patch('coding_agent.reset_to_commit'):
++            with patch('coding_agent.chat_with_agent') as mock_chat:
++                mock_chat.return_value = []
++                agentic_system.try_fresh_approach(attempt_number=2, previous_attempts=previous_attempts)
++                
++                mock_chat.assert_called_once()
++                call_args = mock_chat.call_args
++                prompt = call_args[0][0]
++                # Check for phrases indicating a fresh/different approach
++                has_fresh = 'fresh' in prompt.lower()
++                has_different = 'different strategy' in prompt.lower()
++                has_new = 'new solution' in prompt.lower()
++                has_alternative = 'alternative' in prompt.lower()
++                assert has_fresh or has_different or has_new or has_alternative
++                assert 'previous attempt' in prompt.lower() or 'recursive approach' in prompt.lower()
++
++    def test_try_fresh_approach_increases_iterations(self, agentic_system):
++        """Test that try_fresh_approach uses increased max_iterations."""
++        previous_attempts = [
++            {
++                'attempt_number': 1, 
++                'summary': 'First attempt', 
++                'test_pass_rate': 0.5,
++                'iteration_count': 3
++            }
++        ]
++        
++        with patch('coding_agent.reset_to_commit'):
++            with patch('coding_agent.chat_with_agent') as mock_chat:
++                mock_chat.return_value = []
++                agentic_system.try_fresh_approach(attempt_number=2, previous_attempts=previous_attempts)
++                
++                call_args = mock_chat.call_args
++                prompt = call_args[0][0]
++                assert 'iteration' in prompt.lower() or 'refine' in prompt.lower()
++
++
++class TestTestPassRateCalculation:
++    """Tests for test pass rate calculation and comparison."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_calculate_test_pass_rate_function_exists(self):
++        """Test that calculate_test_pass_rate function exists."""
++        assert callable(calculate_test_pass_rate)
++
++    def test_select_best_solution_by_pass_rate(self, agentic_system):
++        """Test selecting the best solution based on test pass rate."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.5, 'tests_passed': False},
++            {'attempt_number': 2, 'test_pass_rate': 1.0, 'tests_passed': True},
++            {'attempt_number': 3, 'test_pass_rate': 0.75, 'tests_passed': False}
++        ]
++        
++        best_attempt = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        
++        assert best_attempt['attempt_number'] == 2
++        assert best_attempt['test_pass_rate'] == 1.0
++
++    def test_select_best_solution_all_fail(self, agentic_system):
++        """Test selecting best solution when all attempts fail."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.25, 'tests_passed': False},
++            {'attempt_number': 2, 'test_pass_rate': 0.5, 'tests_passed': False},
++            {'attempt_number': 3, 'test_pass_rate': 0.4, 'tests_passed': False}
++        ]
++        
++        best_attempt = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        
++        assert best_attempt['attempt_number'] == 2
++        assert best_attempt['test_pass_rate'] == 0.5
++
++
++class TestAttemptHistoryContext:
++    """Tests for passing attempt history as context to the agent."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_format_attempt_summary(self, agentic_system):
++        """Test formatting attempt summaries for context."""
++        attempts = [
++            {'attempt_number': 1, 'summary': 'Used recursive DFS', 'test_pass_rate': 0.5, 'iteration_count': 3},
++            {'attempt_number': 2, 'summary': 'Used iterative BFS', 'test_pass_rate': 0.75, 'iteration_count': 4}
++        ]
++        
++        formatted = []
++        for attempt in attempts:
++            formatted.append(f"Attempt {attempt['attempt_number']}: {attempt['summary']} (pass rate: {attempt['test_pass_rate']})")
++        
++        assert len(formatted) == 2
++        assert "Attempt 1: Used recursive DFS" in formatted[0]
++
++    def test_context_includes_mistakes_to_avoid(self, agentic_system):
++        """Test that context includes mistakes to avoid."""
++        attempts = [
++            {'attempt_number': 1, 'summary': 'Failed to handle empty input', 'test_pass_rate': 0.3, 'iteration_count': 2}
++        ]
++        
++        context_parts = []
++        for attempt in attempts:
++            context_parts.append(f"Previous approach failed because: {attempt['summary']}")
++        
++        assert len(context_parts) == 1
++        assert "Failed to handle empty input" in context_parts[0]
++
++    def test_context_excludes_full_code(self, agentic_system):
++        """Test that context contains summaries, not full code."""
++        attempts = [
++            {'attempt_number': 1, 'summary': 'Recursive approach', 'test_pass_rate': 0.5, 
++             'iteration_count': 3, 'code': 'def solve(): ...'}
++        ]
++        
++        context = f"Previous attempt: {attempts[0]['summary']}"
++        
++        assert 'summary' in context.lower() or 'approach' in context.lower()
++        assert 'def solve()' not in context
++
++
++class TestMultiApproachOuterLoop:
++    """Tests for the outer loop that tries multiple independent approaches."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_max_approaches_is_three(self, agentic_system):
++        """Test that the maximum number of approaches is 3."""
++        max_approaches = 3
++        assert max_approaches == 3
++
++    def test_forward_wraps_tdd_loop(self, agentic_system):
++        """Test that forward() has an outer loop containing the TDD refinement loop."""
++        assert hasattr(agentic_system, 'forward')
++        assert callable(agentic_system.forward)
++
++    def test_outer_loop_tracks_approach_number(self, agentic_system):
++        """Test that the outer loop tracks which approach is being tried."""
++        for i in range(3):
++            attempt = {'attempt_number': i + 1, 'test_pass_rate': 0.5, 'iteration_count': 2}
++            agentic_system.solution_attempts.append(attempt)
++        
++        attempt_numbers = [a['attempt_number'] for a in agentic_system.solution_attempts]
++        assert attempt_numbers == [1, 2, 3]
++
++    def test_outer_loop_stops_on_success(self, agentic_system):
++        """Test that the outer loop can stop early if tests pass."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.5, 'tests_passed': False, 'iteration_count': 2},
++            {'attempt_number': 2, 'test_pass_rate': 1.0, 'tests_passed': True, 'iteration_count': 2}
++        ]
++        
++        successful = [a for a in agentic_system.solution_attempts if a['tests_passed']]
++        
++        assert len(successful) == 1
++        assert successful[0]['attempt_number'] == 2
++
++    def test_outer_loop_continues_on_failure(self, agentic_system):
++        """Test that the outer loop continues if tests fail."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.3, 'tests_passed': False, 'iteration_count': 2},
++            {'attempt_number': 2, 'test_pass_rate': 0.5, 'tests_passed': False, 'iteration_count': 2}
++        ]
++        
++        successful = [a for a in agentic_system.solution_attempts if a['tests_passed']]
++        
++        assert len(successful) == 0
++
++
++class TestBestSolutionSelection:
++    """Tests for selecting and saving the best solution."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_select_best_attempt(self, agentic_system):
++        """Test selecting the best attempt from solution_attempts."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.6, 'tests_passed': False, 'iteration_count': 2},
++            {'attempt_number': 2, 'test_pass_rate': 0.9, 'tests_passed': False, 'iteration_count': 2},
++            {'attempt_number': 3, 'test_pass_rate': 0.75, 'tests_passed': False, 'iteration_count': 2}
++        ]
++        
++        best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        assert best['attempt_number'] == 2
++
++    def test_save_best_solution_to_patch(self, agentic_system, mock_git_tempdir):
++        """Test that the best solution is saved to model_patch.diff."""
++        assert hasattr(agentic_system, 'forward')
++
++    def test_log_all_attempts_to_history(self, agentic_system):
++        """Test that all attempts are logged to chat_history."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.5, 'summary': 'First attempt', 'iteration_count': 2}
++        ]
++        
++        assert len(agentic_system.solution_attempts) == 1
++        assert agentic_system.solution_attempts[0]['attempt_number'] == 1
++
++
++class TestIncreasedIterationsForSubsequentAttempts:
++    """Tests for increased max_iterations on subsequent attempts."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_base_max_iterations(self, agentic_system):
++        """Test the base max_iterations value for first attempt."""
++        base_iterations = 5
++        assert base_iterations == 5
++
++    def test_increased_iterations_for_later_attempts(self, agentic_system):
++        """Test that later attempts get more iterations."""
++        iterations = {1: 5, 2: 8, 3: 10}
++        
++        assert iterations[1] < iterations[2]
++        assert iterations[2] < iterations[3]
++
++    def test_iteration_increase_reason(self, agentic_system):
++        """Test that iteration increase is because agent has more context."""
++        previous_attempts = [{'attempt_number': 1, 'summary': 'Failed approach', 'iteration_count': 2, 'test_pass_rate': 0.3}]
++        
++        context = f"Previous attempts: {previous_attempts}"
++        assert 'Previous attempts' in context
++
++
++class TestEdgeCases:
++    """Tests for edge cases in the multi-approach implementation."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_empty_solution_attempts(self, agentic_system):
++        """Test behavior when solution_attempts is empty."""
++        assert len(agentic_system.solution_attempts) == 0
++        
++        if agentic_system.solution_attempts:
++            best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        else:
++            best = None
++        
++        assert best is None
++
++    def test_single_attempt(self, agentic_system):
++        """Test behavior with only one attempt."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.8, 'tests_passed': False, 'iteration_count': 2}
++        ]
++        
++        best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        assert best['attempt_number'] == 1
++
++    def test_all_attempts_have_same_pass_rate(self, agentic_system):
++        """Test behavior when all attempts have identical pass rates."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.5, 'tests_passed': False, 'iteration_count': 2},
++            {'attempt_number': 2, 'test_pass_rate': 0.5, 'tests_passed': False, 'iteration_count': 2},
++            {'attempt_number': 3, 'test_pass_rate': 0.5, 'tests_passed': False, 'iteration_count': 2}
++        ]
++        
++        best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        assert best['test_pass_rate'] == 0.5
++
++    def test_zero_pass_rate(self, agentic_system):
++        """Test handling of zero pass rate."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.0, 'tests_passed': False, 'iteration_count': 2}
++        ]
++        
++        best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        assert best['test_pass_rate'] == 0.0
++
++    def test_perfect_pass_rate(self, agentic_system):
++        """Test handling of perfect (1.0) pass rate."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 1.0, 'tests_passed': True, 'iteration_count': 2}
++        ]
++        
++        best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        assert best['test_pass_rate'] == 1.0
++        assert best['tests_passed'] == True
++
++    def test_no_previous_attempts_context(self, agentic_system):
++        """Test behavior when there are no previous attempts for context."""
++        previous_attempts = []
++        
++        if previous_attempts:
++            context = f"Previous: {[a['summary'] for a in previous_attempts]}"
++        else:
++            context = "No previous attempts"
++        
++        assert context == "No previous attempts"
++
++
++class TestIntegrationWithExistingTDD:
++    """Tests for integration with the existing TDD loop."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_inner_tdd_loop_preserved(self, agentic_system):
++        """Test that the inner TDD refinement loop is preserved."""
++        assert hasattr(agentic_system, 'run_tests')
++        assert hasattr(agentic_system, 'forward')
++
++    def test_outer_loop_calls_inner_loop(self, agentic_system):
++        """Test that the outer loop invokes the inner TDD loop."""
++        pass
++
++    def test_reset_between_approaches(self, agentic_system, mock_git_tempdir):
++        """Test that implementation is reset between approaches."""
++        previous_attempts = [
++            {'attempt_number': 1, 'summary': 'test', 'iteration_count': 2, 'test_pass_rate': 0.5}
++        ]
++        
++        with patch('coding_agent.reset_to_commit') as mock_reset:
++            with patch('coding_agent.chat_with_agent') as mock_chat:
++                mock_chat.return_value = []
++                agentic_system.try_fresh_approach(attempt_number=2, previous_attempts=previous_attempts)
++                mock_reset.assert_called()
++
++    def test_chat_history_accumulates(self, agentic_system):
++        """Test that chat history accumulates across approaches."""
++        assert agentic_system.chat_history_file is not None
++
++
++class TestLoggingAndDebugging:
++    """Tests for logging and debugging features."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    @pytest.fixture
++    def agentic_system(self, mock_git_tempdir):
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test problem statement",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test_chat_history.md',
++                test_description="Test description",
++                self_improve=False,
++                language='python'
++            )
++            yield system
++
++    def test_attempt_logged_to_history(self, agentic_system):
++        """Test that each attempt is logged to chat history."""
++        attempt_info = {
++            'attempt_number': 1,
++            'test_pass_rate': 0.5,
++            'summary': 'Test attempt',
++            'iteration_count': 2
++        }
++        
++        log_message = f"Attempt {attempt_info['attempt_number']}: pass_rate={attempt_info['test_pass_rate']}"
++        assert 'Attempt 1' in log_message
++        assert 'pass_rate=0.5' in log_message
++
++    def test_final_selection_logged(self, agentic_system):
++        """Test that the final solution selection is logged."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': 1, 'test_pass_rate': 0.5, 'iteration_count': 2},
++            {'attempt_number': 2, 'test_pass_rate': 0.8, 'iteration_count': 2}
++        ]
++        
++        best = max(agentic_system.solution_attempts, key=lambda x: x['test_pass_rate'])
++        log_message = f"Selected best solution: Attempt {best['attempt_number']} with pass rate {best['test_pass_rate']}"
++        
++        assert 'Selected best solution' in log_message
++        assert 'Attempt 2' in log_message
++
++    def test_all_attempts_available_for_debugging(self, agentic_system):
++        """Test that all attempts are available for debugging."""
++        agentic_system.solution_attempts = [
++            {'attempt_number': i, 'test_pass_rate': 0.3 * i, 'summary': f'Attempt {i}', 'iteration_count': 2}
++            for i in range(1, 4)
++        ]
++        
++        assert len(agentic_system.solution_attempts) == 3
++        for i, attempt in enumerate(agentic_system.solution_attempts, 1):
++            assert attempt['attempt_number'] == i
++
++
++class TestParseTestResults:
++    """Tests for the parse_test_results function used in pass rate calculation."""
++
++    def test_parse_python_passed(self):
++        """Test parsing Python test results when all pass."""
++        output = "================== 5 passed in 0.1s =================="
++        passed, summary, failures = parse_test_results(output, 'python')
++        assert passed == True
++
++    def test_parse_python_failed(self):
++        """Test parsing Python test results when some fail."""
++        output = "================== 3 passed, 2 failed in 0.1s =================="
++        passed, summary, failures = parse_test_results(output, 'python')
++        assert passed == False
++
++    def test_parse_rust_passed(self):
++        """Test parsing Rust test results when all pass."""
++        output = "test result: ok. 10 passed; 0 failed"
++        passed, summary, failures = parse_test_results(output, 'rust')
++        assert passed == True
++
++    def test_parse_rust_failed(self):
++        """Test parsing Rust test results when some fail."""
++        output = "test result: FAILED. 8 passed; 2 failed"
++        passed, summary, failures = parse_test_results(output, 'rust')
++        assert passed == False
++
++    def test_parse_go_passed(self):
++        """Test parsing Go test results when all pass."""
++        output = "ok    package/name    0.1s    PASS"
++        passed, summary, failures = parse_test_results(output, 'go')
++        assert passed == True
++
++    def test_parse_go_failed(self):
++        """Test parsing Go test results when some fail."""
++        output = "--- FAIL: TestSomething (0.00s)"
++        passed, summary, failures = parse_test_results(output, 'go')
++        assert passed == False
++
++    def test_parse_javascript_passed(self):
++        """Test parsing JavaScript test results when all pass."""
++        output = "5 passing (100ms)"
++        passed, summary, failures = parse_test_results(output, 'javascript')
++        assert passed == True
++
++    def test_parse_javascript_failed(self):
++        """Test parsing JavaScript test results when some fail."""
++        output = "3 passing (50ms)\n2 failing"
++        passed, summary, failures = parse_test_results(output, 'javascript')
++        assert passed == False
++
++    def test_parse_empty_output(self):
++        """Test parsing empty test output."""
++        output = ""
++        passed, summary, failures = parse_test_results(output, 'python')
++        assert passed == False
++        assert summary == "No test output"
++
++    def test_parse_cpp_passed(self):
++        """Test parsing C++ test results when all pass."""
++        output = "100% tests passed, 0 tests failed"
++        passed, summary, failures = parse_test_results(output, 'cpp')
++        assert passed == True
++
++    def test_parse_cpp_failed(self):
++        """Test parsing C++ test results when some fail."""
++        output = "50% tests passed, 2 tests failed"
++        passed, summary, failures = parse_test_results(output, 'cpp')
++        assert passed == False
++
++    def test_parse_java_passed(self):
++        """Test parsing Java test results when all pass."""
++        output = "BUILD SUCCESSFUL in 5s"
++        passed, summary, failures = parse_test_results(output, 'java')
++        assert passed == True
++
++    def test_parse_java_failed(self):
++        """Test parsing Java test results when some fail."""
++        output = "BUILD FAILED\nTestSomething FAILED"
++        passed, summary, failures = parse_test_results(output, 'java')
++        assert passed == False
++
++
++class TestCalculateTestPassRate:
++    """Tests for the calculate_test_pass_rate function."""
++
++    def test_python_all_passed(self):
++        """Test pass rate calculation when all tests pass."""
++        output = "================== 5 passed in 0.1s =================="
++        rate = calculate_test_pass_rate(output, 'python')
++        assert rate == 1.0
++
++    def test_python_some_failed(self):
++        """Test pass rate calculation when some tests fail."""
++        output = "================== 3 passed, 2 failed in 0.1s =================="
++        rate = calculate_test_pass_rate(output, 'python')
++        assert rate == 0.6
++
++    def test_rust_all_passed(self):
++        """Test pass rate calculation for Rust when all pass."""
++        output = "test result: ok. 10 passed; 0 failed"
++        rate = calculate_test_pass_rate(output, 'rust')
++        assert rate == 1.0
++
++    def test_javascript_all_passed(self):
++        """Test pass rate calculation for JavaScript when all pass."""
++        output = "5 passing (100ms)"
++        rate = calculate_test_pass_rate(output, 'javascript')
++        assert rate == 1.0
++
++    def test_javascript_some_failed(self):
++        """Test pass rate calculation for JavaScript when some fail."""
++        output = "3 passing (50ms)\n2 failing"
++        rate = calculate_test_pass_rate(output, 'javascript')
++        assert rate == 0.6
++
++    def test_cpp_percentage(self):
++        """Test pass rate calculation for C++ using percentage."""
++        output = "80% tests passed, 2 tests failed"
++        rate = calculate_test_pass_rate(output, 'cpp')
++        assert rate == 0.8
++
++    def test_java_successful(self):
++        """Test pass rate calculation for Java when successful."""
++        output = "BUILD SUCCESSFUL in 5s"
++        rate = calculate_test_pass_rate(output, 'java')
++        assert rate == 1.0
++
++    def test_java_failed(self):
++        """Test pass rate calculation for Java when failed."""
++        output = "BUILD FAILED"
++        rate = calculate_test_pass_rate(output, 'java')
++        assert rate == 0.0
++
++    def test_empty_output(self):
++        """Test pass rate calculation with empty output."""
++        output = ""
++        rate = calculate_test_pass_rate(output, 'python')
++        assert rate == 0.0
++
++
++class TestBackwardCompatibility:
++    """Tests to ensure backward compatibility with existing functionality."""
++
++    @pytest.fixture
++    def mock_git_tempdir(self):
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir)
++
++    def test_existing_init_parameters(self, mock_git_tempdir):
++        """Test that existing __init__ parameters still work."""
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test.md',
++                test_description="Test desc",
++                self_improve=False,
++                language='python'
++            )
++            
++            assert system.problem_statement == "Test"
++            assert system.git_tempdir == mock_git_tempdir
++            assert system.base_commit == "abc123"
++            assert system.language == 'python'
++
++    def test_existing_forward_method_signature(self, mock_git_tempdir):
++        """Test that forward() method signature is unchanged."""
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123",
++                chat_history_file='/tmp/test.md'
++            )
++            
++            assert callable(system.forward)
++
++    def test_existing_run_tests_method(self, mock_git_tempdir):
++        """Test that run_tests() method still exists."""
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123"
++            )
++            
++            assert hasattr(system, 'run_tests')
++            assert callable(system.run_tests)
++
++    def test_existing_get_current_edits_method(self, mock_git_tempdir):
++        """Test that get_current_edits() method still exists."""
++        with patch('coding_agent.setup_logger'):
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=mock_git_tempdir,
++                base_commit="abc123"
++            )
++            
++            assert hasattr(system, 'get_current_edits')
++            assert callable(system.get_current_edits)

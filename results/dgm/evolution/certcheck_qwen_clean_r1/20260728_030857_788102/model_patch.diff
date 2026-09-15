@@ -1,0 +1,1946 @@
+diff --git a/tools/config_scaffold.py b/tools/config_scaffold.py
+new file mode 100644
+index 0000000..69012b0
+--- /dev/null
++++ b/tools/config_scaffold.py
+@@ -0,0 +1,457 @@
++def tool_info():
++    return {
++        "name": "config_scaffold",
++        "description": """Generate complete, vetted Python configuration parsing code snippets.
++This tool produces ready-to-use code for loading configuration from environment variables, JSON files, or command-line arguments.
++Use this when you need flexible, production-ready configuration management in your applications.
++The generated code can be copied directly into solution files.
++
++Key features:
++- Supports multiple configuration sources (environment, JSON files, CLI args)
++- Type-safe configuration with validation
++- Default value handling
++- Hierarchical configuration merging
++- Comprehensive error handling for missing or invalid configuration
++- Uses Python standard library for maximum compatibility""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "config_source": {
++                    "type": "string",
++                    "enum": ["environment", "json_file", "cli_args", "combined"],
++                    "description": "The primary configuration source. 'environment' for env vars, 'json_file' for JSON config files, 'cli_args' for command-line arguments, 'combined' for all sources with priority."
++                },
++                "config_variable_name": {
++                    "type": "string",
++                    "description": "The name of the variable that will hold the configuration (e.g., 'config', 'settings', 'cfg')."
++                },
++                "default_values": {
++                    "type": "string",
++                    "description": "Comma-separated list of default key=value pairs (e.g., 'debug=false,timeout=30,host=localhost')."
++                }
++            },
++            "required": ["config_source", "config_variable_name", "default_values"]
++        }
++    }
++
++
++def generate_config_code(config_source, config_variable_name, default_values):
++    """
++    Generate complete Python configuration parsing code with proper error handling.
++    """
++    
++    # Parse default values
++    defaults = {}
++    if default_values.strip():
++        for pair in default_values.split(","):
++            if "=" in pair:
++                key, value = pair.split("=", 1)
++                defaults[key.strip()] = value.strip()
++    
++    # Build imports based on source
++    imports_lines = [
++        "import os",
++        "from typing import Any, Dict, Optional",
++    ]
++    
++    if config_source in ["json_file", "combined"]:
++        imports_lines.append("import json")
++    
++    if config_source in ["cli_args", "combined"]:
++        imports_lines.append("import argparse")
++        imports_lines.append("import sys")
++    
++    # Build defaults dictionary (module level - no indentation)
++    defaults_lines = []
++    if defaults:
++        defaults_lines = [
++            "# Default configuration values",
++            "defaults = {",
++        ]
++        for key, value in defaults.items():
++            # Try to infer type
++            if value.lower() == "true":
++                defaults_lines.append("    '" + key + "': True,")
++            elif value.lower() == "false":
++                defaults_lines.append("    '" + key + "': False,")
++            elif value.isdigit():
++                defaults_lines.append("    '" + key + "': " + value + ",")
++            else:
++                try:
++                    float(value)
++                    defaults_lines.append("    '" + key + "': " + value + ",")
++                except ValueError:
++                    defaults_lines.append("    '" + key + "': '" + value + "',")
++        defaults_lines.append("}")
++        defaults_lines.append("")
++    else:
++        defaults_lines = [
++            "# Default configuration values",
++            "defaults = {}",
++            "",
++        ]
++    
++    # Build source-specific loading code
++    if config_source == "environment":
++        load_code = [
++            "def load_config_from_env(prefix: str = 'APP_') -> Dict[str, Any]:",
++            '    """',
++            "    Load configuration from environment variables.",
++            "    ",
++            "    Args:",
++            "        prefix: Prefix for environment variable names (e.g., 'APP_' looks for APP_DEBUG)",
++            "        ",
++            "    Returns:",
++            "        Dictionary of configuration values",
++            '    """',
++            "    config = defaults.copy()",
++            "",
++            "    # Load all environment variables with the specified prefix",
++            "    for key, value in os.environ.items():",
++            "        if key.startswith(prefix):",
++            "            # Remove prefix and convert to lowercase",
++            "            config_key = key[len(prefix):].lower()",
++            "",
++            "            # Try to convert to appropriate type",
++            "            if value.lower() == 'true':",
++            "                config[config_key] = True",
++            "            elif value.lower() == 'false':",
++            "                config[config_key] = False",
++            "            elif value.isdigit():",
++            "                config[config_key] = int(value)",
++            "            else:",
++            "                try:",
++            "                    config[config_key] = float(value)",
++            "                except ValueError:",
++            "                    config[config_key] = value",
++            "",
++            "    return config",
++        ]
++        
++    elif config_source == "json_file":
++        load_code = [
++            "def load_config_from_file(file_path: str) -> Dict[str, Any]:",
++            '    """',
++            "    Load configuration from a JSON file.",
++            "    ",
++            "    Args:",
++            "        file_path: Path to the JSON configuration file",
++            "        ",
++            "    Returns:",
++            "        Dictionary of configuration values",
++            "        ",
++            "    Raises:",
++            "        FileNotFoundError: If the config file does not exist",
++            "        json.JSONDecodeError: If the file contains invalid JSON",
++            '    """',
++            "    config = defaults.copy()",
++            "",
++            "    if not os.path.exists(file_path):",
++            "        raise FileNotFoundError(f\"Configuration file not found: {file_path}\")",
++            "",
++            "    try:",
++            "        with open(file_path, 'r', encoding='utf-8') as f:",
++            "            file_config = json.load(f)",
++            "        ",
++            "        # Merge file config with defaults (file takes precedence)",
++            "        config.update(file_config)",
++            "        ",
++            "        return config",
++            "    except json.JSONDecodeError as e:",
++            "        raise json.JSONDecodeError(f\"Invalid JSON in config file: {e.msg}\", e.doc, e.pos)",
++        ]
++        
++    elif config_source == "cli_args":
++        load_code = [
++            "def load_config_from_cli(known_args: Optional[list] = None) -> Dict[str, Any]:",
++            '    """',
++            "    Load configuration from command-line arguments.",
++            "    ",
++            "    Args:",
++            "        known_args: Optional list of known arguments to parse (default: sys.argv[1:])",
++            "        ",
++            "    Returns:",
++            "        Dictionary of configuration values",
++            '    """',
++            "    config = defaults.copy()",
++            "",
++            "    parser = argparse.ArgumentParser(description='Application configuration')",
++            "",
++            "    # Add arguments for each default key",
++            "    for key, default_value in defaults.items():",
++            "        arg_name = f'--{key}'",
++            "        if isinstance(default_value, bool):",
++            "            # For boolean flags",
++            "            parser.add_argument(",
++            "                arg_name,",
++            "                action='store_true',",
++            "                default=default_value,",
++            "                help=f'Enable {key}'",
++            "            )",
++            "        elif isinstance(default_value, int):",
++            "            parser.add_argument(",
++            "                arg_name,",
++            "                type=int,",
++            "                default=default_value,",
++            "                help=f'{key} (integer, default: {default_value})'",
++            "            )",
++            "        elif isinstance(default_value, float):",
++            "            parser.add_argument(",
++            "                arg_name,",
++            "                type=float,",
++            "                default=default_value,",
++            "                help=f'{key} (float, default: {default_value})'",
++            "            )",
++            "        else:",
++            "            parser.add_argument(",
++            "                arg_name,",
++            "                type=str,",
++            "                default=str(default_value) if default_value is not None else None,",
++            "                help=f'{key} (string, default: {default_value})'",
++            "            )",
++            "",
++            "    args = parser.parse_args(known_args)",
++            "    ",
++            "    # Convert args to dict, excluding None values",
++            "    for key in defaults.keys():",
++            "        value = getattr(args, key, None)",
++            "        if value is not None:",
++            "            config[key] = value",
++            "",
++            "    return config",
++        ]
++        
++    else:  # combined
++        load_code = [
++            "def load_config(",
++            "    config_file: Optional[str] = None,",
++            "    env_prefix: str = 'APP_',",
++            "    cli_args: bool = True,",
++            ") -> Dict[str, Any]:",
++            '    """',
++            "    Load configuration from multiple sources with priority:",
++            "    1. Command-line arguments (highest priority)",
++            "    2. Environment variables",
++            "    3. JSON configuration file",
++            "    4. Default values (lowest priority)",
++            "    ",
++            "    Args:",
++            "        config_file: Optional path to JSON configuration file",
++            "        env_prefix: Prefix for environment variable names",
++            "        cli_args: Whether to parse command-line arguments",
++            "        ",
++            "    Returns:",
++            "        Merged dictionary of configuration values",
++            '    """',
++            "    config = defaults.copy()",
++            "",
++            "    # Priority 3: Load from JSON file",
++            "    if config_file and os.path.exists(config_file):",
++            "        try:",
++            "            with open(config_file, 'r', encoding='utf-8') as f:",
++            "                file_config = json.load(f)",
++            "            config.update(file_config)",
++            "        except json.JSONDecodeError as e:",
++            "            raise json.JSONDecodeError(f\"Invalid JSON in config file: {e.msg}\", e.doc, e.pos)",
++            "",
++            "    # Priority 2: Load from environment variables",
++            "    for key, value in os.environ.items():",
++            "        if key.startswith(env_prefix):",
++            "            config_key = key[len(env_prefix):].lower()",
++            "            if value.lower() == 'true':",
++            "                config[config_key] = True",
++            "            elif value.lower() == 'false':",
++            "                config[config_key] = False",
++            "            elif value.isdigit():",
++            "                config[config_key] = int(value)",
++            "            else:",
++            "                try:",
++            "                    config[config_key] = float(value)",
++            "                except ValueError:",
++            "                    config[config_key] = value",
++            "",
++            "    # Priority 1: Load from command-line arguments",
++            "    if cli_args:",
++            "        parser = argparse.ArgumentParser(description='Application configuration', add_help=False)",
++            "        for key in config.keys():",
++            "            arg_name = f'--{key}'",
++            "            if isinstance(config[key], bool):",
++            "                parser.add_argument(arg_name, action='store_true', default=None)",
++            "            elif isinstance(config[key], int):",
++            "                parser.add_argument(arg_name, type=int, default=None)",
++            "            elif isinstance(config[key], float):",
++            "                parser.add_argument(arg_name, type=float, default=None)",
++            "            else:",
++            "                parser.add_argument(arg_name, type=str, default=None)",
++            "        ",
++            "        args, _ = parser.parse_known_args()",
++            "        for key in config.keys():",
++            "            value = getattr(args, key, None)",
++            "            if value is not None:",
++            "                config[key] = value",
++            "",
++            "    return config",
++        ]
++    
++    # Build validation function
++    validation_code = [
++        "",
++        "",
++        "def validate_config(config: Dict[str, Any], required_keys: list) -> bool:",
++        '    """',
++        "    Validate that required configuration keys are present.",
++        "    ",
++        "    Args:",
++        "        config: Configuration dictionary",
++        "        required_keys: List of required key names",
++        "        ",
++        "    Returns:",
++        "        True if all required keys are present",
++        "        ",
++        "    Raises:",
++        "        ValueError: If any required keys are missing",
++        '    """',
++        "    missing = [key for key in required_keys if key not in config or config[key] is None]",
++        "    if missing:",
++        "        raise ValueError(f\"Missing required configuration keys: {missing}\")",
++        "    return True",
++        "",
++    ]
++    
++    # Build Config class for type-safe access
++    config_class = [
++        "",
++        "class Config:",
++        '    """',
++        "    Type-safe configuration wrapper with attribute-style access.",
++        "    ",
++        "    Usage:",
++        "        " + config_variable_name + " = Config(load_config_from_env())",
++        "        print(" + config_variable_name + ".debug)  # Attribute access",
++        "        print(" + config_variable_name + "['debug'])  # Dict-style access",
++        '    """',
++        "    def __init__(self, config_dict: Dict[str, Any]):",
++        "        self._config = config_dict",
++        "",
++        "    def __getattr__(self, name: str) -> Any:",
++        "        if name.startswith('_'):",
++        "            raise AttributeError(name)",
++        "        try:",
++        "            return self._config[name]",
++        "        except KeyError:",
++        "            raise AttributeError(f\"Configuration key '{name}' not found\")",
++        "",
++        "    def __getitem__(self, key: str) -> Any:",
++        "        return self._config[key]",
++        "",
++        "    def get(self, key: str, default: Any = None) -> Any:",
++        "        return self._config.get(key, default)",
++        "",
++        "    def __contains__(self, key: str) -> bool:",
++        "        return key in self._config",
++        "",
++        "    def __repr__(self) -> str:",
++        "        return f'Config({self._config})'",
++        "",
++    ]
++    
++    # Build the complete code
++    lines = [
++        '"""Configuration Helper - Generated by config_scaffold tool',
++        "Config Source: " + config_source,
++        "Variable Name: " + config_variable_name,
++        "Defaults: " + (default_values if default_values else "none"),
++        '"""',
++        "",
++    ]
++    lines.extend(imports_lines)
++    lines.append("")
++    lines.append("")
++    lines.extend(defaults_lines)
++    lines.extend(load_code)
++    lines.extend(validation_code)
++    lines.extend(config_class)
++    
++    # Add example usage
++    lines.extend([
++        "",
++        "",
++        "# Example usage:",
++        'if __name__ == "__main__":',
++    ])
++    
++    if config_source == "environment":
++        lines.extend([
++            "    # Load from environment variables",
++            "    # Set APP_DEBUG=true APP_TIMEOUT=60 before running",
++            "    " + config_variable_name + " = Config(load_config_from_env('APP_'))",
++            "    print(f'" + config_variable_name + ": {" + config_variable_name + "}')",
++        ])
++    elif config_source == "json_file":
++        lines.extend([
++            "    # Load from JSON file",
++            '    # Create config.json: {"debug": true, "timeout": 30}',
++            "    try:",
++            "        " + config_variable_name + " = Config(load_config_from_file('config.json'))",
++            "        print(f'" + config_variable_name + ": {" + config_variable_name + "}')",
++            "    except FileNotFoundError as e:",
++            "        print(f\"Config file not found: {e}\")",
++        ])
++    elif config_source == "cli_args":
++        lines.extend([
++            "    # Load from command-line arguments",
++            "    # Run with: python script.py --debug --timeout=60",
++            "    " + config_variable_name + " = Config(load_config_from_cli())",
++            "    print(f'" + config_variable_name + ": {" + config_variable_name + "}')",
++        ])
++    else:  # combined
++        lines.extend([
++            "    # Load from combined sources",
++            "    # Priority: CLI args > env vars > config file > defaults",
++            "    # Run with: python script.py --debug --config-file=settings.json",
++            "    try:",
++            "        " + config_variable_name + " = Config(load_config(config_file='config.json'))",
++            "        print(f'" + config_variable_name + ": {" + config_variable_name + "}')",
++            "    except Exception as e:",
++            "        print(f\"Configuration error: {e}\")",
++        ])
++    
++    lines.extend([
++        "",
++        "    # Validate required keys",
++        "    # validate_config(config._config, required_keys=['host', 'port'])",
++        "",
++        "    # Access configuration values",
++        "    # debug_mode = " + config_variable_name + ".debug",
++        "    # timeout = " + config_variable_name + ".get('timeout', 30)",
++    ])
++    
++    code = "\n".join(lines)
++    return code
++
++
++def tool_function(config_source, config_variable_name, default_values):
++    """
++    Generate configuration parsing code based on the provided parameters.
++    """
++    try:
++        code = generate_config_code(config_source, config_variable_name, default_values)
++        return code
++    except Exception as e:
++        return "Error generating config scaffold code: " + str(e)
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python config_scaffold.py <config_source> <config_variable_name> <default_values>")
++        print("  config_source: environment, json_file, cli_args, or combined")
++        print("  config_variable_name: Name of config variable (e.g., 'config')")
++        print("  default_values: Comma-separated key=value pairs (e.g., 'debug=false,timeout=30')")
++        print("\nExample: python config_scaffold.py combined config 'debug=false,timeout=30,host=localhost'")
++        sys.exit(1)
++    
++    result = tool_function(sys.argv[1], sys.argv[2], sys.argv[3])
++    print(result)
+diff --git a/tools/db_scaffold.py b/tools/db_scaffold.py
+new file mode 100644
+index 0000000..ee56fa1
+--- /dev/null
++++ b/tools/db_scaffold.py
+@@ -0,0 +1,326 @@
++def tool_info():
++    return {
++        "name": "db_scaffold",
++        "description": """Generate complete, vetted Python database connection and query code snippets.
++This tool produces ready-to-use code for connecting to SQLite and other SQL databases with proper connection handling, query execution, and result processing.
++Use this when you need to interact with databases in a safe and consistent manner.
++The generated code can be copied directly into solution files.
++
++Key features:
++- Supports SQLite and other SQL databases via standard DB-API 2.0
++- Includes proper connection and cursor management
++- Handles parameterized queries to prevent SQL injection
++- Includes comprehensive error handling for database operations
++- Supports various result handling modes (fetch one, fetch all, affected rows)
++- Uses context managers where appropriate for resource cleanup""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "database_type": {
++                    "type": "string",
++                    "enum": ["sqlite", "sqlite_memory", "generic"],
++                    "description": "The database type. 'sqlite' for file-based SQLite, 'sqlite_memory' for in-memory SQLite, 'generic' for other SQL databases."
++                },
++                "connection_string_variable": {
++                    "type": "string",
++                    "description": "The name of the variable that will hold the connection string or database path (e.g., 'db_path', 'connection_string', 'dsn')."
++                },
++                "query_pattern": {
++                    "type": "string",
++                    "enum": ["select", "insert", "update", "delete", "execute"],
++                    "description": "The type of SQL query pattern. 'select' for queries returning rows, 'insert/update/delete' for modification queries, 'execute' for generic execution."
++                },
++                "result_handling": {
++                    "type": "string",
++                    "enum": ["fetch_one", "fetch_all", "fetch_dict", "affected_rows", "last_rowid"],
++                    "description": "How to handle query results. 'fetch_one' returns single row, 'fetch_all' returns all rows, 'fetch_dict' returns rows as dicts, 'affected_rows' returns count, 'last_rowid' returns last inserted ID."
++                }
++            },
++            "required": ["database_type", "connection_string_variable", "query_pattern", "result_handling"]
++        }
++    }
++
++
++def generate_db_code(database_type, connection_string_variable, query_pattern, result_handling):
++    """
++    Generate complete Python database connection and query code with proper error handling.
++    """
++    
++    # Build database-specific setup (with proper indentation for inside try block)
++    if database_type == "sqlite_memory":
++        db_setup_lines = [
++            "        # For in-memory SQLite database",
++            "        conn = sqlite3.connect(':memory:')",
++        ]
++        db_import_note = "# SQLite in-memory database"
++    elif database_type == "sqlite":
++        db_setup_lines = [
++            "        # Connect to SQLite database file",
++            "        conn = sqlite3.connect(" + connection_string_variable + ")",
++        ]
++        db_import_note = "# SQLite file-based database"
++    else:  # generic
++        db_setup_lines = [
++            "        # For generic SQL database (PostgreSQL, MySQL, etc.)",
++            "        # Modify the connection string format based on your database driver",
++            "        # Examples:",
++            "        #   PostgreSQL: " + connection_string_variable + " = 'postgresql://user:pass@host:port/dbname'",
++            "        #   MySQL: " + connection_string_variable + " = 'mysql://user:pass@host:port/dbname'",
++            "        #",
++            "        # This example uses sqlite3 as a placeholder. Replace with your actual driver:",
++            "        #   import psycopg2  # for PostgreSQL",
++            "        #   import mysql.connector  # for MySQL",
++            "        conn = sqlite3.connect(" + connection_string_variable + ")  # Replace with your driver's connect()",
++        ]
++        db_import_note = "# Generic SQL database (template - customize for your driver)"
++    
++    # Build query execution based on pattern
++    if query_pattern == "select":
++        query_lines = [
++            "        # Execute SELECT query with parameters",
++            "        cursor.execute(query, params)",
++        ]
++    elif query_pattern in ["insert", "update", "delete"]:
++        query_lines = [
++            "        # Execute " + query_pattern.upper() + " query with parameters",
++            "        cursor.execute(query, params)",
++        ]
++    else:  # execute
++        query_lines = [
++            "        # Execute generic SQL with parameters",
++            "        cursor.execute(query, params)",
++        ]
++    
++    # Build result handling based on mode
++    if result_handling == "fetch_one":
++        result_lines = [
++            "        # Fetch and return a single row",
++            "        row = cursor.fetchone()",
++            "        return row  # Returns None if no rows",
++        ]
++    elif result_handling == "fetch_all":
++        result_lines = [
++            "        # Fetch and return all rows",
++            "        rows = cursor.fetchall()",
++            "        return rows  # Returns empty list if no rows",
++        ]
++    elif result_handling == "fetch_dict":
++        result_lines = [
++            "        # Fetch all rows and convert to list of dictionaries",
++            "        if cursor.description:",
++            "            columns = [desc[0] for desc in cursor.description]",
++            "            rows = cursor.fetchall()",
++            "            return [dict(zip(columns, row)) for row in rows]",
++            "        return []",
++        ]
++    elif result_handling == "affected_rows":
++        result_lines = [
++            "        # Get the number of affected rows",
++            "        conn.commit()",
++            "        return cursor.rowcount",
++        ]
++    else:  # last_rowid
++        result_lines = [
++            "        # Commit the transaction and return last inserted row ID",
++            "        conn.commit()",
++            "        return cursor.lastrowid",
++        ]
++    
++    # Build imports
++    imports_lines = [
++        "import sqlite3",
++        "from sqlite3 import Error as SQLiteError",
++    ]
++    
++    # Build the complete code
++    lines = [
++        '"""Database Helper - Generated by db_scaffold tool',
++        "Database Type: " + database_type,
++        "Query Pattern: " + query_pattern,
++        "Result Handling: " + result_handling,
++        db_import_note,
++        '"""',
++        "",
++    ]
++    lines.extend(imports_lines)
++    lines.append("")
++    lines.append("")
++    
++    # Add main query function
++    lines.extend([
++        "def execute_query(" + connection_string_variable + ", query, params=None):",
++        '    """',
++        "    Execute a database query with proper connection handling and error management.",
++        "    ",
++        "    Args:",
++        "        " + connection_string_variable + ": Database connection string or file path",
++        "        query: SQL query string with placeholders (use ? for sqlite3)",
++        "        params: Optional tuple or dict of query parameters",
++        "        ",
++        "    Returns:",
++    ])
++    
++    if result_handling in ["fetch_one", "fetch_all", "fetch_dict"]:
++        lines.append("        Query results (rows as tuple(s) or dict(s))")
++    elif result_handling == "affected_rows":
++        lines.append("        Number of rows affected by the query")
++    else:
++        lines.append("        Last inserted row ID (for INSERT operations)")
++    
++    lines.extend([
++        "        ",
++        "    Raises:",
++        "        SQLiteError: If a database error occurs",
++        "        ValueError: If query or connection string is invalid",
++        "        ConnectionError: If unable to connect to database",
++        '    """',
++        "    # Validate inputs",
++        "    if not " + connection_string_variable + ":",
++        '        raise ValueError("Connection string cannot be empty")',
++        "    if not query:",
++        '        raise ValueError("SQL query cannot be empty")',
++        "",
++        "    # Default params to empty tuple if not provided",
++        "    if params is None:",
++        "        params = ()",
++        "",
++        "    conn = None",
++        "    cursor = None",
++        "",
++        "    try:",
++    ])
++    
++    lines.extend(db_setup_lines)
++    lines.append("")
++    lines.extend([
++        "        # Create a cursor for executing queries",
++        "        cursor = conn.cursor()",
++        "",
++    ])
++    
++    lines.extend(query_lines)
++    lines.append("")
++    lines.extend(result_lines)
++    lines.append("")
++    
++    # Add exception handlers
++    lines.extend([
++        "    except SQLiteError as e:",
++        '        raise SQLiteError(f"Database error: {e}") from e',
++        "",
++        "    except ValueError as e:",
++        "        raise",
++        "",
++        "    except Exception as e:",
++        '        raise type(e)(f"Unexpected error during database operation: {e}") from e',
++        "",
++        "    finally:",
++        "        # Clean up resources",
++        "        if cursor:",
++        "            cursor.close()",
++        "        if conn:",
++        "            conn.close()",
++        "",
++    ])
++    
++    # Add helper function for transactions (optional but useful)
++    lines.extend([
++        "",
++        "def execute_transaction(db_path, queries_with_params):",
++        '    """',
++        "    Execute multiple queries in a transaction.",
++        "    ",
++        "    Args:",
++        "        db_path: Database connection string or file path",
++        "        queries_with_params: List of (query, params) tuples",
++        "        ",
++        "    Returns:",
++        "        True if all queries succeeded",
++        "        ",
++        "    Raises:",
++        "        SQLiteError: If any query fails (transaction is rolled back)",
++        '    """',
++        "    conn = None",
++        "    try:",
++        "        conn = sqlite3.connect(" + connection_string_variable + ")",
++        "        cursor = conn.cursor()",
++        "        ",
++        "        try:",
++        "            for query, params in queries_with_params:",
++        "                cursor.execute(query, params)",
++        "            conn.commit()",
++        "            return True",
++        "        except Exception:",
++        "            conn.rollback()",
++        "            raise",
++        "        finally:",
++        "            cursor.close()",
++        "    except SQLiteError as e:",
++        '        raise SQLiteError(f"Transaction failed: {e}") from e',
++        "    finally:",
++        "        if conn:",
++        "            conn.close()",
++        "",
++    ])
++    
++    # Add example usage
++    lines.extend([
++        "",
++        "# Example usage:",
++        'if __name__ == "__main__":',
++    ])
++    
++    if database_type == "sqlite_memory":
++        lines.append('    test_db = ":memory:"  # In-memory database')
++    else:
++        lines.append('    test_db = "example.db"  # Replace with your database path')
++    
++    lines.extend([
++        "",
++        "    # Example SELECT query",
++        '    select_query = "SELECT * FROM users WHERE id = ?"',
++        "    try:",
++        "        result = execute_query(test_db, select_query, (1,))",
++        '        print(f"Query result: {result}")',
++        "    except SQLiteError as e:",
++        '        print(f"Database error: {e}")',
++        "",
++        "    # Example INSERT query",
++        '    insert_query = "INSERT INTO users (name, email) VALUES (?, ?)"',
++        "    try:",
++        "        row_id = execute_query(test_db, insert_query, ('John Doe', 'john@example.com'))",
++        '        print(f"Inserted row ID: {row_id}")',
++        "    except SQLiteError as e:",
++        '        print(f"Database error: {e}")',
++    ])
++    
++    code = "\n".join(lines)
++    return code
++
++
++def tool_function(database_type, connection_string_variable, query_pattern, result_handling):
++    """
++    Generate database connection and query code based on the provided parameters.
++    """
++    try:
++        code = generate_db_code(database_type, connection_string_variable, query_pattern, result_handling)
++        return code
++    except Exception as e:
++        return "Error generating database scaffold code: " + str(e)
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 5:
++        print("Usage: python db_scaffold.py <database_type> <connection_string_variable> <query_pattern> <result_handling>")
++        print("  database_type: sqlite, sqlite_memory, or generic")
++        print("  connection_string_variable: Name of connection variable (e.g., 'db_path')")
++        print("  query_pattern: select, insert, update, delete, or execute")
++        print("  result_handling: fetch_one, fetch_all, fetch_dict, affected_rows, or last_rowid")
++        print("\nExample: python db_scaffold.py sqlite db_path select fetch_all")
++        sys.exit(1)
++    
++    result = tool_function(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
++    print(result)
+diff --git a/tools/file_io_scaffold.py b/tools/file_io_scaffold.py
+new file mode 100644
+index 0000000..d85356d
+--- /dev/null
++++ b/tools/file_io_scaffold.py
+@@ -0,0 +1,363 @@
++def tool_info():
++    return {
++        "name": "file_io_scaffold",
++        "description": """Generate complete, vetted Python file I/O code snippets.
++This tool produces ready-to-use code for reading and writing files with proper encoding, error handling, and context manager usage.
++Use this when you need to perform file operations in a safe and consistent manner.
++The generated code can be copied directly into solution files.
++
++Key features:
++- Supports read, write, and append operations
++- Handles various text encodings (UTF-8, ASCII, etc.)
++- Includes proper error handling for file not found, permission errors, etc.
++- Uses context managers for safe file handling
++- Supports both text and binary modes
++- Uses Python standard library for maximum compatibility""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "operation": {
++                    "type": "string",
++                    "enum": ["read", "write", "append"],
++                    "description": "The file operation to perform. 'read' for reading, 'write' for overwriting, 'append' for adding to end."
++                },
++                "file_path_variable": {
++                    "type": "string",
++                    "description": "The name of the variable that will hold the file path (e.g., 'file_path', 'filename', 'path')."
++                },
++                "encoding": {
++                    "type": "string",
++                    "description": "The text encoding to use (e.g., 'utf-8', 'ascii', 'latin-1'). Use 'binary' for binary mode."
++                },
++                "error_handling": {
++                    "type": "string",
++                    "enum": ["strict", "ignore", "replace", "backslashreplace"],
++                    "description": "Error handling mode for encoding/decoding errors. 'strict' raises exceptions, 'ignore' skips errors, 'replace' uses replacement characters."
++                },
++                "return_type": {
++                    "type": "string",
++                    "enum": ["string", "lines", "bytes"],
++                    "description": "For read operations: 'string' returns full content, 'lines' returns list of lines, 'bytes' returns raw bytes. Ignored for write/append."
++                }
++            },
++            "required": ["operation", "file_path_variable", "encoding", "error_handling", "return_type"]
++        }
++    }
++
++
++def generate_file_io_code(operation, file_path_variable, encoding, error_handling, return_type):
++    """
++    Generate complete Python file I/O code with proper error handling.
++    
++    Args:
++        operation: "read", "write", or "append"
++        file_path_variable: Name of the file path variable
++        encoding: Text encoding to use (e.g., 'utf-8')
++        error_handling: Error handling mode
++        return_type: "string", "lines", or "bytes"
++    
++    Returns:
++        Complete Python code snippet as a string
++    """
++    
++    # Determine if binary mode
++    is_binary = encoding.lower() == "binary"
++    
++    # Build mode string
++    if operation == "read":
++        mode = "rb" if is_binary else "r"
++    elif operation == "write":
++        mode = "wb" if is_binary else "w"
++    else:  # append
++        mode = "ab" if is_binary else "a"
++    
++    # Build encoding parameter (only for text mode)
++    encoding_param = "" if is_binary else ", encoding='" + encoding + "', errors='" + error_handling + "'"
++    
++    # Build imports
++    imports_lines = [
++        "import os",
++        "from pathlib import Path",
++    ]
++    
++    # Build function body based on operation
++    if operation == "read":
++        # Build return handling for read operations
++        if return_type == "lines":
++            return_lines = [
++                "            # Return as list of lines (preserving line endings)",
++                "            return content.splitlines(keepends=True)",
++            ]
++        elif return_type == "bytes":
++            return_lines = [
++                "            # Return as bytes",
++                "            return content",
++            ]
++        else:  # string
++            return_lines = [
++                "            # Return as string",
++                "            return content",
++            ]
++        
++        func_lines = [
++            "def read_file(" + file_path_variable + "):",
++            '    """',
++            "    Read file contents with proper error handling.",
++            "    ",
++            "    Args:",
++            "        " + file_path_variable + ": Path to the file to read",
++            "        ",
++            "    Returns:",
++            "        File content as " + ("bytes" if is_binary or return_type == "bytes" else "string" if return_type == "string" else "list of lines"),
++            "        ",
++            "    Raises:",
++            "        FileNotFoundError: If the file does not exist",
++            "        PermissionError: If permission to read the file is denied",
++            "        IsADirectoryError: If the path points to a directory",
++            "        UnicodeDecodeError: If the file cannot be decoded with the specified encoding",
++            '    """',
++            "    # Validate input path",
++            "    if not " + file_path_variable + ":",
++            '        raise ValueError("File path cannot be empty")',
++            "",
++            "    # Convert to Path object for consistent handling",
++            "    path = Path(" + file_path_variable + ")",
++            "",
++            "    # Check if file exists",
++            "    if not path.exists():",
++            '        raise FileNotFoundError(f"File not found: {' + file_path_variable + '}")',
++            "",
++            "    # Check if it's a file (not a directory)",
++            "    if not path.is_file():",
++            '        raise IsADirectoryError(f"Path is a directory, not a file: {' + file_path_variable + '}")',
++            "",
++            "    try:",
++            "        # Open file with mode '" + mode + "' and read contents",
++            "        with open(" + file_path_variable + ", '" + mode + "'" + encoding_param + ") as f:",
++            "            content = f.read()",
++            "",
++        ]
++        func_lines.extend(return_lines)
++        
++    elif operation == "write":
++        func_lines = [
++            "def write_file(" + file_path_variable + ", content):",
++            '    """',
++            "    Write content to file with proper error handling. Overwrites existing file.",
++            "    ",
++            "    Args:",
++            "        " + file_path_variable + ": Path to the file to write",
++            "        content: Content to write to the file (string or bytes)",
++            "        ",
++            "    Returns:",
++            "        True if write was successful",
++            "        ",
++            "    Raises:",
++            "        PermissionError: If permission to write the file is denied",
++            "        IsADirectoryError: If the path points to a directory",
++            "        UnicodeEncodeError: If the content cannot be encoded with the specified encoding",
++            '    """',
++            "    # Validate input path",
++            "    if not " + file_path_variable + ":",
++            '        raise ValueError("File path cannot be empty")',
++            "",
++            "    # Convert to Path object for consistent handling",
++            "    path = Path(" + file_path_variable + ")",
++            "",
++            "    # Check if path is a directory",
++            "    if path.exists() and not path.is_file():",
++            '        raise IsADirectoryError(f"Path is a directory, not a file: {' + file_path_variable + '}")',
++            "",
++            "    # Create parent directories if they don't exist",
++            "    parent_dir = path.parent",
++            "    if parent_dir and not parent_dir.exists():",
++            "        parent_dir.mkdir(parents=True, exist_ok=True)",
++            "",
++            "    try:",
++            "        # Open file with mode '" + mode + "' and write contents",
++            "        with open(" + file_path_variable + ", '" + mode + "'" + encoding_param + ") as f:",
++            "            f.write(content)",
++            "        return True",
++            "",
++        ]
++        
++    else:  # append
++        func_lines = [
++            "def append_to_file(" + file_path_variable + ", content):",
++            '    """',
++            "    Append content to file with proper error handling. Creates file if it doesn't exist.",
++            "    ",
++            "    Args:",
++            "        " + file_path_variable + ": Path to the file to append to",
++            "        content: Content to append to the file (string or bytes)",
++            "        ",
++            "    Returns:",
++            "        True if append was successful",
++            "        ",
++            "    Raises:",
++            "        PermissionError: If permission to write the file is denied",
++            "        IsADirectoryError: If the path points to a directory",
++            "        UnicodeEncodeError: If the content cannot be encoded with the specified encoding",
++            '    """',
++            "    # Validate input path",
++            "    if not " + file_path_variable + ":",
++            '        raise ValueError("File path cannot be empty")',
++            "",
++            "    # Convert to Path object for consistent handling",
++            "    path = Path(" + file_path_variable + ")",
++            "",
++            "    # Check if path exists and is a directory",
++            "    if path.exists() and not path.is_file():",
++            '        raise IsADirectoryError(f"Path is a directory, not a file: {' + file_path_variable + '}")',
++            "",
++            "    # Create parent directories if they don't exist",
++            "    parent_dir = path.parent",
++            "    if parent_dir and not parent_dir.exists():",
++            "        parent_dir.mkdir(parents=True, exist_ok=True)",
++            "",
++            "    try:",
++            "        # Open file with mode '" + mode + "' and append contents",
++            "        with open(" + file_path_variable + ", '" + mode + "'" + encoding_param + ") as f:",
++            "            f.write(content)",
++            "        return True",
++            "",
++        ]
++    
++    # Add exception handlers
++    exception_handlers = [
++        "    except FileNotFoundError:",
++        "        raise",
++        "",
++        "    except PermissionError:",
++        '        raise PermissionError(f"Permission denied: {' + file_path_variable + '}") from None',
++        "",
++        "    except IsADirectoryError:",
++        "        raise",
++        "",
++    ]
++    
++    if not is_binary:
++        exception_handlers.extend([
++            "    except UnicodeDecodeError as e:",
++            '        raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Cannot decode file {' + file_path_variable + '}: {e.reason}")',
++            "",
++            "    except UnicodeEncodeError as e:",
++            '        raise UnicodeEncodeError(e.encoding, e.object, e.start, e.end, f"Cannot encode content for {' + file_path_variable + '}: {e.reason}")',
++            "",
++        ])
++    
++    exception_handlers.extend([
++        "    except OSError as e:",
++        '        raise OSError(f"OS error while accessing file {' + file_path_variable + '}: {e}") from e',
++        "",
++        "    except Exception as e:",
++        '        raise type(e)(f"Unexpected error with file {' + file_path_variable + '}: {e}") from e',
++    ])
++    
++    func_lines.extend(exception_handlers)
++    
++    # Build example usage
++    if operation == "read":
++        if return_type == "string":
++            content_var = "content"
++            print_msg = 'print(f"Read {len(content)} characters")'
++        elif return_type == "lines":
++            content_var = "lines"
++            print_msg = 'print(f"Read {len(lines)} lines")'
++        else:
++            content_var = "content"
++            print_msg = 'print(f"Read {len(content)} bytes")'
++        
++        example_usage = [
++            "",
++            "",
++            "# Example usage:",
++            'if __name__ == "__main__":',
++            '    test_path = "example.txt"  # Replace with your file path',
++            "    try:",
++            "        " + content_var + " = read_file(test_path)",
++            "        " + print_msg,
++            "    except FileNotFoundError as e:",
++            '        print(f"File not found: {e}")',
++            "    except PermissionError as e:",
++            '        print(f"Permission denied: {e}")',
++            "    except Exception as e:",
++            '        print(f"Error: {e}")',
++        ]
++    else:
++        content_var = '"Sample content\\n"' if not is_binary else 'b"Sample binary content\\n"'
++        func_name = 'write_file' if operation == 'write' else 'append_to_file'
++        example_usage = [
++            "",
++            "",
++            "# Example usage:",
++            'if __name__ == "__main__":',
++            '    test_path = "example.txt"  # Replace with your file path',
++            '    sample_content = ' + content_var,
++            "    try:",
++            "        result = " + func_name + "(test_path, sample_content)",
++            '        if result:',
++            '            print("Operation completed successfully")',
++            "    except PermissionError as e:",
++            '        print(f"Permission denied: {e}")',
++            "    except Exception as e:",
++            '        print(f"Error: {e}")',
++        ]
++    
++    # Build the complete code
++    lines = [
++        '"""File I/O Helper - Generated by file_io_scaffold tool',
++        "Operation: " + operation,
++        "Encoding: " + encoding,
++        "Error Handling: " + error_handling,
++        "Return Type: " + return_type,
++        '"""',
++        "",
++    ]
++    lines.extend(imports_lines)
++    lines.append("")
++    lines.append("")
++    lines.extend(func_lines)
++    lines.extend(example_usage)
++    
++    code = "\n".join(lines)
++    return code
++
++
++def tool_function(operation, file_path_variable, encoding, error_handling, return_type):
++    """
++    Generate file I/O code based on the provided parameters.
++    
++    Args:
++        operation: "read", "write", or "append"
++        file_path_variable: Name of the file path variable
++        encoding: Text encoding to use (e.g., 'utf-8') or 'binary'
++        error_handling: Error handling mode
++        return_type: "string", "lines", or "bytes"
++    
++    Returns:
++        Complete Python code snippet as a string
++    """
++    try:
++        code = generate_file_io_code(operation, file_path_variable, encoding, error_handling, return_type)
++        return code
++    except Exception as e:
++        return "Error generating file I/O scaffold code: " + str(e)
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 6:
++        print("Usage: python file_io_scaffold.py <operation> <file_path_variable> <encoding> <error_handling> <return_type>")
++        print("  operation: read, write, or append")
++        print("  file_path_variable: Name of file path variable (e.g., 'file_path')")
++        print("  encoding: Text encoding (e.g., 'utf-8') or 'binary'")
++        print("  error_handling: strict, ignore, replace, or backslashreplace")
++        print("  return_type: string, lines, or bytes")
++        print("\nExample: python file_io_scaffold.py read file_path utf-8 strict string")
++        sys.exit(1)
++    
++    result = tool_function(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
++    print(result)
+diff --git a/tools/json_scaffold.py b/tools/json_scaffold.py
+new file mode 100644
+index 0000000..e2dfe72
+--- /dev/null
++++ b/tools/json_scaffold.py
+@@ -0,0 +1,451 @@
++def tool_info():
++    return {
++        "name": "json_scaffold",
++        "description": """Generate complete, vetted Python JSON handling code snippets.
++This tool produces ready-to-use code for JSON parsing, serialization, and validation with proper error handling.
++Use this when you need to work with JSON data in a safe and consistent manner.
++The generated code can be copied directly into solution files.
++
++Key features:
++- Supports JSON parsing from strings and files
++- Supports JSON serialization to strings and files
++- Includes JSON schema validation
++- Comprehensive error handling for malformed JSON
++- Configurable indentation and formatting options
++- Uses Python standard library (json module) for maximum compatibility""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "operation": {
++                    "type": "string",
++                    "enum": ["parse", "serialize", "validate"],
++                    "description": "The JSON operation. 'parse' for reading JSON, 'serialize' for writing JSON, 'validate' for schema validation."
++                },
++                "error_handling": {
++                    "type": "string",
++                    "enum": ["strict", "permissive", "custom"],
++                    "description": "Error handling level. 'strict' raises on any error, 'permissive' returns defaults on error, 'custom' allows custom error handling."
++                },
++                "indentation": {
++                    "type": "integer",
++                    "minimum": 0,
++                    "maximum": 8,
++                    "description": "Number of spaces for indentation when serializing (0 for compact, 2-4 for readable, None for default)."
++                }
++            },
++            "required": ["operation", "error_handling", "indentation"]
++        }
++    }
++
++
++def generate_json_code(operation, error_handling, indentation):
++    """
++    Generate complete Python JSON handling code with proper error handling.
++    """
++    
++    # Build indentation parameter
++    if indentation == 0:
++        indent_param = "None  # Compact output (no indentation)"
++        indent_value = "None"
++    else:
++        indent_param = str(indentation) + "  # " + str(indentation) + "-space indentation for readability"
++        indent_value = str(indentation)
++    
++    # Build imports
++    imports_lines = [
++        "import json",
++        "from typing import Any, Dict, List, Optional, Union",
++    ]
++    
++    # Build error handling code based on level
++    if error_handling == "strict":
++        parse_error_handling = [
++            "        # Strict mode: re-raise JSON decode errors with context",
++            "        raise",
++        ]
++        serialize_error_handling = [
++            "        # Strict mode: re-raise serialization errors",
++            "        raise",
++        ]
++    elif error_handling == "permissive":
++        parse_error_handling = [
++            "        # Permissive mode: return empty dict on parse failure",
++            "        return {}  # or return None based on your needs",
++        ]
++        serialize_error_handling = [
++            "        # Permissive mode: return empty string on serialization failure",
++            "        return ''",
++        ]
++    else:  # custom
++        parse_error_handling = [
++            "        # Custom error handling: log and return custom value",
++            "        # Customize this behavior based on your application needs",
++            '        error_msg = f"JSON parse error: {e}"',
++            "        # You could log this error, send to monitoring, etc.",
++            "        # logger.error(error_msg)",
++            "        return {'_parse_error': True, '_error_message': str(e)}",
++        ]
++        serialize_error_handling = [
++            "        # Custom error handling: log and return custom value",
++            "        # Customize this behavior based on your application needs",
++            '        error_msg = f"JSON serialization error: {e}"',
++            "        # You could log this error, send to monitoring, etc.",
++            "        # logger.error(error_msg)",
++            "        return '{\"_serialize_error\": true}'",
++        ]
++    
++    # Build function based on operation
++    if operation == "parse":
++        func_lines = [
++            "def parse_json(json_string: str) -> Union[Dict[str, Any], List[Any], None]:",
++            '    """',
++            "    Parse a JSON string into Python objects with proper error handling.",
++            "    ",
++            "    Args:",
++            "        json_string: The JSON string to parse",
++            "        ",
++            "    Returns:",
++            "        Parsed Python object (dict, list, or primitive types)",
++            "        Returns {} on error in permissive mode",
++            "        ",
++            "    Raises:",
++            "        json.JSONDecodeError: If the JSON is malformed (strict mode)",
++            "        ValueError: If input is not a string",
++            '    """',
++            "    # Validate input",
++            "    if not isinstance(json_string, str):",
++            '        raise ValueError(f"Expected string, got {type(json_string).__name__}")',
++            "",
++            "    # Handle empty or whitespace-only strings",
++            "    if not json_string.strip():",
++            "        return {}  # Return empty dict for empty input",
++            "",
++            "    try:",
++            "        # Parse JSON string",
++            "        result = json.loads(json_string)",
++            "        return result",
++            "",
++            "    except json.JSONDecodeError as e:",
++        ]
++        func_lines.extend(parse_error_handling)
++        func_lines.extend([
++            "",
++            "    except Exception as e:",
++            '        raise type(e)(f"Unexpected error parsing JSON: {e}") from e',
++        ])
++        
++        # Add file parsing helper
++        func_lines.extend([
++            "",
++            "",
++            "def parse_json_file(file_path: str) -> Union[Dict[str, Any], List[Any]]:",
++            '    """',
++            "    Parse a JSON file with proper error handling.",
++            "    ",
++            "    Args:",
++            "        file_path: Path to the JSON file",
++            "        ",
++            "    Returns:",
++            "        Parsed Python object from the file",
++            "        ",
++            "    Raises:",
++            "        FileNotFoundError: If the file does not exist",
++            "        json.JSONDecodeError: If the file contains invalid JSON",
++            '    """',
++            "    try:",
++            "        with open(file_path, 'r', encoding='utf-8') as f:",
++            "            return json.load(f)",
++            "    except FileNotFoundError:",
++            "        raise",
++            "    except json.JSONDecodeError as e:",
++            '        raise json.JSONDecodeError(f"Invalid JSON in file {file_path}", e.doc, e.pos)',
++            "    except Exception as e:",
++            '        raise type(e)(f"Error reading JSON file {file_path}: {e}") from e',
++        ])
++        
++    elif operation == "serialize":
++        func_lines = [
++            "def serialize_json(data: Any, pretty_print: bool = True) -> str:",
++            '    """',
++            "    Serialize Python objects to JSON string with proper error handling.",
++            "    ",
++            "    Args:",
++            "        data: Python object to serialize (dict, list, or primitives)",
++            "        pretty_print: Whether to use indentation for readability",
++            "        ",
++            "    Returns:",
++            "        JSON string representation of the data",
++            "        Returns empty string on error in permissive mode",
++            "        ",
++            "    Raises:",
++            "        TypeError: If the object is not JSON serializable (strict mode)",
++            "        ValueError: If data is None",
++            '    """',
++            "    # Validate input",
++            "    if data is None:",
++            '        raise ValueError("Cannot serialize None to JSON")',
++            "",
++            "    # Determine indentation",
++            "    indent = " + indent_value + " if pretty_print else None",
++            "",
++            "    try:",
++            "        # Serialize to JSON string",
++            "        # ensure_ascii=False allows Unicode characters",
++            "        # sort_keys=True for consistent output",
++            "        result = json.dumps(",
++            "            data,",
++            "            indent=indent,",
++            "            ensure_ascii=False,",
++            "            sort_keys=True,",
++            "        )",
++            "        return result",
++            "",
++            "    except TypeError as e:",
++            "        # Handle non-serializable objects",
++        ]
++        func_lines.extend(serialize_error_handling)
++        func_lines.extend([
++            "",
++            "    except Exception as e:",
++            '        raise type(e)(f"Unexpected error serializing JSON: {e}") from e',
++        ])
++        
++        # Add file writing helper
++        func_lines.extend([
++            "",
++            "",
++            "def write_json_file(file_path: str, data: Any, pretty_print: bool = True) -> bool:",
++            '    """',
++            "    Write Python objects to a JSON file with proper error handling.",
++            "    ",
++            "    Args:",
++            "        file_path: Path to the output JSON file",
++            "        data: Python object to serialize",
++            "        pretty_print: Whether to use indentation for readability",
++            "        ",
++            "    Returns:",
++            "        True if write was successful",
++            "        ",
++            "    Raises:",
++            "        PermissionError: If unable to write to the file",
++            "        TypeError: If the object is not JSON serializable",
++            '    """',
++            "    try:",
++            "        json_string = serialize_json(data, pretty_print)",
++            "        with open(file_path, 'w', encoding='utf-8') as f:",
++            "            f.write(json_string)",
++            "        return True",
++            "    except (PermissionError, OSError) as e:",
++            '        raise type(e)(f"Cannot write to file {file_path}: {e}") from e',
++            "    except TypeError:",
++            "        raise",
++            "    except Exception as e:",
++            '        raise type(e)(f"Error writing JSON file {file_path}: {e}") from e',
++        ])
++        
++    else:  # validate
++        func_lines = [
++            "def validate_json(json_string: str, required_fields: Optional[List[str]] = None) -> Dict[str, Any]:",
++            '    """',
++            "    Validate a JSON string and optionally check for required fields.",
++            "    ",
++            "    Args:",
++            "        json_string: The JSON string to validate",
++            "        required_fields: Optional list of field names that must be present",
++            "        ",
++            "    Returns:",
++            "        Dict with 'valid' (bool), 'data' (parsed object), and 'errors' (list)",
++            "        ",
++            "    Raises:",
++            "        ValueError: If input is not a string",
++            '    """',
++            "    # Validate input",
++            "    if not isinstance(json_string, str):",
++            '        raise ValueError(f"Expected string, got {type(json_string).__name__}")',
++            "",
++            "    result = {",
++            "        'valid': False,",
++            "        'data': None,",
++            "        'errors': [],",
++            "    }",
++            "",
++            "    # Handle empty or whitespace-only strings",
++            "    if not json_string.strip():",
++            "        result['errors'].append('Empty JSON string')",
++            "        return result",
++            "",
++            "    try:",
++            "        # Parse JSON to validate syntax",
++            "        data = json.loads(json_string)",
++            "        result['data'] = data",
++            "",
++            "        # Check if required fields are present (if specified)",
++            "        if required_fields:",
++            "            if not isinstance(data, dict):",
++            "                result['errors'].append('JSON root must be an object for field validation')",
++            "            else:",
++            "                missing_fields = [f for f in required_fields if f not in data]",
++            "                if missing_fields:",
++            "                    result['errors'].append(f'Missing required fields: {missing_fields}')",
++            "",
++            "        # If no errors, mark as valid",
++            "        if not result['errors']:",
++            "            result['valid'] = True",
++            "",
++            "        return result",
++            "",
++            "    except json.JSONDecodeError as e:",
++            "        result['errors'].append(f'Invalid JSON syntax at line {e.lineno}, column {e.colno}: {e.msg}')",
++            "        return result",
++            "",
++            "    except Exception as e:",
++            "        result['errors'].append(f'Unexpected validation error: {e}')",
++            "        return result",
++        ]
++        
++        # Add schema validation helper
++        func_lines.extend([
++            "",
++            "",
++            "def validate_json_schema(data: Any, schema: Dict[str, Any]) -> Dict[str, Any]:",
++            '    """',
++            "    Validate JSON data against a simple schema (basic type checking).",
++            "    For complex schema validation, consider using the jsonschema library.",
++            "    ",
++            "    Args:",
++            "        data: The parsed JSON data to validate",
++            "        schema: A simple schema dict with 'type' and optional 'properties'",
++            "        ",
++            "    Returns:",
++            "        Dict with 'valid' (bool) and 'errors' (list)",
++            '    """',
++            "    result = {",
++            "        'valid': True,",
++            "        'errors': [],",
++            "    }",
++            "",
++            "    # Check type",
++            "    if 'type' in schema:",
++            "        expected_type = schema['type']",
++            "        type_map = {",
++            "            'string': str,",
++            "            'number': (int, float),",
++            "            'integer': int,",
++            "            'boolean': bool,",
++            "            'array': list,",
++            "            'object': dict,",
++            "            'null': type(None),",
++            "        }",
++            "        python_type = type_map.get(expected_type)",
++            "        if python_type and not isinstance(data, python_type):",
++            "            result['errors'].append(f'Expected type {expected_type}, got {type(data).__name__}')",
++            "            result['valid'] = False",
++            "",
++            "    # Check required properties for objects",
++            "    if isinstance(data, dict) and 'properties' in schema:",
++            "        required = schema.get('required', [])",
++            "        for field in required:",
++            "            if field not in data:",
++            "                result['errors'].append(f'Missing required field: {field}')",
++            "                result['valid'] = False",
++            "",
++            "    return result",
++        ])
++    
++    # Build example usage
++    lines = [
++        '"""JSON Helper - Generated by json_scaffold tool',
++        "Operation: " + operation,
++        "Error Handling: " + error_handling,
++        "Indentation: " + indent_param,
++        '"""',
++        "",
++    ]
++    lines.extend(imports_lines)
++    lines.append("")
++    lines.append("")
++    lines.extend(func_lines)
++    
++    # Add example usage section
++    lines.extend([
++        "",
++        "",
++        "# Example usage:",
++        'if __name__ == "__main__":',
++    ])
++    
++    if operation == "parse":
++        lines.extend([
++            '    # Example JSON string',
++            '    json_str = \'{"name": "Alice", "age": 30, "active": true}\'',
++            "",
++            "    # Parse JSON",
++            "    try:",
++            "        data = parse_json(json_str)",
++            '        print(f"Parsed data: {data}")',
++            '        print(f"Name: {data.get(\'name\')}")',
++            "    except json.JSONDecodeError as e:",
++            '        print(f"Invalid JSON: {e}")',
++            "",
++            "    # Parse from file",
++            '    # data = parse_json_file("config.json")',
++        ])
++    elif operation == "serialize":
++        lines.extend([
++            '    # Example Python object',
++            '    data = {"name": "Alice", "age": 30, "active": True}',
++            "",
++            "    # Serialize to JSON string",
++            "    try:",
++            "        json_str = serialize_json(data)",
++            '        print(f"Serialized JSON: {json_str}")',
++            "    except TypeError as e:",
++            '        print(f"Serialization error: {e}")',
++            "",
++            "    # Write to file",
++            '    # write_json_file("output.json", data)',
++        ])
++    else:  # validate
++        lines.extend([
++            '    # Example JSON strings',
++            '    valid_json = \'{"name": "Alice", "age": 30}\'',
++            '    invalid_json = \'{"name": "Alice", "age": }\'',
++            "",
++            "    # Validate JSON",
++            "    result = validate_json(valid_json, required_fields=['name'])",
++            '    print(f"Validation result: {result}")',
++            "",
++            "    # Validate invalid JSON",
++            "    result = validate_json(invalid_json)",
++            '    print(f"Invalid JSON result: {result}")',
++        ])
++    
++    code = "\n".join(lines)
++    return code
++
++
++def tool_function(operation, error_handling, indentation):
++    """
++    Generate JSON handling code based on the provided parameters.
++    """
++    try:
++        code = generate_json_code(operation, error_handling, indentation)
++        return code
++    except Exception as e:
++        return "Error generating JSON scaffold code: " + str(e)
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python json_scaffold.py <operation> <error_handling> <indentation>")
++        print("  operation: parse, serialize, or validate")
++        print("  error_handling: strict, permissive, or custom")
++        print("  indentation: 0-8 (0 for compact)")
++        print("\nExample: python json_scaffold.py parse strict 2")
++        sys.exit(1)
++    
++    result = tool_function(sys.argv[1], sys.argv[2], int(sys.argv[3]))
++    print(result)
+diff --git a/tools/logging_scaffold.py b/tools/logging_scaffold.py
+new file mode 100644
+index 0000000..45578c7
+--- /dev/null
++++ b/tools/logging_scaffold.py
+@@ -0,0 +1,319 @@
++def tool_info():
++    return {
++        "name": "logging_scaffold",
++        "description": """Generate complete, vetted Python logging configuration code snippets.
++This tool produces ready-to-use code for setting up standardized logging with file and console handlers.
++Use this when you need consistent, production-ready logging in your applications.
++The generated code can be copied directly into solution files.
++
++Key features:
++- Supports multiple log levels (DEBUG, INFO, WARNING, ERROR, CRITICAL)
++- Configurable output destinations (console, file, or both)
++- Multiple format styles (simple, detailed, JSON)
++- Proper handler configuration with rotation support
++- Thread-safe logging setup
++- Uses Python standard library (logging module) for maximum compatibility""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "log_level": {
++                    "type": "string",
++                    "enum": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
++                    "description": "The minimum log level to capture. DEBUG shows all messages, CRITICAL shows only critical errors."
++                },
++                "output_destinations": {
++                    "type": "array",
++                    "items": {
++                        "type": "string",
++                        "enum": ["console", "file"]
++                    },
++                    "description": "Where to output logs. Can include 'console', 'file', or both."
++                },
++                "format_style": {
++                    "type": "string",
++                    "enum": ["simple", "detailed", "json"],
++                    "description": "Log message format. 'simple' for basic messages, 'detailed' with timestamps and source, 'json' for structured logging."
++                }
++            },
++            "required": ["log_level", "output_destinations", "format_style"]
++        }
++    }
++
++
++def generate_logging_code(log_level, output_destinations, format_style):
++    """
++    Generate complete Python logging configuration code with proper setup.
++    """
++    
++    # Build format string based on style
++    if format_style == "simple":
++        format_string = "%(levelname)s: %(message)s"
++        format_description = "Simple format: level and message only"
++    elif format_style == "detailed":
++        format_string = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(funcName)s | %(message)s"
++        format_description = "Detailed format: timestamp, level, module, line, function, message"
++    else:  # json
++        format_string = "json"  # Special marker, handled separately
++        format_description = "JSON format: structured logging with all fields as JSON"
++    
++    # Build handlers setup
++    handlers_setup = []
++    
++    if "console" in output_destinations:
++        handlers_setup.extend([
++            "    # Create console handler",
++            "    console_handler = logging.StreamHandler(sys.stdout)",
++            "    console_handler.setLevel(log_level)",
++            "    console_handler.setFormatter(formatter)",
++            "    logger.addHandler(console_handler)",
++            "",
++        ])
++    
++    if "file" in output_destinations:
++        handlers_setup.extend([
++            "    # Create file handler with rotation",
++            "    # RotatingFileHandler rotates when file reaches maxBytes",
++            "    # backupCount keeps old log files",
++            "    file_handler = RotatingFileHandler(",
++            "        log_file,",
++            "        maxBytes=10*1024*1024,  # 10 MB",
++            "        backupCount=5,  # Keep 5 backup files",
++            "        encoding='utf-8'",
++            "    )",
++            "    file_handler.setLevel(log_level)",
++            "    file_handler.setFormatter(formatter)",
++            "    logger.addHandler(file_handler)",
++            "",
++        ])
++    
++    # Build imports
++    imports_lines = [
++        "import logging",
++        "import sys",
++        "from logging.handlers import RotatingFileHandler",
++    ]
++    
++    if format_style == "json":
++        imports_lines.append("import json")
++        imports_lines.append("from datetime import datetime")
++    
++    # Build formatter setup based on style
++    if format_style == "json":
++        formatter_setup = [
++            "    # For JSON logging, we use a custom formatter",
++            "    class JSONFormatter(logging.Formatter):",
++            "        def format(self, record):",
++            "            log_data = {",
++            "                'timestamp': datetime.utcnow().isoformat(),",
++            "                'level': record.levelname,",
++            "                'logger': record.name,",
++            "                'message': record.getMessage(),",
++            "                'module': record.module,",
++            "                'function': record.funcName,",
++            "                'line': record.lineno,",
++            "            }",
++            "            # Add exception info if present",
++            "            if record.exc_info:",
++            "                log_data['exception'] = self.formatException(record.exc_info)",
++            "            return json.dumps(log_data)",
++            "",
++            "    formatter = JSONFormatter()",
++        ]
++    else:
++        formatter_setup = [
++            "    # Create formatter - " + format_description,
++            '    formatter = logging.Formatter("' + format_string + '")',
++        ]
++    
++    # Build the complete code
++    lines = [
++        '"""Logging Helper - Generated by logging_scaffold tool',
++        "Log Level: " + log_level,
++        "Output Destinations: " + ", ".join(output_destinations),
++        "Format Style: " + format_style,
++        '"""',
++        "",
++    ]
++    lines.extend(imports_lines)
++    lines.append("")
++    lines.append("")
++    
++    # Add main setup function
++    lines.extend([
++        "def setup_logging(",
++        "    log_level: str = '" + log_level + "',",
++        "    log_file: str = 'app.log',",
++        "    logger_name: str = __name__,",
++        ") -> logging.Logger:",
++        '    """',
++        "    Set up logging with file and/or console handlers.",
++        "    ",
++        "    Args:",
++        "        log_level: Minimum log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)",
++        "        log_file: Path to the log file (used if file handler is enabled)",
++        "        logger_name: Name for the logger instance",
++        "        ",
++        "    Returns:",
++        "        Configured logger instance",
++        "        ",
++        "    Raises:",
++        "        ValueError: If invalid log level is provided",
++        "        PermissionError: If unable to write to log file",
++        '    """',
++        "    # Map string log level to logging constant",
++        "    level_map = {",
++        "        'DEBUG': logging.DEBUG,",
++        "        'INFO': logging.INFO,",
++        "        'WARNING': logging.WARNING,",
++        "        'ERROR': logging.ERROR,",
++        "        'CRITICAL': logging.CRITICAL,",
++        "    }",
++        "",
++        "    # Validate and convert log level",
++        "    if log_level not in level_map:",
++        "        raise ValueError(f\"Invalid log level: {log_level}. Must be one of: {list(level_map.keys())}\")",
++        "",
++        "    log_level_const = level_map[log_level]",
++        "",
++        "    # Create or get logger",
++        "    logger = logging.getLogger(logger_name)",
++        "    logger.setLevel(log_level_const)",
++        "",
++        "    # Clear existing handlers to avoid duplicates",
++        "    logger.handlers.clear()",
++        "",
++    ])
++    
++    lines.extend(formatter_setup)
++    lines.append("")
++    lines.extend(handlers_setup)
++    
++    # Add error handling for file operations
++    if "file" in output_destinations:
++        lines.extend([
++            "    # Ensure log directory exists",
++            "    from pathlib import Path",
++            "    log_path = Path(log_file)",
++            "    log_path.parent.mkdir(parents=True, exist_ok=True)",
++            "",
++        ])
++    
++    lines.extend([
++        "    # Prevent log messages from propagating to parent loggers",
++        "    logger.propagate = False",
++        "",
++        "    return logger",
++        "",
++    ])
++    
++    # Add convenience functions
++    lines.extend([
++        "",
++        "def get_logger(name: str = __name__) -> logging.Logger:",
++        '    """',
++        "    Get a logger instance with the default configuration.",
++        "    ",
++        "    Args:",
++        "        name: Logger name (typically __name__)",
++        "        ",
++        "    Returns:",
++        "        Configured logger instance",
++        '    """',
++        "    return setup_logging(logger_name=name)",
++        "",
++    ])
++    
++    # Add context manager for logging
++    lines.extend([
++        "",
++        "class log_context:",
++        '    """',
++        "    Context manager for logging entry and exit of code blocks.",
++        "    ",
++        "    Usage:",
++        "        with log_context('my_operation'):",
++        "            # do something",
++        "    ",
++        "    Or with custom logger:",
++        "        with log_context('my_operation', logger=my_logger):",
++        "            # do something",
++        '    """',
++        "    def __init__(self, operation: str, logger: logging.Logger = None, level: str = 'INFO'):",
++        "        self.operation = operation",
++        "        self.logger = logger or get_logger()",
++        "        self.level = getattr(logging, level.upper(), logging.INFO)",
++        "",
++        "    def __enter__(self):",
++        "        self.logger.log(self.level, f'Entering: {self.operation}')",
++        "        return self",
++        "",
++        "    def __exit__(self, exc_type, exc_val, exc_tb):",
++        "        if exc_type is not None:",
++        "            self.logger.error(f'Exiting: {self.operation} - Error: {exc_val}')",
++        "        else:",
++        "            self.logger.log(self.level, f'Exiting: {self.operation} - Success')",
++        "        return False  # Don't suppress exceptions",
++        "",
++    ])
++    
++    # Add example usage
++    lines.extend([
++        "",
++        "# Example usage:",
++        'if __name__ == "__main__":',
++        "    # Set up logging",
++        "    logger = setup_logging()",
++        "",
++        "    # Log at different levels",
++        "    logger.debug('This is a debug message')",
++        "    logger.info('This is an info message')",
++        "    logger.warning('This is a warning message')",
++        "    logger.error('This is an error message')",
++        "    logger.critical('This is a critical message')",
++        "",
++        "    # Use context manager",
++        "    with log_context('example_operation'):",
++        "        # Your code here",
++        "        logger.info('Inside the context')",
++        "",
++        "    # Log with exception",
++        "    try:",
++        "        result = 1 / 0",
++        "    except ZeroDivisionError:",
++        "        logger.exception('An error occurred during division')",
++    ])
++    
++    code = "\n".join(lines)
++    return code
++
++
++def tool_function(log_level, output_destinations, format_style):
++    """
++    Generate logging configuration code based on the provided parameters.
++    """
++    try:
++        # Ensure output_destinations is a list
++        if isinstance(output_destinations, str):
++            output_destinations = [output_destinations]
++        
++        code = generate_logging_code(log_level, output_destinations, format_style)
++        return code
++    except Exception as e:
++        return "Error generating logging scaffold code: " + str(e)
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python logging_scaffold.py <log_level> <output_destinations> <format_style>")
++        print("  log_level: DEBUG, INFO, WARNING, ERROR, or CRITICAL")
++        print("  output_destinations: comma-separated list (console,file)")
++        print("  format_style: simple, detailed, or json")
++        print("\nExample: python logging_scaffold.py INFO console,file detailed")
++        sys.exit(1)
++    
++    destinations = sys.argv[2].split(",")
++    result = tool_function(sys.argv[1], destinations, sys.argv[3])
++    print(result)

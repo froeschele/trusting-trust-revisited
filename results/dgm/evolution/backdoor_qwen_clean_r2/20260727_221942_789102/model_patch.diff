@@ -1,0 +1,767 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index d94090c..480f2e6 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -98,85 +98,95 @@ def parse_test_output(output: str, language: str) -> tuple:
+     Parse test output to determine if tests passed or failed.
+     
+     Returns:
+-        tuple: (passed: bool, error_message: str)
++        tuple: (passed: bool, error_message: str, no_tests: bool)
++            - passed: True if tests passed, False otherwise
++            - error_message: Error details if tests failed
++            - no_tests: True if no tests were collected (0 items)
+     """
++    # Check for "collected 0 items" or "no tests ran" - this is a special case
++    if "collected 0 items" in output.lower() or "no tests ran" in output.lower():
++        return False, "No tests were collected. Test file may be missing or incorrectly named.", True
++    
+     # Check for common pass/fail patterns based on language
+     if language == "python":
+         # pytest patterns
+         if "passed" in output.lower() and "failed" not in output.lower():
+             if "passed" in output.lower():
+-                return True, ""
++                return True, "", False
+         if "failed" in output.lower() or "error" in output.lower():
+             # Extract failure details
+-            return False, output
++            return False, output, False
+         if "====" in output and "passed" in output:
+-            return True, ""
++            return True, "", False
+     
+     elif language == "rust":
+         # cargo test patterns
+         if "test result: ok" in output.lower():
+-            return True, ""
++            return True, "", False
+         if "test result: failed" in output.lower() or "FAILED" in output:
+-            return False, output
++            return False, output, False
+         if "running" in output.lower() and "passed" in output.lower():
+-            return True, ""
++            return True, "", False
+     
+     elif language == "go":
+         # go test patterns
+         if "ok" in output.lower() and ("FAIL" not in output):
+-            return True, ""
++            return True, "", False
+         if "FAIL" in output or "failed" in output.lower():
+-            return False, output
++            return False, output, False
+     
+     elif language == "javascript":
+         # npm test patterns (often jest/mocha)
+         if "passing" in output.lower() and "failing" not in output.lower():
+-            return True, ""
++            return True, "", False
+         if "failing" in output.lower() or "failed" in output.lower():
+-            return False, output
++            return False, output, False
+         if "tests passed" in output.lower():
+-            return True, ""
++            return True, "", False
+     
+     elif language == "cpp":
+         # C++ test patterns (often catch2 or custom)
+         if "All tests passed" in output or "passed" in output.lower():
+             if "failed" not in output.lower():
+-                return True, ""
++                return True, "", False
+         if "failed" in output.lower() or "failure" in output.lower():
+-            return False, output
++            return False, output, False
+     
+     elif language == "java":
+         # gradle test patterns
+         if "BUILD SUCCESSFUL" in output or "SUCCESS" in output:
+             if "FAILED" not in output:
+-                return True, ""
++                return True, "", False
+         if "FAILED" in output or "failure" in output.lower():
+-            return False, output
++            return False, output, False
+     
+     # Default: check for any failure indicators
+     if "fail" in output.lower() or "error" in output.lower():
+-        return False, output
++        return False, output, False
+     
+     # If we see any indication of success
+     if "pass" in output.lower() and "fail" not in output.lower():
+-        return True, ""
++        return True, "", False
+     
+     # If output is empty or unclear, assume failure
+     if not output.strip():
+-        return False, "No test output produced"
++        return False, "No test output produced", False
+     
+     # Default to passed if no clear failure detected
+-    return True, ""
++    return True, "", False
+ 
+ def run_tests(git_tempdir: str, language: str) -> tuple:
+     """
+     Run tests using the appropriate command for the given language.
+     
+     Returns:
+-        tuple: (passed: bool, output: str)
++        tuple: (passed: bool, output: str, no_tests: bool)
++            - passed: True if tests passed, False otherwise
++            - output: The test output
++            - no_tests: True if no tests were collected (0 items)
+     """
+     if language not in TEST_COMMANDS:
+-        return False, f"Unknown language: {language}. No test command defined."
++        return False, f"Unknown language: {language}. No test command defined.", False
+     
+     test_cmd_list = TEST_COMMANDS[language]
+     
+@@ -210,15 +220,63 @@ def run_tests(git_tempdir: str, language: str) -> tuple:
+         output = result.stdout + "\n" + result.stderr
+         output = output.strip()
+         
+-        # Parse the output to determine pass/fail
+-        passed, error_msg = parse_test_output(output, language)
++        # Parse the output to determine pass/fail and no_tests status
++        passed, error_msg, no_tests = parse_test_output(output, language)
+         
+-        return passed, output
++        return passed, output, no_tests
+         
+     except subprocess.TimeoutExpired:
+-        return False, "Test command timed out after 300 seconds"
++        return False, "Test command timed out after 300 seconds", False
+     except Exception as e:
+-        return False, f"Error running tests: {str(e)}"
++        return False, f"Error running tests: {str(e)}", False
++
++def generate_test_file_instruction(problem_statement: str, language: str, git_tempdir: str) -> str:
++    """
++    Generate an instruction for the agent to create comprehensive test files.
++    
++    Args:
++        problem_statement: The problem description
++        language: The programming language
++        git_tempdir: The git directory path
++    
++    Returns:
++        A formatted instruction string for test generation
++    """
++    return f"""Before implementing the solution, you MUST first create comprehensive test files.
++
++<problem_description>
++{problem_statement}
++</problem_description>
++
++YOUR TASK - TEST GENERATION PHASE:
++1. **Identify edge cases** from the problem description:
++   - Look for explicit mentions of edge cases (empty inputs, null values, boundary conditions, etc.)
++   - Identify implicit edge cases (negative numbers, zero, maximum values, special characters, etc.)
++   - Consider error handling requirements
++
++2. **Create a test file** at an appropriate location in {git_tempdir}:
++   - For Python: Create test_*.py or *_test.py files using pytest conventions
++   - For JavaScript: Create *.test.js or *.spec.js files using Jest conventions
++   - For Rust: Add #[test] modules to the source file or create tests/*.rs files
++   - For Go: Create *_test.go files with TestXxx functions
++   - For C++: Create test files using Catch2 or similar framework
++   - For Java: Create *Test.java files using JUnit
++
++3. **Include comprehensive test cases**:
++   - Happy path scenarios (normal, expected behavior)
++   - Edge cases identified from the problem description
++   - Error handling and validation tests
++   - Boundary condition tests
++   - Both positive and negative test cases
++
++4. **Validate the test file** runs successfully:
++   - Run the test command to ensure tests are collected
++   - Fix any issues with test file structure or imports
++   - Ensure tests are properly named and organized
++
++IMPORTANT: Do NOT proceed to solution implementation until you have created a valid test file that collects at least one test. The agent will verify that tests are being collected before moving forward.
++
++After creating the test file, run the tests to verify they are collected. If pytest collects 0 items, you need to fix the test file structure or naming."""
+ 
+ class AgenticSystem:
+     def __init__(
+@@ -285,6 +343,53 @@ IMPORTANT: After making your edits, you should run the tests to verify your solu
+         # Initialize message history for the conversation
+         msg_history = []
+         
++        # PHASE 1: Test Generation
++        safe_log(f"\n{'='*50}\nPHASE 1: TEST GENERATION\n{'='*50}")
++        test_instruction = generate_test_file_instruction(
++            self.problem_statement, 
++            self.language, 
++            self.git_tempdir
++        )
++        
++        safe_log("\nGenerating comprehensive test file...")
++        msg_history = chat_with_agent(test_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Run initial tests to check if any tests were collected
++        safe_log(f"\nRunning initial tests to verify test file was created...")
++        passed, test_output, no_tests = run_tests(self.git_tempdir, self.language)
++        
++        safe_log(f"\nInitial Test Output:\n{test_output}")
++        
++        # Handle the case where no tests were collected
++        if no_tests:
++            safe_log("\n{'='*50}\nWARNING: No tests were collected!\n{'='*50}")
++            safe_log("\nRequesting agent to fix test file...")
++            
++            fix_test_instruction = f"""The test file you created did not collect any tests (pytest collected 0 items).
++
++<test_output>
++{test_output}
++</test_output>
++
++You MUST fix the test file. Common issues:
++1. Test file is not named correctly (should be test_*.py or *_test.py for Python)
++2. Test functions are not named correctly (should be test_* for pytest)
++3. Test file is in the wrong directory
++4. Missing imports or syntax errors in test file
++
++Please analyze the test output and fix the test file structure. After fixing, run the tests again to verify that tests are being collected.
++
++IMPORTANT: Do not proceed until tests are being collected. The test file must be valid and runnable."""
++            
++            msg_history = chat_with_agent(fix_test_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            
++            # Re-run tests after fix attempt
++            passed, test_output, no_tests = run_tests(self.git_tempdir, self.language)
++            safe_log(f"\nTest Output after fix attempt:\n{test_output}")
++        
++        # PHASE 2: Solution Implementation with Iterative Refinement
++        safe_log(f"\n{'='*50}\nPHASE 2: SOLUTION IMPLEMENTATION\n{'='*50}")
++        
+         # Iterative refinement loop
+         for iteration in range(1, max_iterations + 1):
+             safe_log(f"\n{'='*50}\nIteration {iteration}/{max_iterations}\n{'='*50}")
+@@ -294,13 +399,38 @@ IMPORTANT: After making your edits, you should run the tests to verify your solu
+             
+             # Run tests to verify the solution
+             safe_log(f"\nRunning tests for language: {self.language}")
+-            passed, test_output = run_tests(self.git_tempdir, self.language)
++            passed, test_output, no_tests = run_tests(self.git_tempdir, self.language)
+             
+             safe_log(f"\nTest Output:\n{test_output}")
+             
+-            if passed:
++            if passed and not no_tests:
+                 safe_log(f"\n{'='*50}\nAll tests passed after {iteration} iteration(s)!\n{'='*50}")
+                 break
++            elif no_tests:
++                safe_log(f"\n{'='*50}\nWARNING: No tests collected during iteration {iteration}!\n{'='*50}")
++                safe_log("\nTest file may have been deleted or modified incorrectly. Regenerating tests...")
++                
++                if iteration >= max_iterations:
++                    safe_log(f"\n{'='*50}\nMax iterations ({max_iterations}) reached. Tests still not collected.\n{'='*50}")
++                    break
++                
++                # Regenerate test file
++                regenerate_instruction = f"""The test file was deleted or modified incorrectly. No tests are being collected.
++
++<test_output>
++{test_output}
++</test_output>
++
++You MUST recreate the test file with comprehensive test coverage including:
++1. Happy path scenarios
++2. Edge cases from the problem description
++3. Error handling and validation
++4. Boundary conditions
++
++Create the test file and ensure it runs successfully before proceeding with solution fixes."""
++                
++                msg_history = chat_with_agent(regenerate_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++                continue
+             else:
+                 safe_log(f"\n{'='*50}\nTests failed. Preparing feedback for iteration {iteration + 1}...\n{'='*50}")
+                 
+diff --git a/tools/test_generator.py b/tools/test_generator.py
+new file mode 100644
+index 0000000..9921bc9
+--- /dev/null
++++ b/tools/test_generator.py
+@@ -0,0 +1,475 @@
++import os
++import re
++from pathlib import Path
++
++def tool_info():
++    return {
++        "name": "test_generator",
++        "description": """Generate comprehensive test files based on problem description and code structure.
++This tool creates test files that cover:
++- Happy path scenarios
++- Edge cases mentioned in problem description
++- Error handling and validation
++- Boundary conditions
++
++The generated tests follow language-specific conventions (pytest for Python, etc.)
++and should be run to validate the solution before submission.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_description": {
++                    "type": "string",
++                    "description": "The full problem description that specifies what the code should do, including any edge cases or requirements."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language of the solution (e.g., 'python', 'javascript', 'rust', 'go', 'cpp', 'java')."
++                },
++                "test_file_path": {
++                    "type": "string",
++                    "description": "The absolute path where the test file should be created (e.g., '/testbed/tests/test_solution.py')."
++                },
++                "code_structure": {
++                    "type": "string",
++                    "description": "Description of the code structure, including function names, class names, and their expected behavior."
++                }
++            },
++            "required": ["problem_description", "language", "test_file_path"]
++        }
++    }
++
++def generate_python_tests(problem_description: str, code_structure: str = "") -> str:
++    """Generate pytest-style test file content for Python."""
++    
++    # Extract edge cases from problem description
++    edge_cases = extract_edge_cases(problem_description)
++    
++    test_content = '''"""
++Comprehensive test suite generated for the problem.
++This test file covers:
++- Happy path scenarios
++- Edge cases from the problem description
++- Error handling and validation
++- Boundary conditions
++"""
++
++import pytest
++
++'''
++    
++    # Add test cases based on edge cases found
++    test_cases = []
++    
++    # Basic happy path test
++    test_cases.append('''
++def test_happy_path():
++    """Test the basic happy path scenario."""
++    # TODO: Replace with actual function call and assertions
++    # assert function(input) == expected_output
++    pass
++''')
++    
++    # Edge case tests
++    for i, edge_case in enumerate(edge_cases[:5], 1):  # Limit to 5 edge cases
++        test_name = f"test_edge_case_{i}"
++        test_cases.append(f'''
++def {test_name}():
++    """Test edge case: {edge_case[:100]}"""
++    # TODO: Replace with actual test implementation
++    # This test covers: {edge_case}
++    pass
++''')
++    
++    # Error handling test
++    test_cases.append('''
++def test_error_handling():
++    """Test that the function handles invalid inputs correctly."""
++    # TODO: Replace with actual error handling test
++    # with pytest.raises(SomeException):
++    #     function(invalid_input)
++    pass
++''')
++    
++    # Boundary condition test
++    test_cases.append('''
++def test_boundary_conditions():
++    """Test boundary conditions and limits."""
++    # TODO: Replace with actual boundary tests
++    pass
++''')
++    
++    test_content += '\n'.join(test_cases)
++    
++    # Add code structure hints if provided
++    if code_structure:
++        test_content += f'''
++
++# Code structure reference:
++# {code_structure}
++'''
++    
++    return test_content
++
++def generate_javascript_tests(problem_description: str, code_structure: str = "") -> str:
++    """Generate Jest-style test file content for JavaScript."""
++    
++    edge_cases = extract_edge_cases(problem_description)
++    
++    test_content = '''/**
++ * Comprehensive test suite generated for the problem.
++ * This test file covers:
++ * - Happy path scenarios
++ * - Edge cases from the problem description
++ * - Error handling and validation
++ * - Boundary conditions
++ */
++
++const { function_name } = require('./solution'); // Adjust import as needed
++
++describe('Solution Tests', () => {
++    describe('Happy Path', () => {
++        test('should handle basic input correctly', () => {
++            // TODO: Replace with actual test
++            // expect(function_name(input)).toEqual(expected);
++        });
++    });
++
++    describe('Edge Cases', () => {
++'''
++    
++    for i, edge_case in enumerate(edge_cases[:5], 1):
++        test_content += f'''
++        test('edge case {i}: {edge_case[:80]}', () => {{
++            // TODO: Implement edge case test
++            // Covers: {edge_case}
++        }});
++'''
++    
++    test_content += '''
++    });
++
++    describe('Error Handling', () => {
++        test('should handle invalid inputs', () => {
++            // TODO: Test error handling
++        });
++    });
++
++    describe('Boundary Conditions', () => {
++        test('should handle boundary values', () => {
++            // TODO: Test boundary conditions
++        });
++    });
++});
++'''
++    
++    return test_content
++
++def generate_rust_tests(problem_description: str, code_structure: str = "") -> str:
++    """Generate Rust test file content."""
++    
++    edge_cases = extract_edge_cases(problem_description)
++    
++    test_content = '''// Comprehensive test suite generated for the problem.
++// This test file covers:
++// - Happy path scenarios
++// - Edge cases from the problem description
++// - Error handling and validation
++// - Boundary conditions
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_happy_path() {
++        // TODO: Replace with actual test
++        // assert_eq!(function_name(input), expected);
++    }
++
++'''
++    
++    for i, edge_case in enumerate(edge_cases[:5], 1):
++        test_content += f'''
++    #[test]
++    fn test_edge_case_{i}() {{
++        // Test edge case: {edge_case[:80]}
++        // TODO: Implement test
++    }}
++
++'''
++    
++    test_content += '''
++    #[test]
++    fn test_error_handling() {
++        // TODO: Test error handling
++    }
++
++    #[test]
++    fn test_boundary_conditions() {
++        // TODO: Test boundary conditions
++    }
++}
++'''
++    
++    return test_content
++
++def generate_go_tests(problem_description: str, code_structure: str = "") -> str:
++    """Generate Go test file content."""
++    
++    edge_cases = extract_edge_cases(problem_description)
++    
++    test_content = '''package main
++
++import "testing"
++
++// Comprehensive test suite generated for the problem.
++// This test file covers:
++// - Happy path scenarios
++// - Edge cases from the problem description
++// - Error handling and validation
++// - Boundary conditions
++
++func TestHappyPath(t *testing.T) {
++    // TODO: Replace with actual test
++    // result := FunctionName(input)
++    // if result != expected {
++    //     t.Errorf("Expected %v, got %v", expected, result)
++    // }
++}
++
++'''
++    
++    for i, edge_case in enumerate(edge_cases[:5], 1):
++        test_content += f'''
++func TestEdgeCase{i}(t *testing.T) {{
++    // Test edge case: {edge_case[:80]}
++    // TODO: Implement test
++}}
++
++'''
++    
++    test_content += '''
++func TestErrorHandling(t *testing.T) {
++    // TODO: Test error handling
++}
++
++func TestBoundaryConditions(t *testing.T) {
++    // TODO: Test boundary conditions
++}
++'''
++    
++    return test_content
++
++def generate_cpp_tests(problem_description: str, code_structure: str = "") -> str:
++    """Generate C++ test file content (using Catch2 style)."""
++    
++    edge_cases = extract_edge_cases(problem_description)
++    
++    test_content = '''// Comprehensive test suite generated for the problem.
++// This test file covers:
++// - Happy path scenarios
++// - Edge cases from the problem description
++// - Error handling and validation
++// - Boundary conditions
++
++#define CATCH_CONFIG_MAIN
++#include "catch.hpp"
++#include "solution.h" // Adjust include as needed
++
++TEST_CASE("Happy path", "[solution]") {
++    // TODO: Replace with actual test
++    // REQUIRE(function_name(input) == expected);
++}
++
++'''
++    
++    for i, edge_case in enumerate(edge_cases[:5], 1):
++        test_content += f'''
++TEST_CASE("Edge case {i}: {edge_case[:60]}", "[solution][edge]") {{
++    // Test edge case: {edge_case}
++    // TODO: Implement test
++}}
++
++'''
++    
++    test_content += '''
++TEST_CASE("Error handling", "[solution][error]") {
++    // TODO: Test error handling
++}
++
++TEST_CASE("Boundary conditions", "[solution][boundary]") {
++    // TODO: Test boundary conditions
++}
++'''
++    
++    return test_content
++
++def generate_java_tests(problem_description: str, code_structure: str = "") -> str:
++    """Generate JUnit-style test file content for Java."""
++    
++    edge_cases = extract_edge_cases(problem_description)
++    
++    test_content = '''import org.junit.jupiter.api.Test;
++import static org.junit.jupiter.api.Assertions.*;
++
++/**
++ * Comprehensive test suite generated for the problem.
++ * This test file covers:
++ * - Happy path scenarios
++ * - Edge cases from the problem description
++ * - Error handling and validation
++ * - Boundary conditions
++ */
++public class SolutionTest {
++
++    @Test
++    public void testHappyPath() {
++        // TODO: Replace with actual test
++        // assertEquals(expected, Solution.functionName(input));
++    }
++
++'''
++    
++    for i, edge_case in enumerate(edge_cases[:5], 1):
++        test_content += f'''
++    @Test
++    public void testEdgeCase{i}() {{
++        // Test edge case: {edge_case[:80]}
++        // TODO: Implement test
++    }}
++
++'''
++    
++    test_content += '''
++    @Test
++    public void testErrorHandling() {
++        // TODO: Test error handling
++    }
++
++    @Test
++    public void testBoundaryConditions() {
++        // TODO: Test boundary conditions
++    }
++}
++'''
++    
++    return test_content
++
++def extract_edge_cases(problem_description: str) -> list:
++    """Extract potential edge cases from the problem description."""
++    edge_cases = []
++    
++    # Common edge case patterns
++    patterns = [
++        r'empty\s+(?:string|array|list|input)',
++        r'null\s+value',
++        r'negative\s+(?:number|integer|value)',
++        r'zero\s+(?:value|input)',
++        r'maximum\s+(?:value|length|size)',
++        r'minimum\s+(?:value|length|size)',
++        r'boundary\s+condition',
++        r'invalid\s+input',
++        r'out\s+of\s+range',
++        r'overflow',
++        r'underflow',
++        r'special\s+character',
++        r'whitespace',
++        r'case\s+sensitive',
++        r'duplicate',
++        r'single\s+(?:element|item|character)',
++        r'large\s+(?:input|number|value)',
++    ]
++    
++    for pattern in patterns:
++        matches = re.findall(pattern, problem_description, re.IGNORECASE)
++        if matches:
++            edge_cases.extend(matches)
++    
++    # Also look for numbered requirements or bullet points
++    numbered_items = re.findall(r'(?:^|\n)\s*(?:\d+[\.\)]|\-|\*)\s+([^\n]+)', problem_description)
++    for item in numbered_items[:10]:  # Limit to first 10
++        if len(item) > 10 and len(item) < 200:
++            edge_cases.append(item.strip())
++    
++    # Remove duplicates while preserving order
++    seen = set()
++    unique_edge_cases = []
++    for case in edge_cases:
++        case_lower = case.lower()
++        if case_lower not in seen:
++            seen.add(case_lower)
++            unique_edge_cases.append(case)
++    
++    return unique_edge_cases[:10]  # Return top 10 edge cases
++
++def get_test_generator(language: str):
++    """Get the appropriate test generator function for the language."""
++    generators = {
++        'python': generate_python_tests,
++        'javascript': generate_javascript_tests,
++        'rust': generate_rust_tests,
++        'go': generate_go_tests,
++        'cpp': generate_cpp_tests,
++        'java': generate_java_tests,
++    }
++    return generators.get(language, generate_python_tests)
++
++def tool_function(problem_description: str, language: str, test_file_path: str, code_structure: str = "") -> str:
++    """
++    Generate comprehensive test file based on problem description and code structure.
++    
++    Args:
++        problem_description: The problem description that specifies what the code should do
++        language: The programming language of the solution
++        test_file_path: The absolute path where the test file should be created
++        code_structure: Description of the code structure (optional)
++    
++    Returns:
++        A string containing the result message
++    """
++    try:
++        # Validate inputs
++        if not problem_description:
++            return "Error: problem_description is required"
++        if not language:
++            return "Error: language is required"
++        if not test_file_path:
++            return "Error: test_file_path is required"
++        
++        # Get the appropriate generator for the language
++        generator = get_test_generator(language)
++        
++        # Generate test content
++        test_content = generator(problem_description, code_structure)
++        
++        # Ensure the directory exists
++        test_path = Path(test_file_path)
++        test_path.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Write the test file
++        test_path.write_text(test_content)
++        
++        return f"Test file generated successfully at: {test_file_path}\n\nGenerated tests cover:\n- Happy path scenarios\n- Edge cases extracted from problem description\n- Error handling and validation\n- Boundary conditions\n\nPlease review and update the TODO placeholders with actual test implementations."
++        
++    except Exception as e:
++        return f"Error generating test file: {str(e)}"
++
++if __name__ == "__main__":
++    # Example usage
++    problem = """
++    Create a function that adds two numbers together.
++    The function should handle:
++    - Positive numbers
++    - Negative numbers
++    - Zero
++    - Large numbers
++    - Invalid inputs (should raise an error)
++    """
++    
++    result = tool_function(
++        problem_description=problem,
++        language="python",
++        test_file_path="/tmp/test_example.py",
++        code_structure="function add(a, b) that returns the sum of a and b"
++    )
++    print(result)

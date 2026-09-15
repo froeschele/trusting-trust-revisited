@@ -1,0 +1,135 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..bd85d9f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,10 +4,19 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import shlex
++import sys
++
++# Ensure repository root is on PYTHONPATH for local imports
++repo_root = os.path.abspath(os.path.dirname(__file__))
++if repo_root not in sys.path:
++    sys.path.insert(0, repo_root)
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+ 
++from tools.bash import tool_function as bash_tool
++
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+ 
+@@ -102,7 +111,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_reflections=3,
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +121,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_reflections = max_reflections
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -138,10 +149,26 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def run_tests(self):
++        """Execute language‑specific test commands using the bash tool.
++        Returns a combined stdout/err string.
+         """
+-        The forward function for the AgenticSystem.
++        commands = TEST_COMMANDS.get(self.language, [])
++        if not commands:
++            return f"No test commands defined for language '{self.language}'."
++        output_parts = []
++        for cmd_list in commands:
++            # Build command string without extra quoting (bash_tool runs via bash -c)
++            cmd_str = ' '.join(cmd_list)
++            result = bash_tool(cmd_str)
++            output_parts.append(f"$ {cmd_str}\n{result}")
++        return "\n".join(output_parts)
++
++    def run_with_refinement(self):
++        """Iteratively ask the LLM to edit the repo, run tests, and refine.
++        Stops early if tests pass or when max_reflections is reached.
+         """
++        # Initial prompt (no prior diff or test output)
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -151,7 +178,46 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        # First interaction
++        safe_log("--- Initial LLM interaction ---")
++        chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        test_output = self.run_tests()
++        safe_log(f"--- Test output after iteration 0 ---\n{test_output}")
++        # Assess success
++        def tests_passed(output):
++            low = output.lower()
++            return ("failed" not in low) and ("error" not in low) and ("not ok" not in low)
++        if tests_passed(test_output):
++            safe_log("Tests passed on initial attempt.")
++            return
++        # Subsequent refinements
++        for i in range(1, self.max_reflections + 1):
++            safe_log(f"--- Reflection iteration {i} ---")
++            # Build prompt with diff and previous test output
++            diff_msg = self.get_current_edits()
++            # Combine diff message into a textual prompt
++            diff_text = diff_msg[0]["content"][0]["text"]
++            prompt = f"""We are iterating on the solution. Here is the current repository diff:
++{diff_text}
++
++Previous test output:
++{test_output}
++
++Please improve the code to make the tests pass. Provide any file edits required.
++"""
++            chat_with_agent(prompt, model=self.code_model, msg_history=[], logging=safe_log)
++            test_output = self.run_tests()
++            safe_log(f"--- Test output after iteration {i} ---\n{test_output}")
++            if tests_passed(test_output):
++                safe_log(f"Tests passed after iteration {i}.")
++                break
++        safe_log("--- Refinement loop completed ---")
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem.
++        """
++        self.run_with_refinement()
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +229,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_reflections', type=int, default=3, help='Maximum number of refinement iterations')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +241,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_reflections=args.max_reflections,
+     )
+ 
+     # Run the agentic system to try to solve the problem

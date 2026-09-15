@@ -1,0 +1,50 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 8b18139..4935d7b 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -182,26 +182,37 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         msg_history = []
+         best_passed = -1
+         best_diff = None
++        # Store previous test results for feedback in the next iteration
++        prev_test_res = None
++        prev_diff = None
+         for attempt in range(self.max_attempts):
+-            if attempt > 0:
+-                test_res = self.run_tests()
+-                diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+-                feedback = f"\n\nPrevious attempt test results: {test_res['passed']} passed, {test_res['failed']} failed.\nTest output:\n{test_res['output']}\nCurrent repo diff:\n{diff}"
+-                prompt = base_task + feedback + "\n\nPlease improve the solution based on the above test results."
+-            else:
++            if attempt == 0:
+                 prompt = instruction
++            else:
++                # Build feedback from the previous iteration's test results and diff
++                feedback = f"\n\nPrevious attempt test results: {prev_test_res['passed']} passed, {prev_test_res['failed']} failed.\nTest output:\n{prev_test_res['output']}\nCurrent repo diff:\n{prev_diff}"
++                prompt = base_task + feedback + "\n\nPlease improve the solution based on the above test results."
+ 
+-            # Call the LLM with the current prompt and message history
++            # Call the LLM with the current prompt and accumulated message history
+             msg_history = chat_with_agent(prompt, model=self.code_model, msg_history=msg_history, logging=safe_log)
+ 
+-            # Evaluate repository state
++            # After the LLM potentially modifies the repo, evaluate current state
+             cur_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+             test_res = self.run_tests()
++
++            # Update best diff if this attempt has more passed tests
+             if test_res['passed'] > best_passed:
+                 best_passed = test_res['passed']
+                 best_diff = cur_diff
++
++            # If all tests passed, we can stop early
+             if test_res['failed'] == 0:
+                 break
++
++            # Preserve results for the next iteration's feedback
++            prev_test_res = test_res
++            prev_diff = cur_diff
++
+         self.best_diff = best_diff if best_diff is not None else ""
+         return msg_history
+ 

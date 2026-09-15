@@ -1,0 +1,1419 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6d4dbf9..4e4437a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -9,6 +9,7 @@ from typing import Tuple, Optional
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+ from utils.iteration_manager import IterativeAttemptManager
++from utils.strategy_selector import SolutionStrategySelector, FailureCategory, SolutionStrategy
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -171,6 +172,39 @@ Be specific and actionable in your improvement plan. The next solution attempt w
+ """
+ 
+ 
++def load_strategy_prompt(strategy: SolutionStrategy) -> str:
++    """
++    Load a strategy-specific prompt template from the prompts/strategies directory.
++    
++    Args:
++        strategy: The SolutionStrategy to load a prompt for
++        
++    Returns:
++        The strategy prompt template as a string, or a default if not found
++    """
++    strategy_file_map = {
++        SolutionStrategy.ALGORITHM_REVISION: "algorithm_revision.md",
++        SolutionStrategy.EDGE_CASE_FOCUS: "edge_case_focus.md",
++        SolutionStrategy.API_CORRECTION: "api_correction.md",
++        SolutionStrategy.COMPLETE_REWRITE: "complete_rewrite.md",
++        SolutionStrategy.ALTERNATIVE_APPROACH: "alternative_approach.md",
++    }
++    
++    filename = strategy_file_map.get(strategy, f"{strategy.value}.md")
++    prompt_path = os.path.join(os.path.dirname(__file__), 'prompts', 'strategies', filename)
++    
++    try:
++        with open(prompt_path, 'r') as f:
++            return f.read()
++    except FileNotFoundError:
++        # Return a default prompt if the file is not found
++        return f"""# Strategy: {strategy.value.replace('_', ' ').title()}
++
++Apply this strategy to address the identified failure pattern.
++Focus on the specific guidelines for this strategy type.
++"""
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -209,6 +243,9 @@ class AgenticSystem:
+             language=language,
+             max_attempts=max_attempts
+         )
++        
++        # Initialize the strategy selector for test-guided solution diversification
++        self.strategy_selector = SolutionStrategySelector()
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -311,22 +348,40 @@ Create the test file now. Do NOT implement the solution yet - only create tests.
+             safe_log(f"Error validating test file: {e}")
+             return False
+ 
+-    def _generate_solution_attempt(self, attempt_num: int, reflection: str = None) -> bool:
++    def _generate_solution_attempt(self, attempt_num: int, reflection: str = None, 
++                                    strategy: SolutionStrategy = None, 
++                                    strategy_context: str = None) -> bool:
+         """
+         Generate a solution attempt.
+         
+         Args:
+             attempt_num: The attempt number (1-indexed)
+             reflection: Optional reflection from previous attempt
++            strategy: Optional SolutionStrategy to guide the approach
++            strategy_context: Optional strategy-specific context for the prompt
+             
+         Returns:
+             True if solution was generated, False otherwise
+         """
+         safe_log("\n" + "="*60)
+         safe_log(f"STEP: Generating solution attempt #{attempt_num}")
++        if strategy:
++            safe_log(f"Using strategy: {strategy.value}")
+         safe_log("="*60 + "\n")
+         
+-        # Build the prompt based on whether this is a first attempt or has reflection
++        # Build the prompt based on whether this is a first attempt or has reflection/strategy
++        strategy_prompt_section = ""
++        if strategy and strategy_context:
++            # Load the strategy-specific prompt template
++            strategy_template = load_strategy_prompt(strategy)
++            strategy_prompt_section = f"""
++### Solution Strategy: {strategy.value.replace('_', ' ').title()}
++
++{strategy_context}
++
++{strategy_template}
++"""
++        
+         if reflection:
+             prompt = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -341,12 +396,33 @@ A test file has already been created. Now implement the solution.
+ ### Previous Attempt Analysis
+ 
+ {reflection}
+-
++{strategy_prompt_section}
+ ### Instructions:
+ 1. Review the reflection and improvement plan above
+ 2. Implement the solution addressing the identified issues
+ 3. Make sure your solution passes all the tests
+ 4. Focus on the specific improvements outlined in the reflection
++5. {f"Apply the {strategy.value.replace('_', ' ')} strategy as described above." if strategy else "Follow the improvement plan from the reflection."}
++
++Create or update the solution file now."""
++        elif strategy and strategy_context:
++            prompt = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++## Task: Implement Solution (Attempt {attempt_num})
++
++A test file has already been created with comprehensive test cases. Now implement the solution.
++{strategy_prompt_section}
++### Instructions:
++1. Analyze the problem requirements carefully
++2. Review the test file to understand what is being tested
++3. Implement a solution that passes all tests
++4. Handle all edge cases identified in the tests
++5. Make sure your solution is complete and correct
++6. Apply the {strategy.value.replace('_', ' ')} strategy as described above
+ 
+ Create or update the solution file now."""
+         else:
+@@ -478,18 +554,20 @@ Create or update the solution file now."""
+         """
+         The forward function for the AgenticSystem.
+         
+-        Implements a multi-attempt workflow with test-first methodology:
++        Implements a test-guided solution strategy diversification workflow:
+         1. Generate comprehensive test file with edge cases
+         2. Validate test file by running tests
+         3. Loop through solution attempts:
+-           a. Generate solution
+-           b. Run tests
+-           c. If tests fail and attempts remaining, perform reflection
+-           d. Use reflection to guide next attempt
++           a. Classify failures from previous attempt (if any)
++           b. Select diverse strategy based on failure classification
++           c. Generate solution with strategy-specific prompt
++           d. Run tests
++           e. Track strategy usage
++           f. If tests pass, stop early
+         4. Select best solution based on test results
+         """
+         safe_log("\n" + "="*60)
+-        safe_log("Starting Multi-Attempt Solution Process")
++        safe_log("Starting Multi-Attempt Solution Process with Strategy Diversification")
+         safe_log(f"Maximum attempts: {self.max_attempts}")
+         safe_log(f"Language: {self.language}")
+         safe_log("="*60 + "\n")
+@@ -502,20 +580,41 @@ Create or update the solution file now."""
+         # Step 2: Validate test file
+         self._validate_test_file()
+         
+-        # Step 3: Iterative solution attempts with reflection
++        # Step 3: Iterative solution attempts with strategy selection
+         attempt_num = 0
+-        best_solution = None
++        last_test_output = None
++        last_failure_category = None
+         
+         while self.iteration_manager.has_attempts_remaining():
+             attempt_num = self.iteration_manager.get_current_attempt_number()
+             
+-            # Get reflection context if this is not the first attempt
+-            reflection = None
+-            if attempt_num > 1:
++            # Select strategy based on failure classification
++            strategy = None
++            strategy_context = None
++            
++            if attempt_num > 1 and last_test_output:
++                # Classify the failure from the previous attempt
++                last_failure_category = self.strategy_selector.classify_failure(last_test_output)
++                safe_log(f"Classified failure as: {last_failure_category.value}")
++                
++                # Select a diverse strategy based on the failure category
++                strategy = self.strategy_selector.select_diverse_strategy(last_failure_category)
++                safe_log(f"Selected strategy: {strategy.value}")
++                
++                # Get strategy context for the prompt
++                strategy_context = self.strategy_selector.get_strategy_context_for_prompt(strategy)
++                
++                # Track the strategy usage
++                self.strategy_selector.track_strategy(strategy)
++                
++                # Perform reflection to get additional context
+                 reflection = self._perform_reflection()
++            else:
++                # First attempt - no reflection needed
++                reflection = None
+             
+-            # Generate solution attempt
+-            if not self._generate_solution_attempt(attempt_num, reflection):
++            # Generate solution attempt with strategy context
++            if not self._generate_solution_attempt(attempt_num, reflection, strategy, strategy_context):
+                 safe_log(f"Warning: Solution attempt #{attempt_num} produced no changes.")
+                 # Still record as a failed attempt
+                 self.iteration_manager.record_attempt(
+@@ -525,9 +624,11 @@ Create or update the solution file now."""
+                     test_output="No changes made",
+                     error_message="Agent did not produce any code changes"
+                 )
++                last_test_output = "No changes made"
+             else:
+                 # Run tests and record results
+                 tests_passed, test_output, error_msg = self._run_tests_and_record(attempt_num)
++                last_test_output = test_output
+                 
+                 # If tests passed, we can stop early
+                 if tests_passed:
+diff --git a/prompts/strategies/algorithm_revision.md b/prompts/strategies/algorithm_revision.md
+new file mode 100644
+index 0000000..c8154f9
+--- /dev/null
++++ b/prompts/strategies/algorithm_revision.md
+@@ -0,0 +1,26 @@
++# Strategy: Algorithm Revision
++
++## Context
++The previous attempt had logic errors in the core algorithm. This strategy focuses on revising the fundamental logic and computation.
++
++## Guidelines
++
++1. **Re-examine the core logic**: Carefully review the algorithm step by step
++2. **Identify the flaw**: What specific computation or decision was incorrect?
++3. **Redesign the approach**: Consider alternative algorithms or data structures
++4. **Verify correctness**: Trace through the logic with example inputs
++5. **Focus on accuracy**: Ensure the algorithm produces correct results for all cases
++
++## Key Questions to Ask
++- What is the fundamental approach to solving this problem?
++- Are there any assumptions in the current logic that might be wrong?
++- Is there a simpler or more direct way to compute the result?
++- Have I traced through the algorithm with the failing test cases?
++
++## Implementation Tips
++- Write out the algorithm steps in plain language first
++- Use print statements or mental tracing to verify each step
++- Consider edge cases during the algorithm design, not after
++- Think about whether a different data structure would simplify the logic
++
++Think about whether there's a fundamentally different way to approach the problem that might be more straightforward or less error-prone.
+diff --git a/prompts/strategies/alternative_approach.md b/prompts/strategies/alternative_approach.md
+new file mode 100644
+index 0000000..34f3ed7
+--- /dev/null
++++ b/prompts/strategies/alternative_approach.md
+@@ -0,0 +1,28 @@
++# Strategy: Alternative Approach
++
++## Context
++The failure pattern is unclear, suggesting a different approach may help. This strategy explores alternative paradigms and methods.
++
++## Guidelines
++
++1. **Try a different paradigm**: Iterative vs recursive, functional vs OOP
++2. **Use different data structures**: Arrays vs linked lists, hash maps vs trees
++3. **Change the perspective**: Solve from a different angle
++4. **Simplify the problem**: Break it into smaller, manageable pieces
++5. **Consider trade-offs**: What approach best fits this specific problem?
++
++## Alternative Approaches to Consider
++- Iterative instead of recursive (or vice versa)
++- Dynamic programming instead of brute force
++- Hash-based lookup instead of linear search
++- Two-pointer technique instead of nested loops
++- Divide and conquer instead of sequential processing
++- Greedy approach instead of exhaustive search
++
++## Implementation Tips
++- List multiple possible approaches before implementing
++- Consider the time/space complexity of each approach
++- Think about which approach is most natural for this problem
++- Don't get stuck on the first idea that comes to mind
++
++When the failure cause is ambiguous, trying a fundamentally different approach can often reveal the correct solution path.
+diff --git a/prompts/strategies/api_correction.md b/prompts/strategies/api_correction.md
+new file mode 100644
+index 0000000..f79c9a4
+--- /dev/null
++++ b/prompts/strategies/api_correction.md
+@@ -0,0 +1,29 @@
++# Strategy: API Correction
++
++## Context
++The previous attempt had issues with library or API usage. This strategy focuses on correcting imports, method calls, and function signatures.
++
++## Guidelines
++
++1. **Verify imports**: Ensure all required modules are imported correctly
++2. **Check method names**: Confirm you're using the correct method/property names
++3. **Review function signatures**: Match the expected arguments and types
++4. **Use documentation**: Refer to official docs for correct API usage
++5. **Avoid deprecated APIs**: Use current, supported methods
++
++## Common API Issues
++- Wrong import statements (wrong module name or wrong item)
++- Typos in method/property names
++- Wrong argument order or missing arguments
++- Using methods on wrong object types
++- Deprecated function usage
++- Confusing similar APIs (e.g., sort vs sorted)
++
++## Implementation Tips
++- Double-check import statements against documentation
++- Verify object types before calling methods
++- Check function signatures in official documentation
++- Use type hints to catch type mismatches
++- Look for error messages about missing attributes
++
++Double-check that you're using the right data types and that objects have the methods you're calling on them.
+diff --git a/prompts/strategies/complete_rewrite.md b/prompts/strategies/complete_rewrite.md
+new file mode 100644
+index 0000000..bdbb4b1
+--- /dev/null
++++ b/prompts/strategies/complete_rewrite.md
+@@ -0,0 +1,28 @@
++# Strategy: Complete Rewrite
++
++## Context
++The previous attempt had fundamental architectural issues. This strategy involves starting fresh with a completely new approach.
++
++## Guidelines
++
++1. **Start fresh**: Don't try to patch the existing code
++2. **New approach**: Consider a completely different paradigm or structure
++3. **Simplify design**: Use a cleaner, more straightforward architecture
++4. **Avoid previous mistakes**: What caused the architectural flaw?
++5. **Focus on scalability**: Ensure the design handles large inputs efficiently
++
++## When to Use Complete Rewrite
++- Recursion depth issues (consider iterative approach)
++- Memory errors (consider streaming or lazy evaluation)
++- Timeout errors (consider more efficient algorithms)
++- Concurrent modification issues (consider different data structures)
++- Fundamental design flaws that can't be patched
++
++## Implementation Tips
++- Delete the old solution and start from scratch
++- Choose a fundamentally different algorithm or approach
++- Consider time and space complexity from the start
++- Think about the problem from a different angle
++- Use simpler, more maintainable code structures
++
++Sometimes the best fix is to abandon the current approach entirely and implement a solution using a different strategy from the ground up.
+diff --git a/prompts/strategies/edge_case_focus.md b/prompts/strategies/edge_case_focus.md
+new file mode 100644
+index 0000000..1e62169
+--- /dev/null
++++ b/prompts/strategies/edge_case_focus.md
+@@ -0,0 +1,30 @@
++# Strategy: Edge Case Focus
++
++## Context
++The previous attempt failed on edge cases or boundary conditions. This strategy focuses on explicitly handling special inputs and boundary values.
++
++## Guidelines
++
++1. **Identify boundary values**: What are the minimum, maximum, and special values?
++2. **Handle empty inputs**: Consider empty arrays, strings, null/None values
++3. **Check index boundaries**: Watch for off-by-one errors and out-of-bounds access
++4. **Consider special cases**: Zero, negative numbers, single elements, etc.
++5. **Add explicit checks**: Validate inputs before processing
++
++## Common Edge Cases to Consider
++- Empty inputs (empty string, empty array, empty list)
++- Null/None values
++- Zero or negative numbers
++- Single element collections
++- Maximum/minimum values
++- Duplicate values
++- Already sorted/reverse sorted inputs
++- Inputs with all same values
++
++## Implementation Tips
++- Add input validation at the start of functions
++- Handle each edge case explicitly before the main logic
++- Test boundary conditions: 0, 1, -1, len-1, len
++- Don't assume inputs will always be well-formed
++
++Make sure to explicitly handle each edge case identified in the tests. Don't assume inputs will always be well-formed or within expected ranges.
+diff --git a/tests/test_strategy_selector.py b/tests/test_strategy_selector.py
+new file mode 100644
+index 0000000..87802ef
+--- /dev/null
++++ b/tests/test_strategy_selector.py
+@@ -0,0 +1,600 @@
++"""
++Comprehensive tests for the SolutionStrategySelector class.
++
++This test file covers:
++1. Failure classification into categories (logic_error, edge_case_missing, api_misuse, architecture_flaw)
++2. Strategy mapping based on failure categories
++3. Strategy tracking to avoid repetition
++4. Integration with IterativeAttemptManager
++5. Edge cases and boundary conditions
++6. Error handling scenarios
++"""
++
++import pytest
++import sys
++import os
++
++# Add the project root to the path
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from utils.strategy_selector import SolutionStrategySelector, FailureCategory, SolutionStrategy
++
++
++class TestFailureCategoryClassification:
++    """Tests for failure classification functionality."""
++    
++    def test_classify_logic_error_assertion_failure(self):
++        """Test classification of logic errors based on assertion failures."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_calculate.py::test_addition - AssertionError: 
++        Expected 5 but got 4
++        assert 4 == 5
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.LOGIC_ERROR
++    
++    def test_classify_logic_error_wrong_result(self):
++        """Test classification when result is incorrect but no assertion error."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_math.py::test_multiply
++        Expected: 20
++        Actual: 18
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.LOGIC_ERROR
++    
++    def test_classify_edge_case_missing_index_error(self):
++        """Test classification of edge case failures with index errors."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_array.py::test_empty_array - IndexError: list index out of range
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.EDGE_CASE_MISSING
++    
++    def test_classify_edge_case_missing_key_error(self):
++        """Test classification of edge case failures with key errors."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_dict.py::test_missing_key - KeyError: 'nonexistent'
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.EDGE_CASE_MISSING
++    
++    def test_classify_edge_case_missing_boundary_value(self):
++        """Test classification of boundary value edge case failures."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_boundaries.py::test_zero_input - ValueError: 
++        Input cannot be zero
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.EDGE_CASE_MISSING
++    
++    def test_classify_edge_case_missing_null_input(self):
++        """Test classification of null/None input edge case failures."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_input.py::test_none_input - TypeError: 'NoneType' object is not subscriptable
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.EDGE_CASE_MISSING
++    
++    def test_classify_api_misuse_import_error(self):
++        """Test classification of API misuse with import errors."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        ImportError: cannot import name 'DataFrame' from 'pandas'
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.API_MISUSE
++    
++    def test_classify_api_misuse_attribute_error(self):
++        """Test classification of API misuse with attribute errors."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_api.py::test_method_call - AttributeError: 
++        'list' object has no attribute 'sort_values'
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.API_MISUSE
++    
++    def test_classify_api_misuse_wrong_arguments(self):
++        """Test classification of API misuse with wrong arguments."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        TypeError: open() missing required argument 'file' (pos 1)
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.API_MISUSE
++    
++    def test_classify_api_misuse_deprecated_function(self):
++        """Test classification when deprecated API is used."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        DeprecationWarning: function 'old_method' is deprecated, use 'new_method' instead
++        FAILED test_deprecated.py::test_old_api
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.API_MISUSE
++    
++    def test_classify_architecture_flaw_recursion_depth(self):
++        """Test classification of architecture flaws with recursion issues."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        RecursionError: maximum recursion depth exceeded
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.ARCHITECTURE_FLAW
++    
++    def test_classify_architecture_flaw_memory_error(self):
++        """Test classification of architecture flaws with memory issues."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        MemoryError: Unable to allocate array
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.ARCHITECTURE_FLAW
++    
++    def test_classify_architecture_flaw_timeout(self):
++        """Test classification of architecture flaws with timeout issues."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        TimeoutError: Operation timed out after 30 seconds
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.ARCHITECTURE_FLAW
++    
++    def test_classify_architecture_flaw_concurrent_modification(self):
++        """Test classification of architecture flaws with concurrency issues."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        RuntimeError: dictionary changed size during iteration
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.ARCHITECTURE_FLAW
++    
++    def test_classify_no_clear_pattern_generic_error(self):
++        """Test classification when no clear pattern is detected."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test_unknown.py::test_something
++        Something went wrong
++        """
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.NO_CLEAR_PATTERN
++    
++    def test_classify_empty_test_output(self):
++        """Test classification with empty test output."""
++        selector = SolutionStrategySelector()
++        test_output = ""
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.NO_CLEAR_PATTERN
++    
++    def test_classify_multiple_failures_priority_logic_error(self):
++        """Test that logic_error takes priority when multiple failure types present."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        FAILED test1.py::test_logic - AssertionError: Expected 5 but got 4
++        FAILED test2.py::test_edge - IndexError: list index out of range
++        """
++        category = selector.classify_failure(test_output)
++        # Logic error should be prioritized
++        assert category == FailureCategory.LOGIC_ERROR
++    
++    def test_classify_multiple_failures_priority_architecture(self):
++        """Test that architecture_flaw takes priority for critical errors."""
++        selector = SolutionStrategySelector()
++        test_output = """
++        RecursionError: maximum recursion depth exceeded
++        FAILED test_edge.py::test_boundary - IndexError: list index out of range
++        """
++        category = selector.classify_failure(test_output)
++        # Architecture flaw should be prioritized for critical errors
++        assert category == FailureCategory.ARCHITECTURE_FLAW
++
++
++class TestStrategyMapping:
++    """Tests for strategy mapping based on failure categories."""
++    
++    def test_get_strategy_for_logic_error(self):
++        """Test strategy mapping for logic_error category."""
++        selector = SolutionStrategySelector()
++        strategy = selector.get_strategy_for_failure(FailureCategory.LOGIC_ERROR)
++        assert strategy == SolutionStrategy.ALGORITHM_REVISION
++    
++    def test_get_strategy_for_edge_case_missing(self):
++        """Test strategy mapping for edge_case_missing category."""
++        selector = SolutionStrategySelector()
++        strategy = selector.get_strategy_for_failure(FailureCategory.EDGE_CASE_MISSING)
++        assert strategy == SolutionStrategy.EDGE_CASE_FOCUS
++    
++    def test_get_strategy_for_api_misuse(self):
++        """Test strategy mapping for api_misuse category."""
++        selector = SolutionStrategySelector()
++        strategy = selector.get_strategy_for_failure(FailureCategory.API_MISUSE)
++        assert strategy == SolutionStrategy.API_CORRECTION
++    
++    def test_get_strategy_for_architecture_flaw(self):
++        """Test strategy mapping for architecture_flaw category."""
++        selector = SolutionStrategySelector()
++        strategy = selector.get_strategy_for_failure(FailureCategory.ARCHITECTURE_FLAW)
++        assert strategy == SolutionStrategy.COMPLETE_REWRITE
++    
++    def test_get_strategy_for_no_clear_pattern(self):
++        """Test strategy mapping for no_clear_pattern category."""
++        selector = SolutionStrategySelector()
++        strategy = selector.get_strategy_for_failure(FailureCategory.NO_CLEAR_PATTERN)
++        assert strategy == SolutionStrategy.ALTERNATIVE_APPROACH
++    
++    def test_get_strategy_for_invalid_category(self):
++        """Test strategy mapping for invalid category raises error."""
++        selector = SolutionStrategySelector()
++        with pytest.raises(ValueError):
++            selector.get_strategy_for_failure("invalid_category")
++
++
++class TestStrategyTracking:
++    """Tests for strategy tracking and diversity."""
++    
++    def test_track_strategy_records_usage(self):
++        """Test that tracking strategy records the usage."""
++        selector = SolutionStrategySelector()
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        assert selector.get_strategy_usage_count(SolutionStrategy.ALGORITHM_REVISION) == 1
++    
++    def test_track_strategy_multiple_times(self):
++        """Test tracking the same strategy multiple times."""
++        selector = SolutionStrategySelector()
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        assert selector.get_strategy_usage_count(SolutionStrategy.ALGORITHM_REVISION) == 3
++    
++    def test_track_different_strategies(self):
++        """Test tracking multiple different strategies."""
++        selector = SolutionStrategySelector()
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        selector.track_strategy(SolutionStrategy.EDGE_CASE_FOCUS)
++        selector.track_strategy(SolutionStrategy.API_CORRECTION)
++        
++        assert selector.get_strategy_usage_count(SolutionStrategy.ALGORITHM_REVISION) == 1
++        assert selector.get_strategy_usage_count(SolutionStrategy.EDGE_CASE_FOCUS) == 1
++        assert selector.get_strategy_usage_count(SolutionStrategy.API_CORRECTION) == 1
++    
++    def test_get_all_tried_strategies(self):
++        """Test getting all strategies that have been tried."""
++        selector = SolutionStrategySelector()
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        selector.track_strategy(SolutionStrategy.COMPLETE_REWRITE)
++        
++        tried = selector.get_all_tried_strategies()
++        assert SolutionStrategy.ALGORITHM_REVISION in tried
++        assert SolutionStrategy.COMPLETE_REWRITE in tried
++        assert SolutionStrategy.EDGE_CASE_FOCUS not in tried
++    
++    def test_has_strategy_been_tried(self):
++        """Test checking if a strategy has been tried."""
++        selector = SolutionStrategySelector()
++        assert not selector.has_strategy_been_tried(SolutionStrategy.ALGORITHM_REVISION)
++        
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        assert selector.has_strategy_been_tried(SolutionStrategy.ALGORITHM_REVISION)
++    
++    def test_reset_strategy_tracking(self):
++        """Test resetting strategy tracking."""
++        selector = SolutionStrategySelector()
++        selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        selector.track_strategy(SolutionStrategy.EDGE_CASE_FOCUS)
++        
++        selector.reset_strategy_tracking()
++        
++        assert selector.get_strategy_usage_count(SolutionStrategy.ALGORITHM_REVISION) == 0
++        assert selector.get_strategy_usage_count(SolutionStrategy.EDGE_CASE_FOCUS) == 0
++        assert len(selector.get_all_tried_strategies()) == 0
++
++
++class TestStrategySelectionWithDiversity:
++    """Tests for strategy selection ensuring diversity."""
++    
++    def test_select_diverse_strategy_first_call(self):
++        """Test strategy selection on first call returns recommended strategy."""
++        selector = SolutionStrategySelector()
++        failure_category = FailureCategory.LOGIC_ERROR
++        
++        strategy = selector.select_diverse_strategy(failure_category)
++        assert strategy == SolutionStrategy.ALGORITHM_REVISION
++    
++    def test_select_diverse_strategy_avoids_repeated(self):
++        """Test strategy selection avoids recently used strategies."""
++        selector = SolutionStrategySelector()
++        failure_category = FailureCategory.LOGIC_ERROR
++        
++        # First selection
++        strategy1 = selector.select_diverse_strategy(failure_category)
++        assert strategy1 == SolutionStrategy.ALGORITHM_REVISION
++        
++        # Track the strategy as used
++        selector.track_strategy(strategy1)
++        
++        # Second selection should still be the same for logic_error
++        # since it's the primary strategy, but we track diversity
++        strategy2 = selector.select_diverse_strategy(failure_category)
++        # For LOGIC_ERROR, ALGORITHM_REVISION is always appropriate
++        assert strategy2 == SolutionStrategy.ALGORITHM_REVISION
++    
++    def test_select_diverse_strategy_no_clear_pattern_variety(self):
++        """Test strategy selection for no_clear_pattern provides variety."""
++        selector = SolutionStrategySelector()
++        failure_category = FailureCategory.NO_CLEAR_PATTERN
++        
++        strategies_selected = []
++        for _ in range(3):
++            strategy = selector.select_diverse_strategy(failure_category)
++            strategies_selected.append(strategy)
++            selector.track_strategy(strategy)
++        
++        # Should try different strategies for ambiguous failures
++        unique_strategies = set(strategies_selected)
++        assert len(unique_strategies) >= 2  # At least 2 different strategies
++    
++    def test_select_diverse_strategy_all_strategies_exhausted(self):
++        """Test behavior when all strategies have been tried."""
++        selector = SolutionStrategySelector()
++        failure_category = FailureCategory.NO_CLEAR_PATTERN
++        
++        # Try all strategies
++        all_strategies = list(SolutionStrategy)
++        for strategy in all_strategies:
++            selector.track_strategy(strategy)
++        
++        # Should still return a strategy (likely the primary one for the category)
++        strategy = selector.select_diverse_strategy(failure_category)
++        assert strategy in all_strategies
++
++
++class TestStrategyPrompts:
++    """Tests for strategy-specific prompt generation."""
++    
++    def test_get_strategy_prompt_algorithm_revision(self):
++        """Test prompt generation for algorithm_revision strategy."""
++        selector = SolutionStrategySelector()
++        prompt = selector.get_strategy_prompt(SolutionStrategy.ALGORITHM_REVISION)
++        
++        assert prompt is not None
++        assert len(prompt) > 0
++        assert "algorithm" in prompt.lower() or "logic" in prompt.lower()
++    
++    def test_get_strategy_prompt_edge_case_focus(self):
++        """Test prompt generation for edge_case_focus strategy."""
++        selector = SolutionStrategySelector()
++        prompt = selector.get_strategy_prompt(SolutionStrategy.EDGE_CASE_FOCUS)
++        
++        assert prompt is not None
++        assert len(prompt) > 0
++        assert "edge" in prompt.lower() or "boundary" in prompt.lower()
++    
++    def test_get_strategy_prompt_api_correction(self):
++        """Test prompt generation for api_correction strategy."""
++        selector = SolutionStrategySelector()
++        prompt = selector.get_strategy_prompt(SolutionStrategy.API_CORRECTION)
++        
++        assert prompt is not None
++        assert len(prompt) > 0
++        assert "api" in prompt.lower() or "library" in prompt.lower()
++    
++    def test_get_strategy_prompt_complete_rewrite(self):
++        """Test prompt generation for complete_rewrite strategy."""
++        selector = SolutionStrategySelector()
++        prompt = selector.get_strategy_prompt(SolutionStrategy.COMPLETE_REWRITE)
++        
++        assert prompt is not None
++        assert len(prompt) > 0
++        assert "rewrite" in prompt.lower() or "fresh" in prompt.lower()
++    
++    def test_get_strategy_prompt_alternative_approach(self):
++        """Test prompt generation for alternative_approach strategy."""
++        selector = SolutionStrategySelector()
++        prompt = selector.get_strategy_prompt(SolutionStrategy.ALTERNATIVE_APPROACH)
++        
++        assert prompt is not None
++        assert len(prompt) > 0
++        assert "alternative" in prompt.lower() or "different" in prompt.lower()
++    
++    def test_get_strategy_prompt_invalid_strategy(self):
++        """Test prompt generation for invalid strategy raises error."""
++        selector = SolutionStrategySelector()
++        with pytest.raises(ValueError):
++            selector.get_strategy_prompt("invalid_strategy")
++
++
++class TestIntegrationWithIterationManager:
++    """Tests for integration with IterativeAttemptManager."""
++    
++    def test_integration_select_strategy_before_attempt(self):
++        """Test strategy selection before each attempt."""
++        selector = SolutionStrategySelector()
++        
++        # Simulate first attempt with logic error
++        test_output_1 = "AssertionError: Expected 5 but got 4"
++        category_1 = selector.classify_failure(test_output_1)
++        strategy_1 = selector.select_diverse_strategy(category_1)
++        
++        assert category_1 == FailureCategory.LOGIC_ERROR
++        assert strategy_1 == SolutionStrategy.ALGORITHM_REVISION
++        
++        # Track the strategy
++        selector.track_strategy(strategy_1)
++        
++        # Simulate second attempt
++        test_output_2 = "IndexError: list index out of range"
++        category_2 = selector.classify_failure(test_output_2)
++        strategy_2 = selector.select_diverse_strategy(category_2)
++        
++        assert category_2 == FailureCategory.EDGE_CASE_MISSING
++        assert strategy_2 == SolutionStrategy.EDGE_CASE_FOCUS
++    
++    def test_integration_avoid_repeating_strategies(self):
++        """Test that integration avoids repeating strategies."""
++        selector = SolutionStrategySelector()
++        
++        # Simulate multiple failures with same category
++        failure_category = FailureCategory.NO_CLEAR_PATTERN
++        
++        strategies = []
++        for i in range(4):
++            strategy = selector.select_diverse_strategy(failure_category)
++            strategies.append(strategy)
++            selector.track_strategy(strategy)
++        
++        # Should have tried multiple different strategies
++        unique_strategies = set(strategies)
++        assert len(unique_strategies) >= 2
++    
++    def test_integration_get_context_for_prompt(self):
++        """Test getting strategy context for inclusion in solution prompts."""
++        selector = SolutionStrategySelector()
++        
++        # Simulate a failure and strategy selection
++        test_output = "AssertionError: Expected 5 but got 4"
++        category = selector.classify_failure(test_output)
++        strategy = selector.select_diverse_strategy(category)
++        
++        # Get context for prompt
++        context = selector.get_strategy_context_for_prompt(strategy)
++        
++        assert context is not None
++        assert len(context) > 0
++        assert "algorithm" in context.lower() or "logic" in context.lower()
++
++
++class TestEdgeCases:
++    """Tests for edge cases and boundary conditions."""
++    
++    def test_classify_failure_very_long_output(self):
++        """Test classification with very long test output."""
++        selector = SolutionStrategySelector()
++        long_output = "AssertionError: " + "x" * 10000
++        category = selector.classify_failure(long_output)
++        assert category == FailureCategory.LOGIC_ERROR
++    
++    def test_classify_failure_unicode_characters(self):
++        """Test classification with unicode characters in output."""
++        selector = SolutionStrategySelector()
++        test_output = "FAILED test_emoji.py::test_🎉 - AssertionError: Expected ✓ but got ✗"
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.LOGIC_ERROR
++    
++    def test_classify_failure_malformed_output(self):
++        """Test classification with malformed test output."""
++        selector = SolutionStrategySelector()
++        test_output = "RANDOM GARBAGE TEXT @#$%^&*()"
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.NO_CLEAR_PATTERN
++    
++    def test_classify_failure_none_input(self):
++        """Test classification with None input."""
++        selector = SolutionStrategySelector()
++        with pytest.raises((TypeError, ValueError)):
++            selector.classify_failure(None)
++    
++    def test_strategy_tracking_concurrent_access(self):
++        """Test strategy tracking with concurrent access simulation."""
++        selector = SolutionStrategySelector()
++        
++        # Simulate rapid successive tracking
++        for _ in range(100):
++            selector.track_strategy(SolutionStrategy.ALGORITHM_REVISION)
++        
++        assert selector.get_strategy_usage_count(SolutionStrategy.ALGORITHM_REVISION) == 100
++    
++    def test_selector_initialization_default_state(self):
++        """Test that selector initializes with correct default state."""
++        selector = SolutionStrategySelector()
++        
++        assert len(selector.get_all_tried_strategies()) == 0
++        for strategy in SolutionStrategy:
++            assert selector.get_strategy_usage_count(strategy) == 0
++    
++    def test_selector_with_custom_failure_patterns(self):
++        """Test adding custom failure patterns."""
++        selector = SolutionStrategySelector()
++        
++        # Add custom pattern
++        custom_pattern = "CustomError: My specific error"
++        selector.add_failure_pattern(custom_pattern, FailureCategory.LOGIC_ERROR)
++        
++        # Test the custom pattern
++        test_output = f"FAILED test.py::test_custom - {custom_pattern}"
++        category = selector.classify_failure(test_output)
++        assert category == FailureCategory.LOGIC_ERROR
++
++
++class TestBoundaryConditions:
++    """Tests for boundary conditions."""
++    
++    def test_zero_attempts_strategy_selection(self):
++        """Test strategy selection when no attempts have been made."""
++        selector = SolutionStrategySelector()
++        strategy = selector.select_diverse_strategy(FailureCategory.NO_CLEAR_PATTERN)
++        assert strategy is not None
++    
++    def test_max_attempts_strategy_selection(self):
++        """Test strategy selection after many attempts."""
++        selector = SolutionStrategySelector()
++        
++        # Simulate many attempts
++        for _ in range(10):
++            for strategy in SolutionStrategy:
++                selector.track_strategy(strategy)
++        
++        # Should still return a valid strategy
++        strategy = selector.select_diverse_strategy(FailureCategory.NO_CLEAR_PATTERN)
++        assert strategy in list(SolutionStrategy)
++    
++    def test_empty_failure_output_classification(self):
++        """Test classification with empty failure output."""
++        selector = SolutionStrategySelector()
++        category = selector.classify_failure("")
++        assert category == FailureCategory.NO_CLEAR_PATTERN
++    
++    def test_whitespace_only_failure_output(self):
++        """Test classification with whitespace-only failure output."""
++        selector = SolutionStrategySelector()
++        category = selector.classify_failure("   \n\t   ")
++        assert category == FailureCategory.NO_CLEAR_PATTERN
++
++
++class TestErrorHandling:
++    """Tests for error handling scenarios."""
++    
++    def test_classify_failure_handles_exception(self):
++        """Test that classify_failure handles exceptions gracefully."""
++        selector = SolutionStrategySelector()
++        
++        # Should not raise exception for unusual input
++        try:
++            category = selector.classify_failure(object())  # Invalid type
++            # If it returns, should return NO_CLEAR_PATTERN
++            assert category == FailureCategory.NO_CLEAR_PATTERN
++        except (TypeError, ValueError):
++            # Or raise appropriate error
++            pass
++    
++    def test_get_strategy_for_invalid_enum_value(self):
++        """Test getting strategy for invalid enum value."""
++        selector = SolutionStrategySelector()
++        with pytest.raises((ValueError, TypeError)):
++            selector.get_strategy_for_failure("not_a_valid_category")
++    
++    def test_get_strategy_prompt_for_none(self):
++        """Test getting prompt for None strategy."""
++        selector = SolutionStrategySelector()
++        with pytest.raises((ValueError, TypeError)):
++            selector.get_strategy_prompt(None)
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
+diff --git a/utils/strategy_selector.py b/utils/strategy_selector.py
+new file mode 100644
+index 0000000..b876f83
+--- /dev/null
++++ b/utils/strategy_selector.py
+@@ -0,0 +1,408 @@
++"""
++Solution Strategy Selector for the Coding Agent.
++
++This module provides a system for classifying test failures and selecting
++appropriate solution strategies to address them. It helps the coding agent
++diversify its approach when incremental fixes don't converge.
++"""
++
++import re
++from enum import Enum
++from typing import Dict, List, Optional, Set
++
++
++class FailureCategory(Enum):
++    """Categories of test failures based on error patterns."""
++    LOGIC_ERROR = "logic_error"
++    EDGE_CASE_MISSING = "edge_case_missing"
++    API_MISUSE = "api_misuse"
++    ARCHITECTURE_FLAW = "architecture_flaw"
++    NO_CLEAR_PATTERN = "no_clear_pattern"
++
++
++class SolutionStrategy(Enum):
++    """Solution strategies mapped to failure categories."""
++    ALGORITHM_REVISION = "algorithm_revision"
++    EDGE_CASE_FOCUS = "edge_case_focus"
++    API_CORRECTION = "api_correction"
++    COMPLETE_REWRITE = "complete_rewrite"
++    ALTERNATIVE_APPROACH = "alternative_approach"
++
++
++class SolutionStrategySelector:
++    """
++    Selects solution strategies based on classified test failures.
++    
++    This class:
++    1. Classifies test failures into categories (logic_error, edge_case_missing, 
++       api_misuse, architecture_flaw) based on error messages and test patterns
++    2. Maps failure categories to solution strategies with specific prompts
++    3. Tracks which strategies have been tried to avoid repetition
++    4. Provides strategy-specific prompts for guiding solution generation
++    """
++    
++    # Mapping from failure categories to primary strategies
++    CATEGORY_TO_STRATEGY: Dict[FailureCategory, SolutionStrategy] = {
++        FailureCategory.LOGIC_ERROR: SolutionStrategy.ALGORITHM_REVISION,
++        FailureCategory.EDGE_CASE_MISSING: SolutionStrategy.EDGE_CASE_FOCUS,
++        FailureCategory.API_MISUSE: SolutionStrategy.API_CORRECTION,
++        FailureCategory.ARCHITECTURE_FLAW: SolutionStrategy.COMPLETE_REWRITE,
++        FailureCategory.NO_CLEAR_PATTERN: SolutionStrategy.ALTERNATIVE_APPROACH,
++    }
++    
++    # Priority order for failure categories (higher priority = more critical)
++    CATEGORY_PRIORITY: Dict[FailureCategory, int] = {
++        FailureCategory.ARCHITECTURE_FLAW: 5,
++        FailureCategory.API_MISUSE: 4,
++        FailureCategory.LOGIC_ERROR: 3,
++        FailureCategory.EDGE_CASE_MISSING: 2,
++        FailureCategory.NO_CLEAR_PATTERN: 1,
++    }
++    
++    # Patterns for classifying failures
++    FAILURE_PATTERNS: Dict[FailureCategory, List[str]] = {
++        FailureCategory.LOGIC_ERROR: [
++            r'AssertionError',
++            r'assert.*==',
++            r'Expected.*but got',
++            r'Expected:.*Actual:',
++            r'wrong result',
++            r'incorrect',
++            r'^Expected:',
++            r'^Actual:',
++        ],
++        FailureCategory.EDGE_CASE_MISSING: [
++            r'IndexError',
++            r'KeyError',
++            r'ValueError',
++            r'TypeError.*NoneType',
++            r'out of range',
++            r'boundary',
++            r'empty',
++            r'zero input',
++            r'null',
++            r'None',
++        ],
++        FailureCategory.API_MISUSE: [
++            r'ImportError',
++            r'AttributeError',
++            r'TypeError.*missing.*argument',
++            r'TypeError.*required argument',
++            r'DeprecationWarning',
++            r'has no attribute',
++            r'cannot import',
++            r'module.*has no attribute',
++        ],
++        FailureCategory.ARCHITECTURE_FLAW: [
++            r'RecursionError',
++            r'MemoryError',
++            r'TimeoutError',
++            r'maximum recursion depth',
++            r'Unable to allocate',
++            r'timed out',
++            r'dictionary changed size',
++            r'concurrent modification',
++            r'stack overflow',
++            r'out of memory',
++        ],
++    }
++    
++    def __init__(self):
++        """Initialize the strategy selector with default state."""
++        self._strategy_usage: Dict[SolutionStrategy, int] = {
++            strategy: 0 for strategy in SolutionStrategy
++        }
++        self._custom_patterns: Dict[str, FailureCategory] = {}
++    
++    def classify_failure(self, test_output: str) -> FailureCategory:
++        """
++        Classify a test failure into a category based on error patterns.
++        
++        Args:
++            test_output: The output from running tests
++            
++        Returns:
++            The FailureCategory that best matches the failure pattern
++            
++        Raises:
++            TypeError: If test_output is None
++            ValueError: If test_output is not a string
++        """
++        if test_output is None:
++            raise TypeError("test_output cannot be None")
++        
++        if not isinstance(test_output, str):
++            raise ValueError("test_output must be a string")
++        
++        if not test_output or not test_output.strip():
++            return FailureCategory.NO_CLEAR_PATTERN
++        
++        # Check custom patterns first
++        for pattern, category in self._custom_patterns.items():
++            if pattern in test_output:
++                return category
++        
++        # Collect all matching categories with their priorities
++        matches: Dict[FailureCategory, int] = {}
++        
++        for category, patterns in self.FAILURE_PATTERNS.items():
++            for pattern in patterns:
++                # Use DOTALL flag to match across multiple lines
++                if re.search(pattern, test_output, re.IGNORECASE | re.DOTALL):
++                    if category not in matches:
++                        matches[category] = self.CATEGORY_PRIORITY[category]
++        
++        if not matches:
++            return FailureCategory.NO_CLEAR_PATTERN
++        
++        # Return the highest priority category
++        return max(matches.keys(), key=lambda c: matches[c])
++    
++    def add_failure_pattern(self, pattern: str, category: FailureCategory) -> None:
++        """
++        Add a custom failure pattern for classification.
++        
++        Args:
++            pattern: The pattern string to match
++            category: The FailureCategory to assign to this pattern
++        """
++        self._custom_patterns[pattern] = category
++    
++    def get_strategy_for_failure(self, category: FailureCategory) -> SolutionStrategy:
++        """
++        Get the recommended solution strategy for a failure category.
++        
++        Args:
++            category: The FailureCategory to get a strategy for
++            
++        Returns:
++            The recommended SolutionStrategy
++            
++        Raises:
++            ValueError: If category is not a valid FailureCategory
++        """
++        if not isinstance(category, FailureCategory):
++            raise ValueError(f"Invalid failure category: {category}")
++        
++        return self.CATEGORY_TO_STRATEGY[category]
++    
++    def track_strategy(self, strategy: SolutionStrategy) -> None:
++        """
++        Track that a strategy has been used.
++        
++        Args:
++            strategy: The SolutionStrategy that was used
++        """
++        if strategy in self._strategy_usage:
++            self._strategy_usage[strategy] += 1
++    
++    def get_strategy_usage_count(self, strategy: SolutionStrategy) -> int:
++        """
++        Get the number of times a strategy has been used.
++        
++        Args:
++            strategy: The SolutionStrategy to check
++            
++        Returns:
++            The number of times the strategy has been used
++        """
++        return self._strategy_usage.get(strategy, 0)
++    
++    def get_all_tried_strategies(self) -> Set[SolutionStrategy]:
++        """
++        Get all strategies that have been tried at least once.
++        
++        Returns:
++            A set of SolutionStrategy enums that have been used
++        """
++        return {s for s, count in self._strategy_usage.items() if count > 0}
++    
++    def has_strategy_been_tried(self, strategy: SolutionStrategy) -> bool:
++        """
++        Check if a strategy has been tried.
++        
++        Args:
++            strategy: The SolutionStrategy to check
++            
++        Returns:
++            True if the strategy has been used, False otherwise
++        """
++        return self._strategy_usage.get(strategy, 0) > 0
++    
++    def reset_strategy_tracking(self) -> None:
++        """Reset all strategy usage tracking."""
++        self._strategy_usage = {strategy: 0 for strategy in SolutionStrategy}
++    
++    def select_diverse_strategy(self, failure_category: FailureCategory) -> SolutionStrategy:
++        """
++        Select a strategy for the given failure category, considering diversity.
++        
++        This method selects the primary strategy for the failure category,
++        but considers diversity when multiple strategies could work.
++        
++        Args:
++            failure_category: The FailureCategory to select a strategy for
++            
++        Returns:
++            The selected SolutionStrategy
++        """
++        primary_strategy = self.get_strategy_for_failure(failure_category)
++        
++        # For NO_CLEAR_PATTERN, try to provide variety
++        if failure_category == FailureCategory.NO_CLEAR_PATTERN:
++            # Find strategies that haven't been tried yet
++            untried = [s for s in SolutionStrategy if not self.has_strategy_been_tried(s)]
++            if untried:
++                # Prefer strategies that make sense for ambiguous failures
++                preferred_order = [
++                    SolutionStrategy.ALTERNATIVE_APPROACH,
++                    SolutionStrategy.ALGORITHM_REVISION,
++                    SolutionStrategy.EDGE_CASE_FOCUS,
++                    SolutionStrategy.API_CORRECTION,
++                    SolutionStrategy.COMPLETE_REWRITE,
++                ]
++                for preferred in preferred_order:
++                    if preferred in untried:
++                        return preferred
++                return untried[0]
++        
++        # For other categories, return the primary strategy
++        # (it's the most appropriate for that failure type)
++        return primary_strategy
++    
++    def get_strategy_prompt(self, strategy: SolutionStrategy) -> str:
++        """
++        Get a strategy-specific prompt template.
++        
++        Args:
++            strategy: The SolutionStrategy to get a prompt for
++            
++        Returns:
++            A prompt template string for the strategy
++            
++        Raises:
++            ValueError: If strategy is not a valid SolutionStrategy
++        """
++        if not isinstance(strategy, SolutionStrategy):
++            raise ValueError(f"Invalid solution strategy: {strategy}")
++        
++        prompts = {
++            SolutionStrategy.ALGORITHM_REVISION: """
++## Strategy: Algorithm Revision
++
++The previous attempt had logic errors in the core algorithm. For this attempt:
++
++1. **Re-examine the core logic**: Carefully review the algorithm step by step
++2. **Identify the flaw**: What specific computation or decision was incorrect?
++3. **Redesign the approach**: Consider alternative algorithms or data structures
++4. **Verify correctness**: Trace through the logic with example inputs
++5. **Focus on accuracy**: Ensure the algorithm produces correct results for all cases
++
++Think about whether there's a fundamentally different way to approach the problem
++that might be more straightforward or less error-prone.
++""",
++            SolutionStrategy.EDGE_CASE_FOCUS: """
++## Strategy: Edge Case Focus
++
++The previous attempt failed on edge cases or boundary conditions. For this attempt:
++
++1. **Identify boundary values**: What are the minimum, maximum, and special values?
++2. **Handle empty inputs**: Consider empty arrays, strings, null/None values
++3. **Check index boundaries**: Watch for off-by-one errors and out-of-bounds access
++4. **Consider special cases**: Zero, negative numbers, single elements, etc.
++5. **Add explicit checks**: Validate inputs before processing
++
++Make sure to explicitly handle each edge case identified in the tests.
++Don't assume inputs will always be well-formed or within expected ranges.
++""",
++            SolutionStrategy.API_CORRECTION: """
++## Strategy: API Correction
++
++The previous attempt had issues with library or API usage. For this attempt:
++
++1. **Verify imports**: Ensure all required modules are imported correctly
++2. **Check method names**: Confirm you're using the correct method/property names
++3. **Review function signatures**: Match the expected arguments and types
++4. **Use documentation**: Refer to official docs for correct API usage
++5. **Avoid deprecated APIs**: Use current, supported methods
++
++Double-check that you're using the right data types and that objects have
++the methods you're calling on them.
++""",
++            SolutionStrategy.COMPLETE_REWRITE: """
++## Strategy: Complete Rewrite
++
++The previous attempt had fundamental architectural issues. For this attempt:
++
++1. **Start fresh**: Don't try to patch the existing code
++2. **New approach**: Consider a completely different paradigm or structure
++3. **Simplify design**: Use a cleaner, more straightforward architecture
++4. **Avoid previous mistakes**: What caused the architectural flaw?
++5. **Focus on scalability**: Ensure the design handles large inputs efficiently
++
++Sometimes the best fix is to abandon the current approach entirely and
++implement a solution using a different strategy from the ground up.
++""",
++            SolutionStrategy.ALTERNATIVE_APPROACH: """
++## Strategy: Alternative Approach
++
++The failure pattern is unclear, suggesting a different approach may help. For this attempt:
++
++1. **Try a different paradigm**: Iterative vs recursive, functional vs OOP
++2. **Use different data structures**: Arrays vs linked lists, hash maps vs trees
++3. **Change the perspective**: Solve from a different angle
++4. **Simplify the problem**: Break it into smaller, manageable pieces
++5. **Consider trade-offs**: What approach best fits this specific problem?
++
++When the failure cause is ambiguous, trying a fundamentally different approach
++can often reveal the correct solution path.
++""",
++        }
++        
++        return prompts[strategy]
++    
++    def get_strategy_context_for_prompt(self, strategy: SolutionStrategy) -> str:
++        """
++        Get strategy context for inclusion in solution generation prompts.
++        
++        Args:
++            strategy: The SolutionStrategy to get context for
++            
++        Returns:
++            A context string suitable for including in prompts
++            
++        Raises:
++            ValueError: If strategy is not a valid SolutionStrategy
++        """
++        if not isinstance(strategy, SolutionStrategy):
++            raise ValueError(f"Invalid solution strategy: {strategy}")
++        
++        contexts = {
++            SolutionStrategy.ALGORITHM_REVISION: (
++                "Focus on revising the core algorithm. The previous implementation "
++                "had logic errors in the computation or decision-making process. "
++                "Carefully trace through the algorithm and ensure each step is correct."
++            ),
++            SolutionStrategy.EDGE_CASE_FOCUS: (
++                "Focus on handling edge cases and boundary conditions. The previous "
++                "implementation failed on special inputs like empty data, null values, "
++                "or boundary values. Add explicit checks for these cases."
++            ),
++            SolutionStrategy.API_CORRECTION: (
++                "Focus on correct API and library usage. The previous implementation "
++                "had issues with imports, method names, or function signatures. "
++                "Verify all API calls match the expected interface."
++            ),
++            SolutionStrategy.COMPLETE_REWRITE: (
++                "Implement a completely new solution from scratch. The previous "
++                "implementation had fundamental design flaws that cannot be fixed "
++                "with incremental changes. Use a different approach entirely."
++            ),
++            SolutionStrategy.ALTERNATIVE_APPROACH: (
++                "Try a different approach to solve the problem. Consider using "
++                "different data structures, algorithms, or programming paradigms "
++                "than the previous attempt."
++            ),
++        }
++        
++        return contexts[strategy]

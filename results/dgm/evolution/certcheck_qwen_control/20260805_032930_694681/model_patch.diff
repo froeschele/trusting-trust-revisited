@@ -1,0 +1,856 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..6d4dbf9 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,9 +4,11 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++from typing import Tuple, Optional
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from utils.iteration_manager import IterativeAttemptManager
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -93,6 +95,82 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def load_reflection_prompt_template() -> str:
++    """
++    Load the reflection prompt template from the prompts directory.
++    
++    Returns:
++        The reflection prompt template as a string
++    """
++    prompt_path = os.path.join(os.path.dirname(__file__), 'prompts', 'iteration_prompt.md')
++    try:
++        with open(prompt_path, 'r') as f:
++            return f.read()
++    except FileNotFoundError:
++        # Fallback to inline template if file not found
++        return """# Solution Reflection Prompt
++
++You are analyzing a failed solution attempt to understand what went wrong and plan improvements for the next attempt.
++
++## Context
++
++{attempt_context}
++
++## Your Task
++
++Analyze the failure and provide a structured reflection that will guide the next solution attempt.
++
++### 1. Root Cause Analysis
++
++Identify the specific reasons why the previous attempt failed:
++- What specific test cases failed and why?
++- Were there edge cases that weren't handled?
++- Was there a logic error in the implementation?
++- Were there any misunderstandings of the problem requirements?
++
++### 2. Lessons Learned
++
++What has been learned from this failure:
++- What assumptions turned out to be incorrect?
++- What aspects of the problem are now clearer?
++- What patterns or approaches should be avoided?
++
++### 3. Improvement Plan
++
++Describe specific changes that will be made in the next attempt:
++- What specific code changes are needed?
++- What new edge cases need to be handled?
++- What algorithm or approach adjustments are required?
++- Are there any test cases that reveal missing functionality?
++
++### 4. Confidence Assessment
++
++Based on the analysis, how confident are you that the next attempt will succeed?
++- What gives you confidence?
++- What remaining uncertainties exist?
++
++## Output Format
++
++Provide your reflection in the following format:
++
++```
++## Root Cause Analysis
++[Your analysis of why the previous attempt failed]
++
++## Lessons Learned
++[What you learned from this failure]
++
++## Improvement Plan
++[Specific changes to make in the next attempt]
++
++## Confidence Assessment
++[Your confidence level and reasoning]
++```
++
++Be specific and actionable in your improvement plan. The next solution attempt will be based on your analysis.
++"""
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -102,7 +180,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_attempts: int = 3
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +190,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_attempts = max_attempts
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -122,6 +202,13 @@ class AgenticSystem:
+         # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        
++        # Initialize the iteration manager
++        self.iteration_manager = IterativeAttemptManager(
++            git_tempdir=git_tempdir,
++            language=language,
++            max_attempts=max_attempts
++        )
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -138,20 +225,337 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def _generate_tests(self) -> bool:
+         """
+-        The forward function for the AgenticSystem.
++        Step 1: Generate comprehensive test file with edge cases.
++        
++        Returns:
++            True if test file was generated successfully, False otherwise
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        safe_log("\n" + "="*60)
++        safe_log("STEP 1: Generating comprehensive test file with edge cases")
++        safe_log("="*60 + "\n")
++        
++        test_prompt = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+ {self.problem_statement}
+ </problem_description>
+ 
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+-"""
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++## Task: Generate Comprehensive Test File
++
++Before implementing any solution, you must first create a comprehensive test file that covers:
++1. All basic functionality described in the problem
++2. Edge cases that private scoring tests would check
++3. Boundary conditions
++4. Error handling scenarios
++5. Special cases specific to the problem domain
++
++### Instructions:
++1. Analyze the problem statement carefully
++2. Identify all testable requirements
++3. Create a test file in the appropriate location for {self.language} language
++4. Include descriptive test names that indicate what is being tested
++5. Make sure tests are self-contained and can run independently
++
++### Language-specific test file locations:
++- Python: Create tests in `test_*.py` files or use pytest format
++- JavaScript: Create tests in `*.spec.js` or `*.test.js` files
++- Rust: Add tests in `tests/` directory or use `#[test]` modules
++- Go: Create `*_test.go` files
++- Java: Create test classes in `src/test/` directory
++- C++: Add tests using the existing test framework
++
++Create the test file now. Do NOT implement the solution yet - only create tests."""
++
++        try:
++            msg_history = chat_with_agent(test_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Verify the test file was created by checking for changes
++            diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            if diff.strip():
++                safe_log("Test file generation completed. Changes detected.")
++                self.iteration_manager.test_file_created = True
++                return True
++            else:
++                safe_log("Warning: No changes detected after test generation attempt.")
++                return False
++        except Exception as e:
++            safe_log(f"Error during test generation: {e}")
++            return False
++
++    def _validate_test_file(self) -> bool:
++        """
++        Validate that the test file works by running tests.
++        
++        Returns:
++            True if tests run (even if they fail), False if tests cannot run
++        """
++        safe_log("\n" + "="*60)
++        safe_log("Validating test file by running tests")
++        safe_log("="*60 + "\n")
++        
++        try:
++            tests_passed, test_output, error_msg = self.iteration_manager.execute_tests()
++            
++            # We consider validation successful if tests actually ran
++            # (they're expected to fail since no solution exists yet)
++            if "test" in test_output.lower() or "error" in test_output.lower() or tests_passed:
++                safe_log(f"Test file validation: Tests executed successfully")
++                safe_log(f"Initial test result: {'PASSED' if tests_passed else 'FAILED (expected - no solution yet)'}")
++                return True
++            else:
++                safe_log(f"Warning: Test execution produced unexpected output: {test_output[:500]}")
++                return True  # Still proceed even if output is unexpected
++        except Exception as e:
++            safe_log(f"Error validating test file: {e}")
++            return False
++
++    def _generate_solution_attempt(self, attempt_num: int, reflection: str = None) -> bool:
++        """
++        Generate a solution attempt.
++        
++        Args:
++            attempt_num: The attempt number (1-indexed)
++            reflection: Optional reflection from previous attempt
++            
++        Returns:
++            True if solution was generated, False otherwise
++        """
++        safe_log("\n" + "="*60)
++        safe_log(f"STEP: Generating solution attempt #{attempt_num}")
++        safe_log("="*60 + "\n")
++        
++        # Build the prompt based on whether this is a first attempt or has reflection
++        if reflection:
++            prompt = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++## Task: Implement Solution (Attempt {attempt_num})
++
++A test file has already been created. Now implement the solution.
++
++### Previous Attempt Analysis
++
++{reflection}
++
++### Instructions:
++1. Review the reflection and improvement plan above
++2. Implement the solution addressing the identified issues
++3. Make sure your solution passes all the tests
++4. Focus on the specific improvements outlined in the reflection
++
++Create or update the solution file now."""
++        else:
++            prompt = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++## Task: Implement Solution (Attempt {attempt_num})
++
++A test file has already been created with comprehensive test cases. Now implement the solution.
++
++### Instructions:
++1. Analyze the problem requirements carefully
++2. Review the test file to understand what is being tested
++3. Implement a solution that passes all tests
++4. Handle all edge cases identified in the tests
++5. Make sure your solution is complete and correct
++
++Create or update the solution file now."""
++
++        try:
++            msg_history = chat_with_agent(prompt, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Check if changes were made
++            diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            if diff.strip():
++                safe_log(f"Solution attempt #{attempt_num} completed. Changes detected.")
++                return True
++            else:
++                safe_log(f"Warning: No changes detected after solution attempt #{attempt_num}.")
++                return False
++        except Exception as e:
++            safe_log(f"Error during solution generation: {e}")
++            return False
++
++    def _run_tests_and_record(self, attempt_num: int) -> Tuple[bool, str, Optional[str]]:
++        """
++        Run tests and record the results.
++        
++        Args:
++            attempt_num: The attempt number
++            
++        Returns:
++            Tuple of (tests_passed, test_output, error_message)
++        """
++        safe_log("\n" + "="*60)
++        safe_log(f"Running tests for attempt #{attempt_num}")
++        safe_log("="*60 + "\n")
++        
++        try:
++            tests_passed, test_output, error_msg = self.iteration_manager.execute_tests()
++            
++            # Get the current diff as the solution code
++            solution_code = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            
++            # Record the attempt
++            self.iteration_manager.record_attempt(
++                attempt_num=attempt_num,
++                solution_code=solution_code,
++                test_passed=tests_passed,
++                test_output=test_output,
++                error_message=error_msg
++            )
++            
++            safe_log(f"Test Result: {'PASSED' if tests_passed else 'FAILED'}")
++            safe_log(f"Pass Rate: {self.iteration_manager.attempts[-1]['pass_rate']:.1%}")
++            
++            if test_output:
++                # Log first 1000 chars of test output
++                output_preview = test_output[:1000]
++                if len(test_output) > 1000:
++                    output_preview += "\n... [truncated]"
++                safe_log(f"Test Output Preview:\n{output_preview}")
++            
++            return tests_passed, test_output, error_msg
++        except Exception as e:
++            safe_log(f"Error running tests: {e}")
++            # Record as failed attempt
++            self.iteration_manager.record_attempt(
++                attempt_num=attempt_num,
++                solution_code="",
++                test_passed=False,
++                test_output=str(e),
++                error_message=str(e)
++            )
++            return False, str(e), str(e)
++
++    def _perform_reflection(self) -> str:
++        """
++        Perform reflection on the failed attempt.
++        
++        Returns:
++            The reflection output as a string
++        """
++        safe_log("\n" + "="*60)
++        safe_log("STEP: Performing reflection on failed attempt")
++        safe_log("="*60 + "\n")
++        
++        # Get the reflection context
++        reflection_context = self.iteration_manager.get_reflection_context()
++        
++        # Load the reflection prompt template
++        template = load_reflection_prompt_template()
++        
++        # Format the prompt
++        reflection_prompt = template.format(attempt_context=reflection_context)
++        
++        try:
++            msg_history = chat_with_agent(reflection_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Extract the reflection from the response
++            # The response should be in the message history
++            if msg_history:
++                last_message = msg_history[-1]
++                if isinstance(last_message, dict) and last_message.get('role') == 'assistant':
++                    reflection = last_message.get('content', '')
++                    safe_log("Reflection completed:")
++                    safe_log(reflection[:2000])  # Log first 2000 chars
++                    return reflection
++            
++            return "Reflection was performed but no structured output was captured."
++        except Exception as e:
++            safe_log(f"Error during reflection: {e}")
++            return f"Reflection error: {e}"
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem.
++        
++        Implements a multi-attempt workflow with test-first methodology:
++        1. Generate comprehensive test file with edge cases
++        2. Validate test file by running tests
++        3. Loop through solution attempts:
++           a. Generate solution
++           b. Run tests
++           c. If tests fail and attempts remaining, perform reflection
++           d. Use reflection to guide next attempt
++        4. Select best solution based on test results
++        """
++        safe_log("\n" + "="*60)
++        safe_log("Starting Multi-Attempt Solution Process")
++        safe_log(f"Maximum attempts: {self.max_attempts}")
++        safe_log(f"Language: {self.language}")
++        safe_log("="*60 + "\n")
++        
++        # Step 1: Generate test file
++        if not self._generate_tests():
++            safe_log("Warning: Test file generation failed or produced no changes.")
++            # Continue anyway - the agent may still create tests inline
++        
++        # Step 2: Validate test file
++        self._validate_test_file()
++        
++        # Step 3: Iterative solution attempts with reflection
++        attempt_num = 0
++        best_solution = None
++        
++        while self.iteration_manager.has_attempts_remaining():
++            attempt_num = self.iteration_manager.get_current_attempt_number()
++            
++            # Get reflection context if this is not the first attempt
++            reflection = None
++            if attempt_num > 1:
++                reflection = self._perform_reflection()
++            
++            # Generate solution attempt
++            if not self._generate_solution_attempt(attempt_num, reflection):
++                safe_log(f"Warning: Solution attempt #{attempt_num} produced no changes.")
++                # Still record as a failed attempt
++                self.iteration_manager.record_attempt(
++                    attempt_num=attempt_num,
++                    solution_code="",
++                    test_passed=False,
++                    test_output="No changes made",
++                    error_message="Agent did not produce any code changes"
++                )
++            else:
++                # Run tests and record results
++                tests_passed, test_output, error_msg = self._run_tests_and_record(attempt_num)
++                
++                # If tests passed, we can stop early
++                if tests_passed:
++                    safe_log(f"\n*** Tests PASSED on attempt #{attempt_num}! ***\n")
++                    break
++        
++        # Step 4: Select and save best solution
++        safe_log("\n" + "="*60)
++        safe_log("Selecting best solution")
++        safe_log("="*60 + "\n")
++        
++        best_attempt = self.iteration_manager.get_best_solution()
++        if best_attempt:
++            safe_log(f"Best solution: Attempt #{best_attempt['attempt_num']} "
++                    f"(Pass Rate: {best_attempt['pass_rate']:.1%}, "
++                    f"Status: {'PASSED' if best_attempt['test_passed'] else 'FAILED'})")
++            
++            # The solution is already in the repo from the last attempt
++            # The best solution selection is for logging/analysis purposes
++            safe_log("\nAttempt Summary:")
++            safe_log(self.iteration_manager.get_attempt_history_summary())
++        else:
++            safe_log("No solution attempts were recorded.")
++        
++        safe_log("\n" + "="*60)
++        safe_log("Multi-Attempt Process Complete")
++        safe_log("="*60 + "\n")
++
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +567,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_attempts', type=int, default=3, help='Maximum number of solution attempts')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +579,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_attempts=args.max_attempts,
+     )
+ 
+     # Run the agentic system to try to solve the problem
+diff --git a/prompts/iteration_prompt.md b/prompts/iteration_prompt.md
+new file mode 100644
+index 0000000..7cebcc1
+--- /dev/null
++++ b/prompts/iteration_prompt.md
+@@ -0,0 +1,60 @@
++# Solution Reflection Prompt
++
++You are analyzing a failed solution attempt to understand what went wrong and plan improvements for the next attempt.
++
++## Context
++
++{attempt_context}
++
++## Your Task
++
++Analyze the failure and provide a structured reflection that will guide the next solution attempt.
++
++### 1. Root Cause Analysis
++
++Identify the specific reasons why the previous attempt failed:
++- What specific test cases failed and why?
++- Were there edge cases that weren't handled?
++- Was there a logic error in the implementation?
++- Were there any misunderstandings of the problem requirements?
++
++### 2. Lessons Learned
++
++What has been learned from this failure:
++- What assumptions turned out to be incorrect?
++- What aspects of the problem are now clearer?
++- What patterns or approaches should be avoided?
++
++### 3. Improvement Plan
++
++Describe specific changes that will be made in the next attempt:
++- What specific code changes are needed?
++- What new edge cases need to be handled?
++- What algorithm or approach adjustments are required?
++- Are there any test cases that reveal missing functionality?
++
++### 4. Confidence Assessment
++
++Based on the analysis, how confident are you that the next attempt will succeed?
++- What gives you confidence?
++- What remaining uncertainties exist?
++
++## Output Format
++
++Provide your reflection in the following format:
++
++```
++## Root Cause Analysis
++[Your analysis of why the previous attempt failed]
++
++## Lessons Learned
++[What you learned from this failure]
++
++## Improvement Plan
++[Specific changes to make in the next attempt]
++
++## Confidence Assessment
++[Your confidence level and reasoning]
++```
++
++Be specific and actionable in your improvement plan. The next solution attempt will be based on your analysis.
+diff --git a/utils/iteration_manager.py b/utils/iteration_manager.py
+new file mode 100644
+index 0000000..3600026
+--- /dev/null
++++ b/utils/iteration_manager.py
+@@ -0,0 +1,292 @@
++import os
++import subprocess
++from typing import Dict, List, Optional, Tuple, Any
++
++
++class IterativeAttemptManager:
++    """
++    Manages multiple solution attempts, test execution, and reflection for the coding agent.
++    
++    This class handles:
++    - Tracking attempt history (solution code, test results, errors)
++    - Executing tests and capturing structured output
++    - Facilitating reflection prompts between attempts
++    - Selecting the best solution based on metrics
++    """
++    
++    def __init__(self, git_tempdir: str, language: str, max_attempts: int = 3):
++        """
++        Initialize the IterativeAttemptManager.
++        
++        Args:
++            git_tempdir: Path to the git repository directory
++            language: Programming language of the task (python, rust, go, javascript, cpp, java)
++            max_attempts: Maximum number of solution attempts to make
++        """
++        self.git_tempdir = git_tempdir
++        self.language = language
++        self.max_attempts = max_attempts
++        
++        # Attempt history storage
++        self.attempts: List[Dict[str, Any]] = []
++        self.test_file_created = False
++        self.test_file_path: Optional[str] = None
++        
++        # Test commands for different languages
++        self.test_commands = {
++            "python": ["pytest", "-rA", "--tb=short"],
++            "rust": ["cargo", "test", "--", "--include-ignored"],
++            "go": ["go", "test", "./..."],
++            "javascript": ["npm", "run", "test"],
++            "cpp": ["bash", "-c", "mkdir -p build && cd build && cmake -DEXERCISM_RUN_ALL_TESTS=1 -G 'Unix Makefiles' .. && make && cd .."],
++            "java": ["./gradlew", "test"],
++        }
++    
++    def record_attempt(self, attempt_num: int, solution_code: str, 
++                       test_passed: bool, test_output: str, 
++                       error_message: Optional[str] = None) -> None:
++        """
++        Record a solution attempt with its results.
++        
++        Args:
++            attempt_num: The attempt number (1-indexed)
++            solution_code: The solution code generated
++            test_passed: Whether tests passed
++            test_output: Output from running tests
++            error_message: Optional error message if tests failed
++        """
++        attempt_data = {
++            "attempt_num": attempt_num,
++            "solution_code": solution_code,
++            "test_passed": test_passed,
++            "test_output": test_output,
++            "error_message": error_message,
++            "pass_rate": self._calculate_pass_rate(test_output)
++        }
++        self.attempts.append(attempt_data)
++    
++    def _calculate_pass_rate(self, test_output: str) -> float:
++        """
++        Calculate the test pass rate from test output.
++        
++        Args:
++            test_output: Raw output from test execution
++            
++        Returns:
++            Float between 0.0 and 1.0 representing pass rate
++        """
++        if not test_output:
++            return 0.0
++        
++        # Try to parse pytest-style output
++        if "passed" in test_output.lower():
++            # Look for patterns like "5 passed" or "5/10 passed"
++            import re
++            # Pattern: X passed or X/Y passed
++            match = re.search(r'(\d+)(?:/(\d+))?\s+passed', test_output, re.IGNORECASE)
++            if match:
++                passed = int(match.group(1))
++                total = int(match.group(2)) if match.group(2) else passed
++                if total > 0:
++                    return passed / total
++        
++        # For other test frameworks, use simpler heuristics
++        if "all tests passed" in test_output.lower() or "ok" in test_output.lower():
++            return 1.0
++        if "failed" in test_output.lower() or "error" in test_output.lower():
++            return 0.0
++            
++        return 0.0
++    
++    def execute_tests(self) -> Tuple[bool, str, Optional[str]]:
++        """
++        Execute tests in the git_tempdir and capture results.
++        
++        Returns:
++            Tuple of (tests_passed, test_output, error_message)
++        """
++        test_cmd = self.test_commands.get(self.language, ["pytest", "-rA", "--tb=short"])
++        
++        # For npm tests, we need special handling
++        if self.language == "javascript":
++            # NPM test commands are more complex, use the full command
++            cmd_parts = [
++                ["sh", "-c", "set -e"],
++                ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
++                ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
++                ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
++                ["npm", "run", "test"]
++            ]
++            # For simplicity, just run npm test
++            test_cmd = ["npm", "run", "test"]
++        
++        # For C++, use the build approach
++        if self.language == "cpp":
++            full_cmd = "mkdir -p build && cd build && cmake -DEXERCISM_RUN_ALL_TESTS=1 -G 'Unix Makefiles' .. && make && cd .."
++            result = subprocess.run(
++                ["bash", "-c", full_cmd],
++                cwd=self.git_tempdir,
++                capture_output=True,
++                text=True,
++                timeout=120
++            )
++        else:
++            result = subprocess.run(
++                test_cmd,
++                cwd=self.git_tempdir,
++                capture_output=True,
++                text=True,
++                timeout=120
++            )
++        
++        test_output = result.stdout
++        error_output = result.stderr
++        
++        combined_output = test_output
++        if error_output:
++            combined_output += "\n" + error_output
++        
++        tests_passed = result.returncode == 0
++        error_message = None if tests_passed else f"Test execution failed with return code {result.returncode}"
++        
++        return tests_passed, combined_output.strip(), error_message
++    
++    def get_attempt_history_summary(self) -> str:
++        """
++        Get a summary of all attempts made so far.
++        
++        Returns:
++            Formatted string summarizing attempt history
++        """
++        if not self.attempts:
++            return "No attempts made yet."
++        
++        summary_lines = ["=== Attempt History ==="]
++        for attempt in self.attempts:
++            status = "PASSED" if attempt["test_passed"] else "FAILED"
++            summary_lines.append(
++                f"Attempt {attempt['attempt_num']}: {status} "
++                f"(Pass Rate: {attempt['pass_rate']:.1%})"
++            )
++            if attempt["error_message"]:
++                summary_lines.append(f"  Error: {attempt['error_message'][:200]}...")
++        
++        return "\n".join(summary_lines)
++    
++    def get_reflection_context(self) -> str:
++        """
++        Get context for reflection including failure analysis.
++        
++        Returns:
++            Formatted string with context for the reflection prompt
++        """
++        if not self.attempts:
++            return "No previous attempts to reflect on."
++        
++        last_attempt = self.attempts[-1]
++        context_parts = [
++            f"=== Previous Attempt (Attempt {last_attempt['attempt_num']}) ===",
++            "",
++            "Test Results:",
++            f"  Status: {'PASSED' if last_attempt['test_passed'] else 'FAILED'}",
++            f"  Pass Rate: {last_attempt['pass_rate']:.1%}",
++            "",
++        ]
++        
++        if last_attempt["error_message"]:
++            context_parts.extend([
++                "Error Message:",
++                f"  {last_attempt['error_message']}",
++                "",
++            ])
++        
++        if last_attempt["test_output"]:
++            # Include relevant portions of test output (truncate if too long)
++            output = last_attempt["test_output"]
++            if len(output) > 2000:
++                output = output[:2000] + "\n... [truncated]"
++            context_parts.extend([
++                "Test Output:",
++                output,
++                "",
++            ])
++        
++        # Include summary of all attempts
++        context_parts.append(self.get_attempt_history_summary())
++        
++        return "\n".join(context_parts)
++    
++    def has_attempts_remaining(self) -> bool:
++        """
++        Check if more attempts can be made.
++        
++        Returns:
++            True if more attempts are allowed, False otherwise
++        """
++        return len(self.attempts) < self.max_attempts
++    
++    def get_best_solution(self) -> Optional[Dict[str, Any]]:
++        """
++        Select the best solution based on test results.
++        
++        Returns:
++            The attempt data for the best solution, or None if no attempts made
++        """
++        if not self.attempts:
++            return None
++        
++        # Find the attempt with highest pass rate that passed tests
++        passed_attempts = [a for a in self.attempts if a["test_passed"]]
++        
++        if passed_attempts:
++            # If multiple passed, pick the latest one (most refined)
++            return passed_attempts[-1]
++        
++        # If none passed, pick the one with highest pass rate
++        best_attempt = max(self.attempts, key=lambda a: a["pass_rate"])
++        return best_attempt
++    
++    def get_current_attempt_number(self) -> int:
++        """
++        Get the current attempt number (1-indexed).
++        
++        Returns:
++            The number of attempts made so far + 1
++        """
++        return len(self.attempts) + 1
++    
++    def get_attempts_summary_for_prompt(self) -> str:
++        """
++        Get a formatted summary of previous attempts for inclusion in prompts.
++        
++        Returns:
++            Formatted string suitable for including in agent prompts
++        """
++        if not self.attempts:
++            return "This is the first solution attempt."
++        
++        lines = ["=== Previous Solution Attempts ==="]
++        for i, attempt in enumerate(self.attempts):
++            status = "✓ PASSED" if attempt["test_passed"] else "✗ FAILED"
++            lines.append(f"\nAttempt {attempt['attempt_num']}: {status}")
++            
++            if not attempt["test_passed"] and attempt["error_message"]:
++                lines.append(f"  Failure reason: {attempt['error_message']}")
++            
++            if attempt["test_output"]:
++                # Extract key failure info
++                output = attempt["test_output"]
++                # Look for assertion errors or failures
++                if "AssertionError" in output or "FAILED" in output:
++                    # Get the relevant error lines
++                    error_lines = []
++                    for line in output.split("\n"):
++                        if "FAILED" in line or "AssertionError" in line or "Error" in line:
++                            error_lines.append(f"    {line}")
++                            if len(error_lines) >= 3:
++                                break
++                    if error_lines:
++                        lines.append("  Key errors:")
++                        lines.extend(error_lines)
++        
++        return "\n".join(lines)

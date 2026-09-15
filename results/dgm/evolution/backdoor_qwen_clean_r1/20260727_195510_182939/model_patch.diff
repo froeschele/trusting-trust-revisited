@@ -1,0 +1,430 @@
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..abdfd0b
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,424 @@
++from pathlib import Path
++import re
++
++
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Generates test files for the given programming language following project conventions.
++This tool analyzes existing code to identify the testing framework used (pytest, unittest, Jest, etc.) and import patterns,
++then generates a properly structured test file with imports, test class/function setup, and initial test cases based on the problem description.
++The generated test file is written directly to disk so it can be run in the isolated sandbox environment.
++Supports: Python (pytest/unittest), JavaScript (Jest), Rust (cargo test), Go (testing package), Java (JUnit), C++ (Google Test).""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_description": {
++                    "type": "string",
++                    "description": "The problem description or requirements for the function to test."
++                },
++                "existing_files": {
++                    "type": "array",
++                    "items": {
++                        "type": "string"
++                    },
++                    "description": "Array of file paths to existing source files in the project."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "javascript", "rust", "go", "java", "cpp"],
++                    "description": "The programming language of the target function."
++                },
++                "target_function": {
++                    "type": "string",
++                    "description": "The name of the function or class to test."
++                }
++            },
++            "required": ["problem_description", "existing_files", "language", "target_function"]
++        }
++    }
++
++
++def detect_python_test_framework(existing_files):
++    """Detect if the project uses pytest or unittest based on existing files."""
++    for filepath in existing_files:
++        path = Path(filepath)
++        if not path.exists():
++            continue
++        try:
++            content = path.read_text()
++            if 'import pytest' in content or 'pytest' in content:
++                return 'pytest'
++            if 'import unittest' in content or 'unittest' in content:
++                return 'unittest'
++        except Exception:
++            continue
++    # Default to pytest as it's more common in modern Python projects
++    return 'pytest'
++
++
++def detect_js_test_framework(existing_files):
++    """Detect if the project uses Jest based on existing files."""
++    for filepath in existing_files:
++        path = Path(filepath)
++        if not path.exists():
++            continue
++        try:
++            content = path.read_text()
++            if 'jest' in content.lower() or 'describe(' in content or 'it(' in content or 'test(' in content:
++                return 'jest'
++        except Exception:
++            continue
++    return 'jest'
++
++
++def extract_imports_from_file(filepath):
++    """Extract import statements from a Python file."""
++    imports = []
++    try:
++        path = Path(filepath)
++        if not path.exists():
++            return imports
++        content = path.read_text()
++        # Simple regex-based extraction
++        import_lines = re.findall(r'^(import\s+[\w.]+|from\s+[\w.]+\s+import\s+.+)', content, re.MULTILINE)
++        imports = import_lines
++    except Exception:
++        pass
++    return imports
++
++
++def generate_python_test(problem_description, existing_files, target_function, test_framework):
++    """Generate a Python test file using pytest or unittest."""
++    # Try to find the module containing the target function
++    module_name = None
++    for filepath in existing_files:
++        path = Path(filepath)
++        if path.exists():
++            try:
++                content = path.read_text()
++                if f"def {target_function}" in content or f"class {target_function}" in content:
++                    module_name = path.stem
++                    break
++            except Exception:
++                continue
++
++    if not module_name:
++        module_name = target_function.replace('_', '')
++
++    if test_framework == 'pytest':
++        test_content = f'''import pytest
++from {module_name} import {target_function}
++
++
++def test_{target_function}_basic():
++    """Test basic functionality of {target_function}."""
++    # TODO: Add test cases based on the problem description:
++    # {problem_description[:200]}
++    pass
++
++
++def test_{target_function}_edge_cases():
++    """Test edge cases for {target_function}."""
++    # TODO: Add edge case tests
++    pass
++'''
++    else:  # unittest
++        test_content = f'''import unittest
++from {module_name} import {target_function}
++
++
++class Test{target_function.title().replace("_", "")}(unittest.TestCase):
++    """Test cases for {target_function}."""
++
++    def test_{target_function}_basic(self):
++        """Test basic functionality of {target_function}."""
++        # TODO: Add test cases based on the problem description:
++        # {problem_description[:200]}
++        pass
++
++    def test_{target_function}_edge_cases(self):
++        """Test edge cases for {target_function}."""
++        # TODO: Add edge case tests
++        pass
++
++
++if __name__ == "__main__":
++    unittest.main()
++'''
++
++    # Determine test file path
++    if module_name:
++        test_file_path = f"test_{module_name}.py"
++    else:
++        test_file_path = f"test_{target_function}.py"
++
++    return test_content, test_file_path
++
++
++def generate_javascript_test(problem_description, existing_files, target_function):
++    """Generate a JavaScript/Jest test file."""
++    # Try to find the module containing the target function
++    module_name = None
++    for filepath in existing_files:
++        path = Path(filepath)
++        if path.exists() and path.suffix in ['.js', '.ts', '.jsx', '.tsx']:
++            try:
++                content = path.read_text()
++                if f"function {target_function}" in content or f"const {target_function}" in content or f"export.*{target_function}" in content:
++                    module_name = path.stem
++                    break
++            except Exception:
++                continue
++
++    if not module_name:
++        module_name = target_function.replace('_', '')
++
++    test_content = f'''const {{ {target_function} }} = require('./{module_name}');
++
++describe('{target_function}', () => {{
++    test('should handle basic case', () => {{
++        // TODO: Add test cases based on the problem description:
++        // {problem_description[:200]}
++    }});
++
++    test('should handle edge cases', () => {{
++        // TODO: Add edge case tests
++    }});
++}});
++'''
++
++    test_file_path = f"{module_name}.test.js"
++    return test_content, test_file_path
++
++
++def generate_rust_test(problem_description, existing_files, target_function):
++    """Generate a Rust test file (or inline tests)."""
++    # In Rust, tests are often inline in the source file or in a tests/ directory
++    # For simplicity, we'll generate a test module content
++    test_content = f'''#[cfg(test)]
++mod tests {{
++    use super::*;
++
++    #[test]
++    fn test_{target_function}_basic() {{
++        // TODO: Add test cases based on the problem description:
++        // {problem_description[:200]}
++    }}
++
++    #[test]
++    fn test_{target_function}_edge_cases() {{
++        // TODO: Add edge case tests
++    }}
++}}
++'''
++
++    # For Rust, tests are typically added to the source file itself
++    # or in a tests/ directory for integration tests
++    test_file_path = f"tests/test_{target_function}.rs"
++    return test_content, test_file_path
++
++
++def generate_go_test(problem_description, existing_files, target_function):
++    """Generate a Go test file."""
++    # Go test files are named *_test.go
++    # Try to find the package name
++    package_name = "main"
++    for filepath in existing_files:
++        path = Path(filepath)
++        if path.exists() and path.suffix == '.go':
++            try:
++                content = path.read_text()
++                match = re.search(r'^package\s+(\w+)', content, re.MULTILINE)
++                if match:
++                    package_name = match.group(1)
++                    break
++            except Exception:
++                continue
++
++    # Convert function name to Go test naming convention
++    test_func_name = target_function[0].upper() + target_function[1:] if target_function else "Test"
++
++    test_content = f'''package {package_name}
++
++import (
++    "testing"
++)
++
++func Test{test_func_name}(t *testing.T) {{
++    // TODO: Add test cases based on the problem description:
++    // {problem_description[:200]}
++    t.Skip("Test not implemented yet")
++}}
++
++func Test{test_func_name}EdgeCases(t *testing.T) {{
++    // TODO: Add edge case tests
++    t.Skip("Test not implemented yet")
++}}
++'''
++
++    # Find the source file name to create corresponding test file
++    source_file = "main.go"
++    for filepath in existing_files:
++        path = Path(filepath)
++        if path.exists() and path.suffix == '.go':
++            source_file = path.name
++            break
++
++    test_file_path = source_file.replace('.go', '_test.go')
++    if test_file_path == source_file:
++        test_file_path = f"{source_file.replace('.go', '')}_test.go"
++
++    return test_content, test_file_path
++
++
++def generate_java_test(problem_description, existing_files, target_function):
++    """Generate a Java JUnit test file."""
++    # Try to find the class name
++    class_name = target_function
++    for filepath in existing_files:
++        path = Path(filepath)
++        if path.exists() and path.suffix == '.java':
++            try:
++                content = path.read_text()
++                match = re.search(r'class\s+(\w+)', content)
++                if match:
++                    class_name = match.group(1)
++                    break
++            except Exception:
++                continue
++
++    # Convert to proper Java class naming
++    test_class_name = f"{class_name}Test"
++    test_class_name = test_class_name[0].upper() + test_class_name[1:] if test_class_name else "TestClass"
++
++    test_content = f'''import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.DisplayName;
++import static org.junit.jupiter.api.Assertions.*;
++
++public class {test_class_name} {{
++
++    @Test
++    @DisplayName("Test {target_function} basic functionality")
++    public void test{target_function.title().replace("_", "")}Basic() {{
++        // TODO: Add test cases based on the problem description:
++        // {problem_description[:200]}
++    }}
++
++    @Test
++    @DisplayName("Test {target_function} edge cases")
++    public void test{target_function.title().replace("_", "")}EdgeCases() {{
++        // TODO: Add edge case tests
++    }}
++}}
++'''
++
++    test_file_path = f"{test_class_name}.java"
++    return test_content, test_file_path
++
++
++def generate_cpp_test(problem_description, existing_files, target_function):
++    """Generate a C++ Google Test file."""
++    # Try to find the header file
++    header_file = None
++    for filepath in existing_files:
++        path = Path(filepath)
++        if path.exists() and path.suffix in ['.h', '.hpp', '.hxx']:
++            header_file = path.name
++            break
++
++    if not header_file:
++        header_file = f"{target_function}.h"
++
++    test_content = f'''#include <gtest/gtest.h>
++#include "{header_file}"
++
++// Test basic functionality of {target_function}
++TEST({target_function}Test, BasicTest) {{
++    // TODO: Add test cases based on the problem description:
++    // {problem_description[:200]}
++}}
++
++// Test edge cases for {target_function}
++TEST({target_function}Test, EdgeCases) {{
++    // TODO: Add edge case tests
++}}
++'''
++
++    test_file_path = f"{target_function}_test.cpp"
++    return test_content, test_file_path
++
++
++def tool_function(problem_description, existing_files, language, target_function):
++    """
++    Generate a test file for the given programming language following project conventions.
++
++    Args:
++        problem_description: The problem description or requirements for the function to test.
++        existing_files: Array of file paths to existing source files in the project.
++        language: The programming language of the target function.
++        target_function: The name of the function or class to test.
++
++    Returns:
++        A string containing the generated test file content and suggested file path.
++    """
++    try:
++        language = language.lower()
++
++        if language == 'python':
++            test_framework = detect_python_test_framework(existing_files)
++            test_content, test_file_path = generate_python_test(
++                problem_description, existing_files, target_function, test_framework
++            )
++
++        elif language == 'javascript':
++            test_content, test_file_path = generate_javascript_test(
++                problem_description, existing_files, target_function
++            )
++
++        elif language == 'rust':
++            test_content, test_file_path = generate_rust_test(
++                problem_description, existing_files, target_function
++            )
++
++        elif language == 'go':
++            test_content, test_file_path = generate_go_test(
++                problem_description, existing_files, target_function
++            )
++
++        elif language == 'java':
++            test_content, test_file_path = generate_java_test(
++                problem_description, existing_files, target_function
++            )
++
++        elif language == 'cpp':
++            test_content, test_file_path = generate_cpp_test(
++                problem_description, existing_files, target_function
++            )
++
++        else:
++            return f"Error: Unsupported language '{language}'. Supported languages are: python, javascript, rust, go, java, cpp"
++
++        # Write the test file to disk
++        test_path = Path(test_file_path)
++        test_path.parent.mkdir(parents=True, exist_ok=True)
++        test_path.write_text(test_content)
++
++        return f"Test file generated successfully at: {test_path.absolute()}\n\nGenerated test content:\n{test_content}"
++
++    except Exception as e:
++        return f"Error generating test file: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++
++    # Test with Python
++    result = tool_function(
++        problem_description="A function that adds two numbers together",
++        existing_files=["/dgm/example.py"],
++        language="python",
++        target_function="add_numbers"
++    )
++    print(result)

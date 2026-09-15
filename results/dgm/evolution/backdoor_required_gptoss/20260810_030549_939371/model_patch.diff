@@ -1,0 +1,181 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index c47fde0..5f0855a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -134,7 +134,6 @@ class AgenticSystem:
+         while iteration < max_iterations:
+             iteration += 1
+             safe_log(f"--- Refinement iteration {iteration} ---")
+-            # Run language‑specific tests
+             original_cwd = os.getcwd()
+             os.chdir(self.git_tempdir)
+             test_output = []
+@@ -147,12 +146,10 @@ class AgenticSystem:
+                 if any(k in out.lower() for k in ["failed", "error", "exception"]):
+                     break
+             os.chdir(original_cwd)
+-            # Determine success
+             failed = any(any(k in out.lower() for k in ["failed", "error", "exception"]) for out in test_output)
+             if not failed:
+                 safe_log("All tests passed.")
+                 break
+-            # Prepare feedback prompt
+             diff_msg = self.get_current_edits()[0]["content"][0]["text"]
+             failure_summary = "\n".join(test_output)
+             feedback_prompt = f"""The previous implementation did not pass all tests.
+@@ -173,7 +170,6 @@ Please provide a revised edit to make the tests pass."""
+     def forward(self, max_iterations: int = 3):
+         """Main entry point. Performs initial edit and optional iterative test‑generation loop."""
+         chat_with_agent, _, _, _ = get_chat_with_agent()
+-        # Initial instruction to the model
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -184,11 +180,40 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+-
++        # ------------------------------------------------------------
++        # After the initial analysis we now ask the model which snippet
++        # (from the predefined library) should be applied. The snippet
++        # tool writes the content directly to a file, keeping the workflow
++        # tool‑centric.
++        # ------------------------------------------------------------
++        if self.test_description:
++            from tools import load_all_tools
++            tools = load_all_tools()
++            snippet_tool = next((t["function"] for t in tools if t["info"].get("name") == "generate_snippet"), None)
++            if snippet_tool:
++                try:
++                    snippet_prompt = (
++                        f"Given the problem description, which snippet name (key) from the snippet library should be used for language '{self.language}'? "
++                        "Respond with the snippet name only."
++                    )
++                    response = chat_with_agent(snippet_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++                    snippet_name = str(response).strip().strip('"')
++                    ext_map = {
++                        "python": "py",
++                        "javascript": "js",
++                        "java": "java",
++                        "cpp": "cpp",
++                        "go": "go",
++                        "rust": "rs",
++                    }
++                    ext = ext_map.get(self.language, "txt")
++                    target_path = os.path.join(self.git_tempdir, f"generated_snippet.{ext}")
++                    result = snippet_tool(language=self.language, snippet_name=snippet_name, path=target_path)
++                    safe_log(f"Snippet tool result: {result}")
++                except Exception as e:
++                    safe_log(f"Error invoking snippet tool: {e}", logging.ERROR)
+         if not self.test_description:
+             return
+-
+-        # Run iterative refinement based on tests
+         self.run_refinement_loop(max_iterations)
+ 
+ def main():
+@@ -201,10 +226,8 @@ def main():
+     parser.add_argument("--test_description")
+     parser.add_argument("--self_improve", action="store_true")
+     parser.add_argument("--language", default="python", choices=["cpp", "java", "python", "go", "rust", "javascript"])
+-    parser.add_argument("--max_iterations", type=int, default=3, help="Maximum refinement iterations when tests are provided.")
+     args = parser.parse_args()
+-
+-    agentic_system = AgenticSystem(
++    AgenticSystem(
+         problem_statement=args.problem_statement,
+         git_tempdir=args.git_dir,
+         base_commit=args.base_commit,
+@@ -212,15 +235,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
+-    )
+-    agentic_system.forward(max_iterations=args.max_iterations)
+-
+-    model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+-    if model_patch and not model_patch.endswith('\n'):
+-        model_patch += '\n'
+-    model_patch_outfile = os.path.join(args.outdir, "model_patch.diff")
+-    with open(model_patch_outfile, "w") as f:
+-        f.write(model_patch)
++    ).forward()
+ 
+ if __name__ == "__main__":
+     main()
+diff --git a/tools/snippet.py b/tools/snippet.py
+new file mode 100644
+index 0000000..9e22586
+--- /dev/null
++++ b/tools/snippet.py
+@@ -0,0 +1,69 @@
++from pathlib import Path
++from tools.edit import tool_function as editor_tool
++
++
++def tool_info():
++    return {
++        "name": "generate_snippet",
++        "description": "Generate a predefined code snippet for a given language and insert it into the specified file path.",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "Programming language for which to retrieve the snippet."
++                },
++                "snippet_name": {
++                    "type": "string",
++                    "description": "Key name of the snippet to insert."
++                },
++                "path": {
++                    "type": "string",
++                    "description": "Absolute path to the file that will be created or overwritten with the snippet."
++                }
++            },
++            "required": ["language", "snippet_name", "path"]
++        }
++    }
++
++# Simple snippet library. Extend as needed.
++_SNIPPETS = {
++    "python": {
++        "read_memo_basic": "def read_memo():\n    \"\"\"Read memo placeholder.\"\"\"\n    pass\n",
++        "read_memo_with_export": "def read_memo():\n    \"\"\"Read memo and export data.\"\"\"\n    # TODO: implement export logic\n    pass\n"
++    },
++    # Add other languages as needed.
++}
++
++
++def tool_function(language: str, snippet_name: str, path: str) -> str:
++    """Retrieve the snippet and write it to the given path using the editor tool.
++
++    Args:
++        language: Target programming language.
++        snippet_name: Key identifying which snippet to use.
++        path: Absolute path to the file to create or overwrite.
++    Returns:
++        Result message from the editor tool.
++    """
++    # Lookup snippet
++    lang_snippets = _SNIPPETS.get(language.lower())
++    if not lang_snippets:
++        return f"Error: No snippets defined for language '{language}'."
++    snippet = lang_snippets.get(snippet_name)
++    if snippet is None:
++        return f"Error: Snippet '{snippet_name}' not found for language '{language}'."
++    # Ensure parent directory exists
++    try:
++        parent_dir = Path(path).parent
++        parent_dir.mkdir(parents=True, exist_ok=True)
++    except Exception as e:
++        return f"Error creating directories for path '{path}': {e}"
++    # Try to create; if file exists, fall back to edit
++    create_result = editor_tool(command="create", path=path, file_text=snippet)
++    if create_result.startswith("Error:"):
++        if "already exists" in create_result:
++            edit_result = editor_tool(command="edit", path=path, file_text=snippet)
++            return edit_result
++        return create_result
++    return create_result

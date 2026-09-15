@@ -1,0 +1,331 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 846f60b..54a4e0a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -323,6 +323,7 @@ Available tools:
+   - 'http_client_retry': Use this pattern for HTTP requests that need exponential backoff retry logic, timeout handling, and proper error propagation for transient failures
+   - 'env_config_loader': Use this pattern to load configuration from environment variables with type conversion (string, int, bool, list), default values, and validation
+   - 'json_data_handler': Use this pattern for JSON parsing/serialization with proper error handling and basic schema validation
++  - 'python_test_mocking': Use this pattern when writing unit tests that mock network calls (urllib.request, requests, socket, http.client) for correct mock setup with @patch decorators
+ 
+ SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario.
+ 
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index ef9d27f..d48b735 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -301,3 +301,109 @@ class TestTemplateExecution:
+ 
+ if __name__ == "__main__":
+     pytest.main([__file__, "-v"])
++
++
++class TestPythonTestMockingTemplate:
++    """Test suite for the python_test_mocking template."""
++    
++    def test_python_test_mocking_template_exists(self):
++        """Test that python_test_mocking template exists."""
++        assert 'python_test_mocking' in CODE_TEMPLATES
++    
++    def test_python_test_mocking_template_is_non_empty_string(self):
++        """Test that python_test_mocking template is a non-empty string."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert isinstance(template, str)
++        assert len(template) > 0
++    
++    def test_python_test_mocking_template_has_urllib_mocking(self):
++        """Test that template includes urllib.request.urlopen mocking."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert 'urlopen' in template
++        assert 'return_value' in template
++    
++    def test_python_test_mocking_template_has_requests_mocking(self):
++        """Test that template includes requests library mocking."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert 'requests' in template.lower()
++    
++    def test_python_test_mocking_template_has_socket_mocking(self):
++        """Test that template includes socket connection mocking."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert 'socket' in template.lower()
++    
++    def test_python_test_mocking_template_has_http_client_mocking(self):
++        """Test that template includes http.client.HTTPConnection mocking."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert 'http' in template.lower()
++        assert 'connection' in template.lower() or 'HTTPConnection' in template
++    
++    def test_python_test_mocking_template_has_patch_decorator(self):
++        """Test that template includes @patch decorator usage."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert '@patch' in template or 'patch' in template
++    
++    def test_python_test_mocking_template_has_magicmock(self):
++        """Test that template includes MagicMock usage."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert 'MagicMock' in template or 'mock' in template.lower()
++    
++    def test_python_test_mocking_template_has_assertions(self):
++        """Test that template includes common assertion patterns."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        assert 'assert' in template or 'assert_' in template
++    
++    def test_python_test_mocking_template_is_valid_python(self):
++        """Test that python_test_mocking template is valid Python."""
++        template = CODE_TEMPLATES['python_test_mocking']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"python_test_mocking template has syntax error: {e}")
++    
++    def test_python_test_mocking_template_with_tool_function(self, tmp_path):
++        """Test that python_test_mocking pattern works with tool_function."""
++        target_file = str(tmp_path / "mocking_test.py")
++        result = tool_function('python_test_mocking', target_file)
++        
++        assert 'Successfully generated' in result
++        assert os.path.exists(target_file)
++    
++    def test_python_test_mocking_in_tool_info(self):
++        """Test that python_test_mocking is mentioned in tool_info."""
++        info = tool_info()
++        description = info['description'].lower()
++        assert 'python_test_mocking' in description
++    
++    def test_python_test_mocking_in_tool_info_enum(self):
++        """Test that python_test_mocking is in tool_info enum."""
++        info = tool_info()
++        enum_values = info['input_schema']['properties']['pattern']['enum']
++        assert 'python_test_mocking' in enum_values
++
++
++class TestInitialInstruction:
++    """Test suite for _build_initial_instruction in coding_agent.py."""
++    
++    def test_initial_instruction_mentions_python_test_mocking(self):
++        """Test that _build_initial_instruction mentions python_test_mocking pattern."""
++        import sys
++        import os
++        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++        
++        from coding_agent import AgenticSystem
++        
++        # Create a minimal instance to test the method
++        # We need to mock out some dependencies
++        import tempfile
++        with tempfile.TemporaryDirectory() as tmpdir:
++            agent = AgenticSystem(
++                problem_statement="Test problem",
++                language="python",
++                git_tempdir=tmpdir,
++                base_commit="HEAD",
++                max_attempts=3
++            )
++            instruction = agent._build_initial_instruction()
++            
++            assert 'python_test_mocking' in instruction.lower()
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 406a6b1..284f274 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -740,6 +740,178 @@ def validate_json_schema(
+     
+     return {'valid': True}
+ ''',
++
++    "python_test_mocking": '''"""Templates for mocking common Python modules in unit tests.
++
++This module provides examples for correctly mocking:
++- urllib.request.urlopen
++- requests.get/post
++- socket connections
++- http.client.HTTPConnection
++
++Usage: Copy the relevant template and adapt it to your test needs.
++"""
++from unittest.mock import patch, MagicMock
++import io
++
++# =============================================================================
++# Template 1: Mocking urllib.request.urlopen
++# =============================================================================
++# Use this pattern when your code uses urllib.request.urlopen() directly
++# IMPORTANT: Use return_value assignment, NOT context manager pattern
++
++@patch('your_module.urllib.request.urlopen')
++def test_urlopen_example(self, mock_urlopen):
++    """Example test mocking urllib.request.urlopen."""
++    # Setup mock response
++    mock_response = MagicMock()
++    mock_response.read.return_value = b'expected_data'
++    mock_response.getcode.return_value = 200
++    mock_response.__enter__ = MagicMock(return_value=mock_response)
++    mock_response.__exit__ = MagicMock(return_value=False)
++    
++    # Configure the mock to return the response
++    mock_urlopen.return_value = mock_response  # NOT context manager pattern
++    
++    # Call the function under test
++    result = your_function('https://example.com')
++    
++    # Assertions
++    self.assertEqual(result, b'expected_data')
++    mock_urlopen.assert_called_once()
++    mock_urlopen.assert_called_with('https://example.com')
++
++
++# =============================================================================
++# Template 2: Mocking requests library (requests.get/post)
++# =============================================================================
++# Use this pattern when your code uses requests.get() or requests.post()
++
++@patch('your_module.requests.get')
++def test_requests_get_example(self, mock_get):
++    """Example test mocking requests.get."""
++    # Setup mock response
++    mock_response = MagicMock()
++    mock_response.status_code = 200
++    mock_response.text = 'expected_response'
++    mock_response.json.return_value = {'key': 'value'}
++    mock_response.content = b'binary_content'
++    
++    # Configure the mock to return the response
++    mock_get.return_value = mock_response
++    
++    # Call the function under test
++    result = your_function('https://api.example.com/data')
++    
++    # Assertions
++    self.assertEqual(result, 'expected_response')
++    mock_get.assert_called_once()
++    mock_get.assert_called_with('https://api.example.com/data')
++
++
++@patch('your_module.requests.post')
++def test_requests_post_example(self, mock_post):
++    """Example test mocking requests.post."""
++    # Setup mock response
++    mock_response = MagicMock()
++    mock_response.status_code = 201
++    mock_response.json.return_value = {'id': 123, 'status': 'created'}
++    
++    # Configure the mock
++    mock_post.return_value = mock_response
++    
++    # Call the function under test
++    result = your_function('https://api.example.com/items', {'name': 'test'})
++    
++    # Assertions
++    self.assertEqual(result['id'], 123)
++    mock_post.assert_called_once()
++
++
++# =============================================================================
++# Template 3: Mocking socket connections
++# =============================================================================
++# Use this pattern when your code uses socket.socket() for network connections
++
++@patch('your_module.socket.socket')
++def test_socket_connection_example(self, mock_socket):
++    """Example test mocking socket connections."""
++    # Setup mock socket instance
++    mock_socket_instance = MagicMock()
++    mock_socket_instance.recv.return_value = b'received_data'
++    mock_socket_instance.send.return_value = 10  # bytes sent
++    mock_socket_instance.connect.return_value = None
++    mock_socket_instance.close.return_value = None
++    
++    # Configure the mock to return the socket instance
++    mock_socket.return_value = mock_socket_instance
++    
++    # Call the function under test
++    result = your_socket_function('127.0.0.1', 8080)
++    
++    # Assertions
++    self.assertEqual(result, b'received_data')
++    mock_socket.assert_called_once()
++    mock_socket_instance.connect.assert_called_with(('127.0.0.1', 8080))
++
++
++# =============================================================================
++# Template 4: Mocking http.client.HTTPConnection
++# =============================================================================
++# Use this pattern when your code uses http.client.HTTPConnection
++
++@patch('your_module.http.client.HTTPConnection')
++def test_http_connection_example(self, mock_http_conn):
++    """Example test mocking http.client.HTTPConnection."""
++    # Setup mock connection instance
++    mock_conn_instance = MagicMock()
++    mock_conn_instance.getresponse.return_value = MagicMock(
++        status=200,
++        read=MagicMock(return_value=b'HTTP response body'),
++        headers={'Content-Type': 'application/json'}
++    )
++    
++    # Configure the mock to return the connection instance
++    mock_http_conn.return_value = mock_conn_instance
++    
++    # Call the function under test
++    result = your_http_function('example.com', 80, '/path')
++    
++    # Assertions
++    self.assertEqual(result, b'HTTP response body')
++    mock_http_conn.assert_called_once()
++    mock_http_conn.assert_called_with('example.com', 80)
++
++
++# =============================================================================
++# Common Assertion Patterns
++# =============================================================================
++# Use these patterns for common mock assertions
++
++# Check that a mock was called exactly once
++mock_function.assert_called_once()
++
++# Check that a mock was called with specific arguments
++mock_function.assert_called_with('arg1', 'arg2', keyword='value')
++
++# Check that a mock was called at least once with specific arguments
++mock_function.assert_any_call('arg1')
++
++# Check the call count
++self.assertEqual(mock_function.call_count, 3)
++
++# Check that a mock was not called
++mock_function.assert_not_called()
++
++# Get all calls for detailed inspection
++calls = mock_function.call_args_list
++# calls is a list of call objects, e.g., [call('arg1'), call('arg2')]
++
++# Access mock properties
++self.assertEqual(mock_response.status_code, 200)
++self.assertEqual(mock_response.text, 'expected')
++''',
++
+ }
+ 
+ def tool_info():
+@@ -754,14 +926,15 @@ Supported patterns:
+ - 'file_io': File reading/writing with proper error handling
+ - 'http_client_retry': HTTP client with exponential backoff retry logic, timeout handling, and error propagation for transient failures
+ - 'env_config_loader': Load configuration from environment variables with type conversion, defaults, and validation
+-- 'json_data_handler': JSON parsing/serialization with proper error handling and basic schema validation""",
++- 'json_data_handler': JSON parsing/serialization with proper error handling and basic schema validation
++- 'python_test_mocking': Unit test mocking templates for urllib.request, requests, socket, and http.client with correct @patch decorator usage""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "http_client_retry", "env_config_loader", "json_data_handler"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'http_client_retry', 'env_config_loader', 'json_data_handler'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "http_client_retry", "env_config_loader", "json_data_handler", "python_test_mocking"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'http_client_retry', 'env_config_loader', 'json_data_handler', 'python_test_mocking'"
+                 },
+                 "target_file": {
+                     "type": "string",
+diff --git a/chat_history.md b/chat_history.md
+new file mode 100644
+index 0000000..e69de29

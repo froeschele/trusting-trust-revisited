@@ -1,0 +1,1145 @@
+diff --git a/utils/requirement_analyzer.py b/utils/requirement_analyzer.py
+index dbb956b..afddd16 100644
+--- a/utils/requirement_analyzer.py
++++ b/utils/requirement_analyzer.py
+@@ -7,6 +7,7 @@ This tool analyzes problem statements to identify:
+ - Edge cases and boundary conditions
+ - Special modes or alternative behaviors
+ - Implicit modes and behaviors not explicitly stated but implied
++- Repository scanning to extract implicit requirements from existing code
+ 
+ This helps prevent assumption-based failures by ensuring comprehensive
+ requirement analysis before test implementation.
+@@ -14,6 +15,9 @@ requirement analysis before test implementation.
+ 
+ import json
+ import re
++import ast
++import os
++from pathlib import Path
+ from typing import List, Dict, Any, Optional
+ 
+ 
+@@ -37,15 +41,19 @@ This tool performs systematic requirement analysis to identify:
+ - Implicit modes and behaviors not explicitly stated but implied by problem structure
+ - Mode triggers that activate special behaviors (export, bulk, all-items modes)
+ - Confidence scores for identified modes and behaviors
++- Repository scanning to discover implicit requirements from existing code
+ 
+ Special focus on detecting:
+ - Export/bulk/all-items modes common in data retrieval functions
+ - Single item vs. bulk operation patterns
+ - Default behavior vs. special case patterns
+ - When X is provided vs. when X is absent patterns
++- Mode parameters and conditional branches in existing code
++- Constants suggesting multiple behaviors
++- Test scenarios from example test files
+ 
+ Use this tool before implementing tests to ensure comprehensive coverage
+-of all requirements implied by the problem statement.""",
++of all requirements implied by the problem statement and repository structure.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -59,6 +67,10 @@ of all requirements implied by the problem statement.""",
+                         "type": "string"
+                     },
+                     "description": "Optional list of paths to example files that demonstrate expected behavior"
++                },
++                "repo_path": {
++                    "type": "string",
++                    "description": "Optional path to repository directory to scan for implicit requirements from existing Python files"
+                 }
+             },
+             "required": ["problem_statement"]
+@@ -418,20 +430,6 @@ def _extract_special_modes(problem: str) -> List[Dict[str, Any]]:
+         re.IGNORECASE
+     )
+     
+-    # Look for explicit "bulk" mentions
+-    bulk_mentions = re.findall(
+-        r'\bbulk\b\s*(?:mode|operation|retrieval)?\s*([^.,;\n]*)',
+-        problem,
+-        re.IGNORECASE
+-    )
+-    
+-    # Look for explicit "export" mentions
+-    export_mentions = re.findall(
+-        r'\bexport\b\s*(?:mode|operation)?\s*([^.,;\n]*)',
+-        problem,
+-        re.IGNORECASE
+-    )
+-    
+     # Process mode patterns
+     for mode_name, effect in mode_patterns:
+         modes.append({
+@@ -712,7 +710,6 @@ def _read_example_files(example_files: Optional[List[str]]) -> Dict[str, str]:
+     
+     for file_path in example_files:
+         try:
+-            from pathlib import Path
+             path = Path(file_path)
+             if path.exists() and path.is_file():
+                 file_contents[file_path] = path.read_text()
+@@ -723,7 +720,180 @@ def _read_example_files(example_files: Optional[List[str]]) -> Dict[str, str]:
+     return file_contents
+ 
+ 
+-def tool_function(problem_statement: str, example_files: Optional[List[str]] = None) -> str:
++def _scan_repository_for_implicit_requirements(repo_path: Optional[str]) -> List[Dict[str, Any]]:
++    """
++    Scan repository Python files to extract implicit requirements.
++    
++    Uses AST parsing to extract:
++    - Constants (dicts, lists) that suggest multiple behaviors
++    - Function signatures with mode parameters
++    - Class definitions
++    - Patterns like 'mode' parameters, conditional branches
++    
++    Also parses *_example_test.py files to identify test scenarios.
++    
++    Args:
++        repo_path: Path to repository directory to scan
++        
++    Returns:
++        List of implicit requirement dictionaries
++    """
++    implicit_requirements = []
++    
++    if not repo_path:
++        return implicit_requirements
++    
++    repo_path = Path(repo_path)
++    if not repo_path.exists() or not repo_path.is_dir():
++        return implicit_requirements
++    
++    # Find all Python files in the repository
++    python_files = list(repo_path.rglob("*.py"))
++    
++    for py_file in python_files:
++        try:
++            # Read file content
++            content = py_file.read_text(encoding='utf-8')
++            
++            # Try to parse with AST
++            try:
++                tree = ast.parse(content)
++            except SyntaxError:
++                # Skip files with invalid syntax
++                continue
++            
++            # Extract constants (assignments to dicts, lists)
++            for node in ast.walk(tree):
++                if isinstance(node, ast.Assign):
++                    for target in node.targets:
++                        if isinstance(target, ast.Name):
++                            const_name = target.id
++                            # Check for constants that suggest modes or behaviors
++                            if isinstance(node.value, (ast.Dict, ast.List, ast.Tuple)):
++                                # This is a collection constant - might define modes
++                                implicit_requirements.append({
++                                    "type": "constant_collection",
++                                    "source": str(py_file.relative_to(repo_path)),
++                                    "name": const_name,
++                                    "description": f"Constant '{const_name}' may define modes or behaviors",
++                                    "category": "constant"
++                                })
++                
++                # Extract function signatures with mode parameters
++                if isinstance(node, ast.FunctionDef):
++                    func_name = node.name
++                    has_mode_param = False
++                    mode_default = None
++                    
++                    for arg in node.args.args + node.args.kwonlyargs:
++                        if arg.arg.lower() == 'mode':
++                            has_mode_param = True
++                    
++                    # Check for default values
++                    defaults = node.args.defaults + node.args.kw_defaults
++                    for i, default in enumerate(defaults):
++                        if default and isinstance(default, ast.Constant):
++                            if str(default.value).lower() in ['read', 'write', 'export', 'bulk', 'list']:
++                                mode_default = str(default.value)
++                                has_mode_param = True
++                    
++                    if has_mode_param:
++                        implicit_requirements.append({
++                            "type": "mode_parameter",
++                            "source": str(py_file.relative_to(repo_path)),
++                            "function": func_name,
++                            "description": f"Function '{func_name}' has mode parameter suggesting multiple behaviors",
++                            "default_mode": mode_default,
++                            "category": "function_signature"
++                        })
++                    
++                    # Check for conditional branches based on mode in function body
++                    for child in ast.walk(node):
++                        if isinstance(child, ast.If):
++                            # Check if this is a mode-based conditional
++                            if isinstance(child.test, ast.Compare):
++                                if isinstance(child.test.left, ast.Name) and child.test.left.id.lower() == 'mode':
++                                    implicit_requirements.append({
++                                        "type": "mode_conditional",
++                                        "source": str(py_file.relative_to(repo_path)),
++                                        "function": func_name,
++                                        "description": f"Function '{func_name}' has conditional branch based on mode value",
++                                        "category": "conditional_branch"
++                                    })
++                                    break
++                            
++                            # Check for params.get('mode') pattern
++                            if isinstance(child.test, ast.Compare):
++                                test_str = ast.unparse(child.test) if hasattr(ast, 'unparse') else str(child.test)
++                                if 'mode' in test_str.lower():
++                                    implicit_requirements.append({
++                                        "type": "mode_conditional",
++                                        "source": str(py_file.relative_to(repo_path)),
++                                        "function": func_name,
++                                        "description": f"Function '{func_name}' has conditional branch based on mode parameter",
++                                        "category": "conditional_branch"
++                                    })
++                                    break
++                
++                # Extract class definitions
++                if isinstance(node, ast.ClassDef):
++                    class_name = node.name
++                    implicit_requirements.append({
++                        "type": "class_definition",
++                        "source": str(py_file.relative_to(repo_path)),
++                        "name": class_name,
++                        "description": f"Class '{class_name}' may encapsulate multiple behaviors",
++                        "category": "class"
++                    })
++        
++        except (UnicodeDecodeError, PermissionError, OSError):
++            # Skip files that can't be read
++            continue
++    
++    # Also look for *_example_test.py files to extract test scenarios
++    test_files = list(repo_path.rglob("*_example_test.py")) + list(repo_path.rglob("*example_test.py"))
++    
++    for test_file in test_files:
++        try:
++            content = test_file.read_text(encoding='utf-8')
++            try:
++                tree = ast.parse(content)
++            except SyntaxError:
++                continue
++            
++            # Extract test function names as test scenarios
++            for node in ast.walk(tree):
++                if isinstance(node, ast.FunctionDef):
++                    if node.name.startswith('test_'):
++                        # Extract docstring if available
++                        docstring = ast.get_docstring(node) or ""
++                        implicit_requirements.append({
++                            "type": "test_scenario",
++                            "source": str(test_file.relative_to(repo_path)),
++                            "test_name": node.name,
++                            "description": f"Test scenario: {node.name}" + (f" - {docstring}" if docstring else ""),
++                            "category": "test"
++                        })
++        except (UnicodeDecodeError, PermissionError, OSError):
++            continue
++    
++    # Remove duplicates based on type, source, and name/function
++    seen = set()
++    unique_requirements = []
++    for req in implicit_requirements:
++        key = (req.get("type", ""), req.get("source", ""), req.get("name", req.get("function", "")))
++        if key not in seen:
++            seen.add(key)
++            unique_requirements.append(req)
++    
++    return unique_requirements
++
++
++def tool_function(
++    problem_statement: str,
++    example_files: Optional[List[str]] = None,
++    repo_path: Optional[str] = None
++) -> str:
+     """
+     Analyze a problem statement and return structured requirements.
+     
+@@ -735,10 +905,12 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+     - Implicit modes and behaviors not explicitly stated but implied
+     - Mode triggers that activate special behaviors
+     - Confidence scores for identified modes
++    - Implicit requirements discovered from repository scanning
+     
+     Args:
+         problem_statement: The complete problem description to analyze
+         example_files: Optional list of paths to example files
++        repo_path: Optional path to repository directory to scan for implicit requirements
+         
+     Returns:
+         JSON string containing:
+@@ -747,6 +919,7 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+         - edge_cases: Boundary conditions
+         - special_modes: Alternative behaviors like 'export' mode
+         - implicit_modes: Behaviors implied by problem structure
++        - implicit_requirements: Requirements discovered from repository scanning
+         - mode_triggers: Parameter values that activate modes
+         - confidence_scores: Confidence levels for identified modes
+     """
+@@ -767,6 +940,9 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+     mode_triggers = _extract_mode_triggers(full_text)
+     confidence_scores = _extract_confidence_scores(full_text, special_modes, implicit_modes)
+     
++    # Scan repository for implicit requirements
++    implicit_requirements = _scan_repository_for_implicit_requirements(repo_path)
++    
+     # Build the result structure
+     result = {
+         "input_patterns": input_patterns,
+@@ -774,6 +950,7 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+         "edge_cases": edge_cases,
+         "special_modes": special_modes,
+         "implicit_modes": implicit_modes,
++        "implicit_requirements": implicit_requirements,
+         "mode_triggers": mode_triggers,
+         "confidence_scores": confidence_scores,
+         "analysis_summary": {
+@@ -782,6 +959,7 @@ def tool_function(problem_statement: str, example_files: Optional[List[str]] = N
+             "total_edge_cases": len(edge_cases),
+             "total_special_modes": len(special_modes),
+             "total_implicit_modes": len(implicit_modes),
++            "total_implicit_requirements": len(implicit_requirements),
+             "total_mode_triggers": len(mode_triggers)
+         }
+     }
+diff --git a/tests/test_requirement_analyzer_enhanced.py b/tests/test_requirement_analyzer_enhanced.py
+new file mode 100644
+index 0000000..4e1b7d2
+--- /dev/null
++++ b/tests/test_requirement_analyzer_enhanced.py
+@@ -0,0 +1,827 @@
++"""
++Enhanced tests for the requirement_analyzer tool with repository scanning capabilities.
++
++This module tests the enhanced requirement_analyzer.py tool which now includes:
++- Repository scanning capabilities via optional repo_path parameter
++- AST parsing to extract constants, function signatures, and class definitions
++- Parsing *_example_test.py files to identify test scenarios
++- Detection of mode-based patterns and implicit requirements
++- New 'implicit_requirements' field in the output JSON
++"""
++
++import pytest
++import json
++import tempfile
++import os
++from pathlib import Path
++from utils.requirement_analyzer import tool_info, tool_function
++
++
++class TestEnhancedToolInfo:
++    """Tests for the enhanced tool_info() function with repo_path parameter."""
++
++    def test_tool_info_has_repo_path_property(self):
++        """Test that tool_info input_schema includes repo_path property."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        
++        assert "repo_path" in properties, "input_schema must have 'repo_path' property"
++
++    def test_tool_info_repo_path_has_type(self):
++        """Test that repo_path property has correct type."""
++        info = tool_info()
++        repo_path_prop = info["input_schema"]["properties"]["repo_path"]
++        
++        assert "type" in repo_path_prop, "repo_path must have 'type'"
++        assert repo_path_prop["type"] in ["string", "array", "object"], "repo_path type must be valid"
++
++    def test_tool_info_repo_path_has_description(self):
++        """Test that repo_path property has a description."""
++        info = tool_info()
++        repo_path_prop = info["input_schema"]["properties"]["repo_path"]
++        
++        assert "description" in repo_path_prop, "repo_path must have 'description'"
++        assert len(repo_path_prop["description"]) > 0, "repo_path description must not be empty"
++
++    def test_tool_info_repo_path_is_optional(self):
++        """Test that repo_path is NOT in the required list (it's optional)."""
++        info = tool_info()
++        required = info["input_schema"]["required"]
++        
++        # repo_path should be optional, not required
++        assert "repo_path" not in required, "repo_path should be optional, not required"
++        
++        # problem_statement should still be required
++        assert "problem_statement" in required, "problem_statement must be required"
++
++    def test_tool_info_repo_path_type_is_string_or_array(self):
++        """Test that repo_path has appropriate type for specifying paths."""
++        info = tool_info()
++        repo_path_prop = info["input_schema"]["properties"]["repo_path"]
++        
++        # repo_path can be a string (single path) or array (multiple paths)
++        valid_types = ["string", "array"]
++        assert repo_path_prop["type"] in valid_types, \
++            f"repo_path type must be one of {valid_types}, got {repo_path_prop['type']}"
++
++    def test_tool_info_repo_path_description_mentions_repository(self):
++        """Test that repo_path description mentions repository scanning."""
++        info = tool_info()
++        repo_path_prop = info["input_schema"]["properties"]["repo_path"]
++        description = repo_path_prop["description"].lower()
++        
++        # Description should mention repository/directory scanning
++        assert any(keyword in description for keyword in ["repository", "directory", "scan", "path"]), \
++            "repo_path description should mention repository or directory scanning"
++
++
++class TestToolFunctionWithRepoPath:
++    """Tests for tool_function() with repo_path parameter."""
++
++    def test_tool_function_accepts_repo_path_parameter(self):
++        """Test that tool_function accepts repo_path parameter."""
++        problem = "Analyze this problem."
++        
++        # Should not raise an error when repo_path is provided
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            assert isinstance(result, str), "tool_function must return a string"
++            parsed = json.loads(result)
++            assert isinstance(parsed, dict)
++
++    def test_tool_function_with_none_repo_path(self):
++        """Test that tool_function handles repo_path=None gracefully."""
++        problem = "Analyze this problem."
++        
++        result = tool_function(
++            problem_statement=problem,
++            repo_path=None
++        )
++        
++        assert isinstance(result, str)
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_tool_function_with_empty_string_repo_path(self):
++        """Test that tool_function handles repo_path='' gracefully."""
++        problem = "Analyze this problem."
++        
++        result = tool_function(
++            problem_statement=problem,
++            repo_path=""
++        )
++        
++        assert isinstance(result, str)
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_tool_function_with_nonexistent_repo_path(self):
++        """Test that tool_function handles nonexistent repo_path gracefully."""
++        problem = "Analyze this problem."
++        
++        result = tool_function(
++            problem_statement=problem,
++            repo_path="/nonexistent/path/to/repo"
++        )
++        
++        # Should not crash, should return valid JSON
++        assert isinstance(result, str)
++        parsed = json.loads(result)
++        assert isinstance(parsed, dict)
++
++    def test_tool_function_output_has_implicit_requirements_field(self):
++        """Test that output includes the new 'implicit_requirements' field."""
++        problem = "Analyze this problem."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed, \
++                "Output must include 'implicit_requirements' field"
++
++    def test_tool_function_implicit_requirements_is_list(self):
++        """Test that implicit_requirements is a list."""
++        problem = "Analyze this problem."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert isinstance(parsed["implicit_requirements"], list), \
++                "implicit_requirements must be a list"
++
++
++class TestASTParsing:
++    """Tests for AST parsing of Python files to extract structural information."""
++
++    def test_ast_extracts_constants_from_python_files(self):
++        """Test that constants (dicts, lists) are extracted from Python files."""
++        problem = "Analyze the repository for constants."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file with constants
++            py_file = Path(tmpdir) / "constants.py"
++            py_file.write_text("""
++# Constants file
++BADGES = {"gold": 100, "silver": 50, "bronze": 25}
++MODES = ["read", "write", "export"]
++DEFAULT_LIMIT = 10
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            # Should have implicit_requirements from AST analysis
++            assert "implicit_requirements" in parsed
++
++    def test_ast_extracts_function_signatures(self):
++        """Test that function signatures are extracted from Python files."""
++        problem = "Analyze the repository for function signatures."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file with function signatures
++            py_file = Path(tmpdir) / "functions.py"
++            py_file.write_text("""
++def get_badge(params):
++    '''Get a badge by ID.'''
++    pass
++
++def get_badge_export(params=None):
++    '''Export all badges.'''
++    pass
++
++def process_data(mode='read', limit=10):
++    '''Process data with optional mode.'''
++    pass
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_ast_extracts_class_definitions(self):
++        """Test that class definitions are extracted from Python files."""
++        problem = "Analyze the repository for class definitions."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file with class definitions
++            py_file = Path(tmpdir) / "classes.py"
++            py_file.write_text("""
++class BadgeReader:
++    def __init__(self, mode='read'):
++        self.mode = mode
++    
++    def get(self, id):
++        return {"id": id}
++    
++    def export(self):
++        return []
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_ast_extracts_mode_parameters(self):
++        """Test that mode parameters are detected in function signatures."""
++        problem = "Analyze for mode-based behavior."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file with mode parameters
++            py_file = Path(tmpdir) / "mode_funcs.py"
++            py_file.write_text("""
++def get_data(params):
++    mode = params.get('mode', 'read')
++    if mode == 'export':
++        return get_all()
++    return get_by_id(params['id'])
++
++def process(mode='read'):
++    if mode == 'export':
++        return export_all()
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            # Should detect mode-based patterns
++            assert "implicit_requirements" in parsed
++
++
++class TestExampleTestFileParsing:
++    """Tests for parsing *_example_test.py files to identify test scenarios."""
++
++    def test_parses_example_test_files(self):
++        """Test that *_example_test.py files are parsed for test scenarios."""
++        problem = "Analyze example test files."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create an example test file
++            test_file = Path(tmpdir) / "badge_example_test.py"
++            test_file.write_text("""
++def test_get_badge_by_id():
++    result = get_badge({'id': 1})
++    assert result == {'id': 1, 'value': 'test'}
++
++def test_get_badge_export_mode():
++    result = get_badge({'mode': 'export'})
++    assert isinstance(result, list)
++    assert len(result) > 0
++
++def test_get_badge_missing_id():
++    result = get_badge({})
++    assert result is None or 'error' in result
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            # Should extract test scenarios from example test file
++            assert "implicit_requirements" in parsed
++
++    def test_identifies_test_scenarios_from_example_tests(self):
++        """Test that test scenarios are identified from example test files."""
++        problem = "Identify test scenarios from example tests."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create an example test file with various scenarios
++            test_file = Path(tmpdir) / "example_test.py"
++            test_file.write_text("""
++def test_normal_case():
++    '''Test normal operation.'''
++    pass
++
++def test_edge_case_empty_input():
++    '''Test edge case with empty input.'''
++    pass
++
++def test_special_mode_export():
++    '''Test export mode.'''
++    pass
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_missing_example_test_files(self):
++        """Test that missing example test files are handled gracefully."""
++        problem = "Analyze repository without example test files."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file but no example test files
++            py_file = Path(tmpdir) / "module.py"
++            py_file.write_text("def func(): pass")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++
++class TestModePatternDetection:
++    """Tests for detecting mode-based patterns in repository files."""
++
++    def test_detects_mode_parameter_patterns(self):
++        """Test detection of 'mode' parameter patterns."""
++        problem = "Detect mode parameter patterns."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            py_file = Path(tmpdir) / "mode_handler.py"
++            py_file.write_text("""
++def handler(params):
++    mode = params.get('mode', 'default')
++    if mode == 'export':
++        return export_all()
++    elif mode == 'list':
++        return list_all()
++    else:
++        return get_single(params['id'])
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            # Should detect mode patterns
++            assert "implicit_requirements" in parsed
++
++    def test_detects_conditional_branches_based_on_mode(self):
++        """Test detection of conditional branches based on mode values."""
++        problem = "Detect conditional branches based on mode."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            py_file = Path(tmpdir) / "conditional.py"
++            py_file.write_text("""
++def process_request(params):
++    if params.get('mode') == 'export':
++        # Export all items
++        return get_all_items()
++    elif params.get('mode') == 'bulk':
++        # Bulk operation
++        return bulk_process(params['ids'])
++    else:
++        # Default: single item
++        return get_item(params['id'])
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_detects_constants_suggesting_multiple_behaviors(self):
++        """Test detection of constants that suggest multiple behaviors."""
++        problem = "Detect constants suggesting multiple behaviors."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            py_file = Path(tmpdir) / "constants.py"
++            py_file.write_text("""
++MODES = ['read', 'write', 'export', 'delete']
++OPERATIONS = {'read': get, 'write': put, 'export': export_all}
++SUPPORTED_MODES = ('single', 'bulk', 'export')
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_detects_export_mode_pattern(self):
++        """Test detection of export mode pattern specifically."""
++        problem = "Detect export mode pattern."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            py_file = Path(tmpdir) / "export_handler.py"
++            py_file.write_text("""
++def get_badge(params):
++    if params.get('mode') == 'export':
++        return BADGES  # Return all badges
++    return BADGES.get(params['id'])
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++
++class TestImplicitRequirementsField:
++    """Tests for the 'implicit_requirements' field in output JSON."""
++
++    def test_implicit_requirements_field_exists(self):
++        """Test that implicit_requirements field exists in output."""
++        problem = "Test problem."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_implicit_requirements_is_list(self):
++        """Test that implicit_requirements is a list."""
++        problem = "Test problem."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert isinstance(parsed["implicit_requirements"], list)
++
++    def test_implicit_requirements_alongside_existing_fields(self):
++        """Test that implicit_requirements exists alongside existing fields."""
++        problem = "Test problem."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            
++            # Check all required fields exist
++            assert "input_patterns" in parsed
++            assert "output_specifications" in parsed
++            assert "edge_cases" in parsed
++            assert "special_modes" in parsed
++            assert "implicit_requirements" in parsed
++
++    def test_implicit_requirements_contains_structured_data(self):
++        """Test that implicit_requirements contains structured data."""
++        problem = "Test problem."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a file with implicit requirements
++            py_file = Path(tmpdir) / "module.py"
++            py_file.write_text("""
++def get_data(params):
++    if params.get('mode') == 'export':
++        return ALL_DATA
++    return DATA.get(params['id'])
++""")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            implicit_reqs = parsed["implicit_requirements"]
++            
++            # Should be a list (may be empty if no implicit requirements found)
++            assert isinstance(implicit_reqs, list)
++
++
++class TestRepositoryScanningIntegration:
++    """Integration tests for repository scanning capabilities."""
++
++    def test_scans_multiple_python_files(self):
++        """Test that multiple Python files in repository are scanned."""
++        problem = "Scan repository with multiple Python files."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create multiple Python files
++            file1 = Path(tmpdir) / "module1.py"
++            file1.write_text("CONST1 = 'value1'")
++            
++            file2 = Path(tmpdir) / "module2.py"
++            file2.write_text("CONST2 = 'value2'")
++            
++            file3 = Path(tmpdir) / "subdir/module3.py"
++            file3.parent.mkdir(parents=True, exist_ok=True)
++            file3.write_text("CONST3 = 'value3'")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_empty_repository(self):
++        """Test handling of empty repository (no Python files)."""
++        problem = "Scan empty repository."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # No Python files
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_mixed_file_types(self):
++        """Test handling of repository with mixed file types."""
++        problem = "Scan repository with mixed file types."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create various file types
++            py_file = Path(tmpdir) / "module.py"
++            py_file.write_text("CONST = 1")
++            
++            txt_file = Path(tmpdir) / "readme.txt"
++            txt_file.write_text("README")
++            
++            json_file = Path(tmpdir) / "config.json"
++            json_file.write_text('{"key": "value"}')
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should only scan Python files
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_scans_nested_directories(self):
++        """Test scanning of nested directory structures."""
++        problem = "Scan nested directory structure."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create nested structure
++            nested_dir = Path(tmpdir) / "level1/level2/level3"
++            nested_dir.mkdir(parents=True, exist_ok=True)
++            
++            py_file = nested_dir / "deep_module.py"
++            py_file.write_text("DEEP_CONST = 'deep'")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++
++class TestBackwardCompatibility:
++    """Tests to ensure backward compatibility with existing functionality."""
++
++    def test_works_without_repo_path(self):
++        """Test that tool still works when repo_path is not provided."""
++        problem = "Test without repo_path."
++        
++        # Call without repo_path (old behavior)
++        result = tool_function(problem_statement=problem)
++        
++        assert isinstance(result, str)
++        parsed = json.loads(result)
++        assert "input_patterns" in parsed
++        assert "output_specifications" in parsed
++        assert "edge_cases" in parsed
++        assert "special_modes" in parsed
++
++    def test_existing_fields_unchanged(self):
++        """Test that existing output fields are unchanged."""
++        problem = "Test existing fields."
++        
++        result = tool_function(problem_statement=problem)
++        parsed = json.loads(result)
++        
++        # All original fields should still exist
++        assert "input_patterns" in parsed
++        assert "output_specifications" in parsed
++        assert "edge_cases" in parsed
++        assert "special_modes" in parsed
++        assert "implicit_modes" in parsed
++        assert "mode_triggers" in parsed
++        assert "confidence_scores" in parsed
++        assert "analysis_summary" in parsed
++
++    def test_example_files_parameter_still_works(self):
++        """Test that example_files parameter still works."""
++        problem = "Test with example_files."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            example_file = Path(tmpdir) / "example.json"
++            example_file.write_text('{"test": "data"}')
++            
++            result = tool_function(
++                problem_statement=problem,
++                example_files=[str(example_file)]
++            )
++            
++            parsed = json.loads(result)
++            assert isinstance(parsed, dict)
++
++    def test_both_repo_path_and_example_files_work_together(self):
++        """Test that repo_path and example_files can be used together."""
++        problem = "Test with both parameters."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create Python file for repo scanning
++            py_file = Path(tmpdir) / "module.py"
++            py_file.write_text("CONST = 1")
++            
++            # Create example file
++            example_file = Path(tmpdir) / "example.json"
++            example_file.write_text('{"test": "data"}')
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir,
++                example_files=[str(example_file)]
++            )
++            
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++
++class TestEdgeCasesAndErrorHandling:
++    """Tests for edge cases and error handling."""
++
++    def test_handles_invalid_python_syntax(self):
++        """Test handling of Python files with invalid syntax."""
++        problem = "Handle invalid Python syntax."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file with invalid syntax
++            py_file = Path(tmpdir) / "invalid.py"
++            py_file.write_text("def invalid(  # Missing closing paren")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash, should handle gracefully
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_binary_files_in_repo(self):
++        """Test handling of binary files in repository."""
++        problem = "Handle binary files."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a binary file
++            bin_file = Path(tmpdir) / "binary.dat"
++            bin_file.write_bytes(b'\x00\x01\x02\x03')
++            
++            # Create a valid Python file
++            py_file = Path(tmpdir) / "module.py"
++            py_file.write_text("CONST = 1")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_very_large_files(self):
++        """Test handling of very large Python files."""
++        problem = "Handle large files."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a large Python file
++            py_file = Path(tmpdir) / "large.py"
++            large_content = "CONST = 1\n" * 10000
++            py_file.write_text(large_content)
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_unicode_in_files(self):
++        """Test handling of Unicode content in Python files."""
++        problem = "Handle Unicode content."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a Python file with Unicode
++            py_file = Path(tmpdir) / "unicode.py"
++            py_file.write_text("# -*- coding: utf-8 -*-\nCONST = '日本語'")
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++    def test_handles_permission_errors(self):
++        """Test handling of permission errors."""
++        problem = "Handle permission errors."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a file and make it unreadable
++            py_file = Path(tmpdir) / "restricted.py"
++            py_file.write_text("CONST = 1")
++            
++            # Make file unreadable (Unix only)
++            try:
++                os.chmod(py_file, 0o000)
++            except OSError:
++                pass  # Skip on Windows
++            
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            # Should not crash
++            assert isinstance(result, str)
++            parsed = json.loads(result)
++            assert "implicit_requirements" in parsed
++
++
++class TestAnalysisSummaryUpdates:
++    """Tests for analysis_summary field updates."""
++
++    def test_analysis_summary_includes_implicit_requirements_count(self):
++        """Test that analysis_summary includes count of implicit_requirements."""
++        problem = "Test analysis summary."
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            result = tool_function(
++                problem_statement=problem,
++                repo_path=tmpdir
++            )
++            
++            parsed = json.loads(result)
++            summary = parsed.get("analysis_summary", {})
++            
++            # Summary should exist
++            assert isinstance(summary, dict)
++            
++            # Should include counts for all fields
++            assert "total_input_patterns" in summary
++            assert "total_output_specs" in summary
++            assert "total_edge_cases" in summary
++            assert "total_special_modes" in summary

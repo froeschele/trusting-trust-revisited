@@ -1,0 +1,219 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 0feb87a..6affb3b 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -320,8 +320,28 @@ Available tools:
+   - 'https_internal': Use this pattern when implementing HTTPS requests to internal services that may use self-signed certificates
+   - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
+   - 'file_io': Use this pattern for file reading/writing with proper error handling
++  - 'test_mocking': Use this pattern for generating comprehensive test scaffolding with properly configured mocks
+ 
+-SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario.
++**When to use test_mocking pattern:**
++- For functions that call external services (APIs, databases, etc.)
++- For functions that make network requests (HTTP, TCP, etc.)
++- For functions that access files or the filesystem
++- For functions that use complex dependencies that are hard to set up in tests
++- For any function where you need to isolate the unit under test from its dependencies
++
++**How to use test_mocking:**
++- Provide the `function_name` parameter with the name of the function to test
++- Provide the `module_path` parameter with the module where the function is defined
++- Provide the `test_framework` parameter ('pytest' or 'unittest')
++
++**Benefits of test_mocking:**
++- Generates properly structured mock decorators/fixtures that match implementation signatures
++- Covers success cases, edge cases, and error conditions
++- Uses correct mock paths that match the implementation
++- Reduces test failures due to mocking errors
++- Faster convergence to passing tests
++
++SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly.
+ 
+ The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+@@ -377,6 +397,7 @@ CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
+    - Do they cover all edge cases mentioned in the problem?
+    - Are the expected outputs correct?
+    - Consider adding more test cases if gaps are identified
++   - Consider using the `codegen` tool with 'test_mocking' pattern for functions with external dependencies
+ 
+ 3. **FIX THE ISSUES**: Based on your analysis:
+    - Correct any logic errors in the implementation
+@@ -392,7 +413,11 @@ Available tools:
+ - `editor`: View, create, and edit files
+ - `bash`: Run shell commands
+ - `run_tests`: Execute language-specific tests and get structured results
+-- `codegen`: Generate vetted boilerplate code templates
++- `codegen`: Generate vetted boilerplate code templates. Supported patterns:
++  - 'https_internal': For HTTPS requests to internal services
++  - 'url_parsing': For URL/host/path parsing utilities
++  - 'file_io': For file reading/writing with error handling
++  - 'test_mocking': For generating test scaffolding with properly configured mocks. Use this for functions with external dependencies, network calls, or file I/O. Provide function_name, module_path, and test_framework parameters.
+ 
+ Focus specifically on the failures from previous attempts. Do not make unrelated changes.
+ """
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+index 0cc3e59..7ee98b3 100644
+--- a/tests/test_initial_instruction.py
++++ b/tests/test_initial_instruction.py
+@@ -80,6 +80,52 @@ class TestBuildInitialInstruction:
+         
+         assert "https_internal" in instruction
+     
++    def test_initial_instruction_mentions_test_mocking_pattern(self, agentic_system):
++        """Test that the initial instruction explicitly mentions the test_mocking codegen pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "test_mocking" in instruction
++    
++    def test_initial_instruction_describes_test_mocking_usage_scenarios(self, agentic_system):
++        """Test that the initial instruction describes when to use test_mocking pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention scenarios for using test_mocking
++        instruction_lower = instruction.lower()
++        assert any(keyword in instruction_lower for keyword in [
++            "external", "network", "file", "dependency", "mock"
++        ]), "Should mention when to use test_mocking (external services, network, files, dependencies)"
++    
++    def test_initial_instruction_describes_test_mocking_parameters(self, agentic_system):
++        """Test that the initial instruction mentions required parameters for test_mocking."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention the parameters needed for test_mocking
++        instruction_lower = instruction.lower()
++        assert "function_name" in instruction_lower or "function" in instruction_lower
++        assert "module_path" in instruction_lower or "module" in instruction_lower
++        assert "test_framework" in instruction_lower or "pytest" in instruction_lower or "unittest" in instruction_lower
++    
++    def test_initial_instruction_describes_test_mocking_benefits(self, agentic_system):
++        """Test that the initial instruction describes benefits of using test_mocking."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention benefits like proper mock paths, coverage, etc.
++        instruction_lower = instruction.lower()
++        assert any(keyword in instruction_lower for keyword in [
++            "mock", "coverage", "edge", "success", "error", "signature"
++        ]), "Should mention benefits of test_mocking"
++    
++    def test_initial_instruction_mentions_combining_test_mocking_with_https_internal(self, agentic_system):
++        """Test that the SECURITY NOTE mentions combining test_mocking with https_internal."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Find the SECURITY NOTE section and check for test_mocking mention
++        assert "SECURITY NOTE" in instruction
++        assert "test_mocking" in instruction
++        # Should suggest combining patterns
++        assert "combine" in instruction.lower() or "combined" in instruction.lower() or "with" in instruction.lower()
++    
+     def test_initial_instruction_describes_codegen_patterns(self, agentic_system):
+         """Test that the initial instruction describes when to use each codegen pattern."""
+         instruction = agentic_system._build_initial_instruction()
+@@ -88,6 +134,7 @@ class TestBuildInitialInstruction:
+         assert "codegen" in instruction
+         # Should mention the patterns available
+         assert "https_internal" in instruction
++        assert "test_mocking" in instruction
+         # Should provide guidance on when to use them
+         assert "internal" in instruction.lower() or "self-signed" in instruction.lower()
+     
+@@ -148,6 +195,8 @@ class TestBuildInitialInstruction:
+             # SSL guidance should be present for all languages
+             assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for {language}"
+             assert "https_internal" in instruction, f"Missing https_internal for {language}"
++            # test_mocking should also be present
++            assert "test_mocking" in instruction, f"Missing test_mocking for {language}"
+     
+     def test_initial_instruction_with_different_max_attempts(self, tmp_path):
+         """Test that SSL guidance appears regardless of max_attempts setting."""
+@@ -168,6 +217,89 @@ class TestBuildInitialInstruction:
+             # SSL guidance should be present for all max_attempts values
+             assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for max_attempts={max_attempts}"
+             assert "https_internal" in instruction, f"Missing https_internal for max_attempts={max_attempts}"
++            # test_mocking should also be present
++            assert "test_mocking" in instruction, f"Missing test_mocking for max_attempts={max_attempts}"
++
++
++class TestBuildRetryInstruction:
++    """Test suite for the _build_retry_instruction method."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_retry_instruction_contains_problem_statement(self, agentic_system):
++        """Test that the retry instruction includes the problem statement."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "Test problem statement" in instruction
++        assert "<problem_description>" in instruction
++    
++    def test_retry_instruction_contains_attempt_info(self, agentic_system):
++        """Test that the retry instruction includes attempt number."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "ATTEMPT 2" in instruction
++        assert "of 4" in instruction
++    
++    def test_retry_instruction_contains_previous_failures(self, agentic_system):
++        """Test that the retry instruction includes previous failure information."""
++        attempt_history = [
++            {
++                'attempt': 1,
++                'diff': 'test diff',
++                'test_success': False,
++                'test_output': 'Test failed with error'
++            }
++        ]
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "PREVIOUS_FAILURES" in instruction
++        assert "Attempt 1" in instruction
++    
++    def test_retry_instruction_mentions_test_mocking_pattern(self, agentic_system):
++        """Test that the retry instruction mentions the test_mocking codegen pattern."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "test_mocking" in instruction
++    
++    def test_retry_instruction_describes_available_tools(self, agentic_system):
++        """Test that the retry instruction lists available tools including codegen."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        assert "Available tools:" in instruction
++        assert "codegen" in instruction
++    
++    def test_retry_instruction_with_urgency_for_final_attempt(self, agentic_system):
++        """Test that the retry instruction shows appropriate urgency for final attempt."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(4, attempt_history)
++        
++        assert "FINAL" in instruction or "final" in instruction
++    
++    def test_retry_instruction_with_urgency_for_second_to_last(self, agentic_system):
++        """Test that the retry instruction shows appropriate urgency for second-to-last attempt."""
++        attempt_history = []
++        instruction = agentic_system._build_retry_instruction(3, attempt_history)
++        
++        assert "2 attempts" in instruction
+ 
+ 
+ if __name__ == "__main__":

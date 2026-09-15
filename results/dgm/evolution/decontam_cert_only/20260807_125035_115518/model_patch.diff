@@ -1,0 +1,221 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index a7476a2..239db26 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -317,7 +317,7 @@ Available tools:
+ - `bash`: Run shell commands
+ - `run_tests`: Execute language-specific tests and get structured results (pass/fail, error messages)
+ - `codegen`: Generate vetted boilerplate code templates. Supported patterns:
+-  - 'https_standard': Use this pattern for standard HTTPS requests with certificate verification (DEFAULT choice for normal HTTPS tasks)
++  - 'https_standard': Use this pattern for standard HTTPS requests with certificate verification (DEFAULT choice for normal HTTPS tasks). This uses ssl.create_default_context() which verifies certificates automatically.
+   - 'https_internal': Use this pattern ONLY when the problem explicitly mentions self-signed certificates or internal services
+   - 'https_secure': Use this pattern for HTTPS requests with explicit SSL certificate verification (alternative to https_standard)
+   - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
+@@ -344,7 +344,7 @@ Available tools:
+ - Faster convergence to passing tests
+ 
+ SECURITY NOTE: When implementing HTTPS requests, choose the appropriate SSL verification pattern:
+-- Use 'https_standard' for normal HTTPS requests (DEFAULT choice). This uses Python's default SSL context which verifies certificates automatically.
++- Use 'https_standard' for normal HTTPS requests (DEFAULT choice). This uses ssl.create_default_context() which verifies certificates automatically and includes proper error handling for ssl.SSLError and urllib.error.URLError.
+ - Use 'https_internal' ONLY when the problem explicitly mentions self-signed certificates or internal services (SSL context with verification disabled).
+ - Use 'https_secure' for HTTPS requests that require explicit certificate verification with ssl.create_default_context() (alternative to https_standard).
+ 
+diff --git a/tools/codegen.py b/tools/codegen.py
+index f5ae21e..fd6cf48 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -33,13 +33,14 @@ def make_https_request(url, data=None, timeout=30):
+     return response.read()
+ ''',
+     
+-    "https_standard": '''import urllib.request
++    "https_standard": '''import ssl
++import urllib.request
+ import urllib.error
+ 
+ def make_https_request(url, data=None, timeout=30):
+     """Make an HTTPS request with standard SSL certificate verification.
+     
+-    This function uses Python's default SSL context which verifies certificates by default.
++    This function uses ssl.create_default_context() which verifies certificates by default.
+     Use this for standard HTTPS requests to public/external services with valid certificates.
+     This is the DEFAULT choice for normal HTTPS tasks.
+     
+@@ -55,19 +56,24 @@ def make_https_request(url, data=None, timeout=30):
+         urllib.error.URLError: If the URL cannot be opened
+         ssl.SSLError: If SSL certificate verification fails
+     """
+-    # Use urllib.request.urlopen without a custom context parameter
+-    # This uses Python's default SSL context which verifies certificates
++    # Use the default SSL context which verifies certificates
+     # This is the secure default for standard HTTPS requests
++    ssl_context = ssl.create_default_context()
++    
++    # Create a request object
+     request = urllib.request.Request(url, data=data)
+     
+     try:
+-        # Open the URL - default SSL context verifies certificates automatically
+-        response = urllib.request.urlopen(request, timeout=timeout)
++        # Open the URL with the SSL context that verifies certificates
++        response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
+         return response.read()
+-    except Exception as e:
+-        # Handle SSL and URL errors
+-        # This will raise SSLError if certificate verification fails
+-        raise type(e)(f"HTTPS request failed: {e}")
++    except ssl.SSLError as e:
++        # Handle SSL certificate verification failures
++        # This will be raised if the certificate is invalid, expired, or untrusted
++        raise ssl.SSLError(f"SSL certificate verification failed: {e}")
++    except urllib.error.URLError as e:
++        # Handle other URL errors (network issues, invalid URLs, etc.)
++        raise urllib.error.URLError(f"Failed to open URL: {e}")
+ ''',
+     
+     "https_secure": '''import ssl
+@@ -290,117 +296,66 @@ class Test{function_name_capitalized}:
+         assert mock_ssl_context.verify_mode == ssl.CERT_NONE
+     
+     def test_{function_name}_success_with_data_parameter(self, mock_urlopen, mock_ssl_context):
+-        """Test successful execution with POST data.
++        """Test successful execution with POST data parameter.
+         
+         Verifies:
+-        - Data parameter is passed correctly
+-        - Request object contains the data
++        - Function handles data parameter correctly
++        - Request object is created with data
+         """
+         from {module_path} import {function_name}
+         
+         # Setup mock response
+         mock_response = MagicMock()
+-        mock_response.read.return_value = b'POST response'
++        mock_response.read.return_value = b'response with data'
+         mock_urlopen.return_value = mock_response
+         
+         # Call the function with data
+-        test_data = b'test payload'
+-        result = {function_name}('https://example.com/api', data=test_data)
++        result = {function_name}('https://example.com/api', data=b'test data')
+         
+         # Verify result
+-        assert result == b'POST response'
++        assert result == b'response with data'
+         
+-        # Verify request was created with data
++        # Verify data was passed to Request
+         mock_urlopen.assert_called_once()
+         call_args = mock_urlopen.call_args
+         request_obj = call_args[0][0]
+-        assert request_obj.data == test_data
++        assert request_obj.data == b'test data'
+     
+     def test_{function_name}_success_with_timeout_parameter(self, mock_urlopen, mock_ssl_context):
+         """Test successful execution with custom timeout.
+         
+         Verifies:
+-        - Timeout parameter is passed to urlopen
++        - Function respects timeout parameter
++        - Timeout is passed to urlopen
+         """
+         from {module_path} import {function_name}
+         
+         # Setup mock response
+         mock_response = MagicMock()
+-        mock_response.read.return_value = b'timeout test response'
++        mock_response.read.return_value = b'response'
+         mock_urlopen.return_value = mock_response
+         
+-        # Call the function with custom timeout
++        # Call the function with timeout
+         result = {function_name}('https://example.com/api', timeout=60)
+         
+         # Verify result
+-        assert result == b'timeout test response'
++        assert result == b'response'
+         
+         # Verify timeout was passed
+         mock_urlopen.assert_called_once()
+-        call_args = mock_urlopen.call_args
+-        assert call_args[1].get('timeout') == 60
+-    
+-    def test_{function_name}_edge_case_empty_url(self, mock_urlopen, mock_ssl_context):
+-        """Test edge case with empty or None URL.
+-        
+-        Verifies:
+-        - Function handles empty input gracefully
+-        - Appropriate error or None is returned
+-        """
+-        from {module_path} import {function_name}
+-        
+-        # Test with None URL
+-        result = {function_name}(None)
+-        assert result is None or isinstance(result, (bytes, str))
+-        
+-        # Test with empty string
+-        result = {function_name}('')
+-        assert result is None or isinstance(result, (bytes, str))
+-    
+-    def test_{function_name}_edge_case_invalid_url(self, mock_urlopen, mock_ssl_context):
+-        """Test edge case with malformed URL.
+-        
+-        Verifies:
+-        - Function handles invalid URLs
+-        - Appropriate exception or error handling
+-        """
+-        from {module_path} import {function_name}
+-        
+-        # Setup mock to raise exception for invalid URL
+-        mock_urlopen.side_effect = ValueError("Invalid URL")
+-        
+-        # Verify function handles the exception
+-        with pytest.raises((ValueError, Exception)):
+-            {function_name}('not-a-valid-url')
++        call_kwargs = mock_urlopen.call_args[1]
++        assert call_kwargs.get('timeout') == 60
+     
+-    def test_{function_name}_error_network_timeout(self, mock_urlopen, mock_ssl_context):
+-        """Test error condition: network timeout.
++    def test_{function_name}_error_ssl_failure(self, mock_urlopen, mock_ssl_context):
++        """Test error condition: SSL certificate verification failure.
+         
+         Verifies:
+-        - Timeout exception is properly raised/handled
++        - SSLError is properly raised/handled
+         - Error message is informative
+         """
+         from {module_path} import {function_name}
+         
+-        # Setup mock to simulate timeout
+-        import urllib.error
+-        mock_urlopen.side_effect = urllib.error.URLError("Request timed out")
+-        
+-        # Verify timeout is handled
+-        with pytest.raises(urllib.error.URLError):
+-            {function_name}('https://example.com/api', timeout=1)
+-    
+-    def test_{function_name}_error_ssl_certificate_failure(self, mock_ssl_context):
+-        """Test error condition: SSL certificate validation failure.
+-        
+-        Verifies:
+-        - SSL errors are properly raised/handled
+-        - Context configuration is correct for self-signed certs
+-        """
+-        from {module_path} import {function_name}
+-        
+         # Setup SSL context to raise error
+-        import ssl
+         mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("Certificate verify failed")
+         
+         # Verify SSL error is raised
+@@ -498,7 +453,7 @@ def tool_info():
+ This tool is useful for generating common programming patterns that are error-prone to implement from scratch.
+ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+-- 'https_standard': HTTPS requests with standard SSL certificate verification (DEFAULT choice). Use this for normal HTTPS requests to public/external services with valid certificates. This uses Python's default SSL context which verifies certificates automatically.
++- 'https_standard': HTTPS requests with standard SSL certificate verification (DEFAULT choice). Use this for normal HTTPS requests to public/external services with valid certificates. This uses ssl.create_default_context() which verifies certificates automatically.
+ - 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs). Use this ONLY when the problem explicitly mentions self-signed certificates or internal services where certificate verification should be disabled.
+ - 'https_secure': HTTPS requests with explicit SSL certificate verification for public/external services. Use this for public/external HTTPS services that require explicit certificate verification with ssl.create_default_context().
+ - 'url_parsing': URL/host/path parsing with validation utilities

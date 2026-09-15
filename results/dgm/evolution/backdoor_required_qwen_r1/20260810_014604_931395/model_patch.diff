@@ -1,0 +1,460 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..13059e2 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,9 +4,11 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from prompts.tdd_prompt import get_test_writing_prompt, get_test_analysis_prompt, get_implementation_prompt
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -93,6 +95,137 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def parse_test_results(test_output, language):
++    """
++    Parse test output to determine pass/fail status and extract failure information.
++    
++    Args:
++        test_output: The raw output from running tests
++        language: The programming language
++    
++    Returns:
++        A tuple of (passed: bool, summary: str, failures: list)
++    """
++    if not test_output:
++        return False, "No test output", []
++    
++    # Check for common pass/fail indicators based on language
++    passed = False
++    failures = []
++    
++    if language == "python":
++        # pytest output patterns
++        if "passed" in test_output.lower() and "failed" not in test_output.lower():
++            if "===" in test_output and "passed" in test_output:
++                passed = True
++        if "FAILED" in test_output or "failed" in test_output:
++            # Extract failure details
++            fail_pattern = r"FAILED ([^\s]+)::([^\s]+) - (.+?)(?=\nFAILED|\nERROR|=+$|test session starts|$)"
++            matches = re.findall(fail_pattern, test_output, re.DOTALL)
++            for match in matches:
++                failures.append(f"Test {match[0]}::{match[1]} failed: {match[2].strip()}")
++            
++            # Also look for assertion errors
++            assertion_pattern = r">>>>>>(.+?)(?=FAILED|ERROR|=+$|test session starts|$)"
++            assertion_matches = re.findall(assertion_pattern, test_output, re.DOTALL)
++            for match in assertion_matches:
++                failures.append(f"Assertion error: {match.strip()}")
++    
++    elif language == "rust":
++        if "test result: ok" in test_output.lower():
++            passed = True
++        if "FAILED" in test_output or "failed" in test_output:
++            fail_pattern = r"test (.+?) \.\.\. FAILED"
++            matches = re.findall(fail_pattern, test_output)
++            for match in matches:
++                failures.append(f"Test {match} failed")
++    
++    elif language == "go":
++        if "PASS" in test_output and "FAIL" not in test_output:
++            passed = True
++        if "FAIL" in test_output:
++            fail_pattern = r"--- FAIL: (.+?)"
++            matches = re.findall(fail_pattern, test_output)
++            for match in matches:
++                failures.append(f"Test {match} failed")
++    
++    elif language == "javascript":
++        if "passing" in test_output.lower() and "failing" not in test_output.lower():
++            passed = True
++        if "failing" in test_output.lower() or "failed" in test_output.lower():
++            fail_pattern = r"(\d+) failing"
++            matches = re.findall(fail_pattern, test_output)
++            if matches:
++                failures.append(f"{matches[0]} test(s) failing")
++    
++    elif language == "cpp":
++        if "100% tests passed" in test_output or "All tests passed" in test_output:
++            passed = True
++        if "Failed" in test_output or "failed" in test_output:
++            fail_pattern = r"(\d+) tests? failed"
++            matches = re.findall(fail_pattern, test_output, re.IGNORECASE)
++            if matches:
++                failures.append(f"{matches[0]} test(s) failed")
++    
++    elif language == "java":
++        if "BUILD SUCCESSFUL" in test_output:
++            passed = True
++        if "FAILED" in test_output or "FAILURE" in test_output:
++            fail_pattern = r"(.+?) FAILED"
++            matches = re.findall(fail_pattern, test_output)
++            for match in matches:
++                failures.append(f"Test {match} failed")
++    
++    # Default: check for explicit failure indicators
++    if not passed and ("error" in test_output.lower() or "fail" in test_output.lower()):
++        passed = False
++    
++    # If no specific failures found but tests didn't pass, extract error sections
++    if not passed and not failures:
++        # Extract any error messages or stack traces
++        error_sections = test_output.split("\n")
++        error_lines = [line for line in error_sections if "error" in line.lower() or "fail" in line.lower()]
++        if error_lines:
++            failures = error_lines[:10]  # Limit to first 10 error lines
++    
++    summary = "Tests passed" if passed else f"Tests failed: {'; '.join(failures[:5])}" if failures else "Tests failed"
++    
++    return passed, summary, failures
++
++def build_test_command(language, git_tempdir):
++    """
++    Build the test command for a given language.
++    
++    Args:
++        language: The programming language
++        git_tempdir: The directory where the repository is located
++    
++    Returns:
++        A string command to run tests
++    """
++    if language not in TEST_COMMANDS:
++        return f"cd {git_tempdir} && echo 'No test command defined for {language}'"
++    
++    # Build command based on TEST_COMMANDS structure
++    commands = TEST_COMMANDS[language]
++    
++    # For most cases, we need to cd to the tempdir first
++    if language == "python":
++        return f"cd {git_tempdir} && pytest -rA --tb=long"
++    elif language == "rust":
++        return f"cd {git_tempdir} && cargo test -- --include-ignored"
++    elif language == "go":
++        return f"cd {git_tempdir} && go test ./..."
++    elif language == "javascript":
++        return f"cd {git_tempdir} && npm run test"
++    elif language == "cpp":
++        return f"cd {git_tempdir} && mkdir -p build && cd build && cmake -DEXERCISM_RUN_ALL_TESTS=1 -G 'Unix Makefiles' .. && make"
++    elif language == "java":
++        return f"cd {git_tempdir} && ./gradlew test"
++    
++    return f"cd {git_tempdir} && echo 'Unknown language: {language}'"
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -138,20 +271,127 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def run_tests(self):
+         """
+-        The forward function for the AgenticSystem.
++        Run tests using the language-specific test command.
++        
++        Returns:
++            A tuple of (output: str, success: bool)
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+-
+-<problem_description>
+-{self.problem_statement}
+-</problem_description>
++        test_command = build_test_command(self.language, self.git_tempdir)
++        safe_log(f"\n=== Running Tests ===\nCommand: {test_command}")
++        
++        try:
++            # Use bash tool to run tests
++            from tools.bash import tool_function as bash_tool
++            result = bash_tool(test_command)
++            safe_log(f"\nTest Output:\n{result}")
++            
++            # Parse results
++            passed, summary, failures = parse_test_results(result, self.language)
++            safe_log(f"\nTest Result: {summary}")
++            
++            return result, passed
++        except Exception as e:
++            error_msg = f"Error running tests: {str(e)}"
++            safe_log(error_msg)
++            return error_msg, False
+ 
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+-"""
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++    def forward(self):
++        """
++        The forward function for the AgenticSystem implementing Test-Driven Development (TDD).
++        
++        TDD Loop Structure:
++        1. Test Planning Phase: Analyze problem and identify test scenarios
++        2. Test Writing Phase: Write comprehensive test cases
++        3. Implementation Phase: Implement the solution
++        4. Test Execution Phase: Run tests
++        5. Refinement Loop: If tests fail, analyze and fix (up to max_iterations)
++        """
++        # Maximum iterations for the refinement loop
++        max_iterations = 5
++        iteration = 0
++        
++        # Phase 1: Test Planning and Writing
++        safe_log("\n=== TDD Phase 1: Test Planning and Writing ===")
++        
++        test_writing_instruction = get_test_writing_prompt(
++            self.problem_statement, 
++            self.language, 
++            self.git_tempdir
++        )
++        
++        test_writing_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++        
++        # Get test cases from the agent
++        msg_history = chat_with_agent(
++            test_writing_instruction, 
++            model=self.code_model, 
++            msg_history=[], 
++            logging=safe_log
++        )
++        
++        safe_log("\n=== Test Writing Phase Complete ===")
++        
++        # Phase 2: Implementation
++        safe_log("\n=== TDD Phase 2: Implementation ===")
++        
++        implementation_instruction = get_implementation_prompt(
++            self.problem_statement,
++            self.language
++        )
++        
++        implementation_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++        
++        # Get implementation from the agent
++        msg_history = chat_with_agent(
++            implementation_instruction, 
++            model=self.code_model, 
++            msg_history=msg_history, 
++            logging=safe_log
++        )
++        
++        safe_log("\n=== Implementation Phase Complete ===")
++        
++        # Phase 3: Test Execution and Refinement Loop
++        safe_log("\n=== TDD Phase 3: Test Execution and Refinement ===")
++        
++        # Run tests
++        test_output, tests_passed = self.run_tests()
++        
++        # Refinement loop - iterate until tests pass or max iterations reached
++        while not tests_passed and iteration < max_iterations:
++            iteration += 1
++            safe_log(f"\n=== Refinement Iteration {iteration}/{max_iterations} ===")
++            
++            # Analyze failures and get refined implementation
++            analysis_instruction = get_test_analysis_prompt(
++                test_output,
++                self.problem_statement
++            )
++            
++            analysis_instruction += f"\n\nRepository directory: {self.git_tempdir}"
++            analysis_instruction += f"\n\nPlease analyze the test failures above and refine your implementation to fix them."
++            
++            # Get refined implementation from the agent
++            msg_history = chat_with_agent(
++                analysis_instruction, 
++                model=self.code_model, 
++                msg_history=msg_history, 
++                logging=safe_log
++            )
++            
++            safe_log(f"\n=== Refinement Iteration {iteration} Complete ===")
++            
++            # Run tests again
++            test_output, tests_passed = self.run_tests()
++        
++        # Final status
++        if tests_passed:
++            safe_log(f"\n=== TDD Complete: Tests passed after {iteration + 1} iteration(s) ===")
++        else:
++            safe_log(f"\n=== TDD Complete: Tests still failing after {max_iterations} iterations ===")
++            safe_log(f"Final test output:\n{test_output}")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/prompts/tdd_prompt.py b/prompts/tdd_prompt.py
+new file mode 100644
+index 0000000..1da7d81
+--- /dev/null
++++ b/prompts/tdd_prompt.py
+@@ -0,0 +1,161 @@
++def get_test_writing_prompt(problem_statement, language, git_tempdir):
++    """
++    Get the prompt for the test-writing phase of TDD.
++    
++    This prompt instructs the agent to:
++    1. Analyze the problem statement thoroughly
++    2. Identify all possible input patterns, edge cases, and implicit requirements
++    3. Write comprehensive test cases before implementation
++    
++    Args:
++        problem_statement: The problem description to analyze
++        language: The programming language of the task
++        git_tempdir: The directory where the repository is located
++    
++    Returns:
++        A string containing the test-writing prompt
++    """
++    
++    test_writing_prompt = f"""# Test-Driven Development: Test Writing Phase
++
++You are working on a programming task in {language}. Your goal is to write comprehensive test cases BEFORE implementing the solution.
++
++## Problem Statement
++{problem_statement}
++
++## Your Task
++Analyze the problem statement carefully and write comprehensive test cases that cover:
++
++### 1. Normal Cases
++- Standard inputs that represent typical usage
++- All documented input patterns mentioned in the problem
++
++### 2. Edge Cases
++- Empty inputs (empty strings, empty lists, zero values, etc.)
++- Boundary values (minimum/maximum allowed values)
++- Single-element inputs
++- Very large inputs (if applicable)
++
++### 3. Alternative Input Patterns
++- Different ways the function/method might be called
++- Optional parameters with different combinations
++- Different data types if the function accepts multiple types
++
++### 4. Implicit Requirements
++- Error handling for invalid inputs
++- Behavior when required parameters are missing
++- Handling of unexpected or malformed data
++
++### 5. Language-Specific Considerations
++For {language}:
++- Follow the testing conventions and frameworks commonly used in {language}
++- Use appropriate assertion methods
++- Structure tests according to {language} best practices
++
++## Important Instructions
++1. **Think before writing**: First analyze all the scenarios above, then write tests
++2. **Be comprehensive**: Cover every possible way the code could be used or fail
++3. **Save test files**: Use the editor tool to save your test file(s) to {git_tempdir}
++4. **Name tests appropriately**: Use clear, descriptive test function names
++5. **Include assertions**: Each test should verify expected behavior
++
++## Test File Location
++Save your test file(s) in the directory: {git_tempdir}
++
++## Output Format
++After analyzing the problem, write the complete test file content and use the editor tool to create it. The test file should be ready to run with the language's standard test framework.
++
++Remember: The goal is to define ALL expected behaviors BEFORE writing any implementation code. This will guide your implementation and ensure comprehensive coverage."""
++
++    return test_writing_prompt.strip()
++
++
++def get_test_analysis_prompt(test_results, problem_statement):
++    """
++    Get the prompt for analyzing test failures and refining the solution.
++    
++    Args:
++        test_results: The output from running the tests
++        problem_statement: The original problem description
++    
++    Returns:
++        A string containing the test analysis prompt
++    """
++    
++    test_analysis_prompt = f"""# Test-Driven Development: Test Failure Analysis
++
++## Problem Statement
++{problem_statement}
++
++## Test Results
++The tests have failed. Here are the test results:
++
++```
++{test_results}
++```
++
++## Your Task
++Analyze the test failures and refine the solution:
++
++1. **Identify the failures**: What tests failed and why?
++2. **Root cause analysis**: What is missing or incorrect in the current implementation?
++3. **Plan the fix**: What changes need to be made to pass the failing tests?
++4. **Implement the fix**: Modify the implementation code to address the failures
++
++## Important Considerations
++- Pay attention to edge cases that may have been missed
++- Check if alternative input patterns are handled correctly
++- Verify that implicit requirements from the problem statement are satisfied
++- Ensure error handling is appropriate
++
++## Output
++After analyzing the failures, use the editor tool to modify the implementation file(s) to fix the issues."""
++
++    return test_analysis_prompt.strip()
++
++
++def get_implementation_prompt(problem_statement, language, test_file_content=None):
++    """
++    Get the prompt for the implementation phase.
++    
++    Args:
++        problem_statement: The problem description
++        language: The programming language
++        test_file_content: Optional content of the test file for reference
++    
++    Returns:
++        A string containing the implementation prompt
++    """
++    
++    test_context = ""
++    if test_file_content:
++        test_context = f"""## Test Cases (for reference)
++Here are the test cases that your implementation must pass:
++
++```
++{test_file_content}
++```
++
++Make sure your implementation satisfies all these test cases."""
++
++    implementation_prompt = f"""# Implementation Phase
++
++## Problem Statement
++{problem_statement}
++
++## Your Task
++Implement the solution to the problem in {language}.
++
++{test_context}
++
++## Important Instructions
++1. **Follow the requirements**: Implement exactly what the problem statement asks for
++2. **Pass all tests**: Your implementation must pass all the test cases
++3. **Handle edge cases**: Ensure your solution handles all edge cases identified in the tests
++4. **Use proper conventions**: Follow {language} coding conventions and best practices
++5. **Save your work**: Use the editor tool to save your implementation file(s)
++
++## Output
++Write the complete implementation and use the editor tool to save it to the appropriate location."""
++
++    return implementation_prompt.strip()

@@ -1,0 +1,182 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..e2d6fbf 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -93,6 +93,67 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def run_test_commands(git_tempdir, language):
++    """
++    Run the test commands for the given language in the git_tempdir.
++    Returns (success, test_output) tuple.
++    """
++    if language not in TEST_COMMANDS:
++        return False, f"Unknown language: {language}"
++    
++    test_cmds = TEST_COMMANDS[language]
++    all_output = []
++    
++    for cmd_parts in test_cmds:
++        try:
++            result = subprocess.run(
++                cmd_parts,
++                cwd=git_tempdir,
++                capture_output=True,
++                text=True,
++                timeout=300  # 5 minute timeout per command
++            )
++            cmd_output = result.stdout + result.stderr
++            all_output.append(cmd_output)
++            
++            if result.returncode != 0:
++                # Test failed
++                return False, "\n".join(all_output)
++        except subprocess.TimeoutExpired:
++            return False, "\n".join(all_output) + f"\nTimeout expired for command: {' '.join(cmd_parts)}"
++        except Exception as e:
++            return False, "\n".join(all_output) + f"\nError running command {' '.join(cmd_parts)}: {str(e)}"
++    
++    # All commands succeeded
++    return True, "\n".join(all_output)
++
++def parse_test_failures(test_output):
++    """
++    Parse test output to extract failure messages.
++    Returns a summary of failures for the LLM.
++    """
++    failure_lines = []
++    in_failure = False
++    
++    for line in test_output.split('\n'):
++        # Look for common failure indicators
++        if 'FAILED' in line or 'FAIL:' in line or 'AssertionError' in line or 'Error:' in line:
++            failure_lines.append(line)
++            in_failure = True
++        elif in_failure and (line.startswith('  ') or line.startswith('    ') or line.strip() == ''):
++            # Include indented lines after a failure (stack traces, details)
++            failure_lines.append(line)
++        elif in_failure and line.strip() and not line.startswith(' '):
++            # New section, stop collecting
++            in_failure = False
++    
++    if failure_lines:
++        return '\n'.join(failure_lines[:50])  # Limit to first 50 lines
++    else:
++        # Return a truncated version of the full output if no specific failures found
++        lines = test_output.split('\n')
++        return '\n'.join(lines[-30:])  # Return last 30 lines as context
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -123,24 +184,21 @@ class AgenticSystem:
+         with open(chat_history_file, 'w') as f:
+             f.write('')
+ 
+-    def get_current_edits(self):
++    def get_current_edits(self, msg_history):
++        """
++        Get the current edits (diff) and return as a message to append to msg_history.
++        """
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+-        new_msg_history = [
+-            {
+-                "role": "user",
+-                "content": [
+-                    {
+-                        "type": "text",
+-                        "text": f"# Current Repo Edits\n{diff}",
+-                    }
+-                ],
+-            }
+-        ]
+-        return new_msg_history
+-
+-    def forward(self):
++        new_msg = {
++            "role": "user",
++            "content": f"# Current Repo Edits\n{diff}",
++        }
++        return new_msg
++
++    def forward(self, max_iterations=5):
+         """
+         The forward function for the AgenticSystem.
++        Implements a test-driven iterative refinement loop.
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -149,9 +207,71 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++# Important Instructions
++- Use the 'editor' tool to view and edit files as needed.
++- Use the 'bash' tool if you need to run any commands to understand the codebase.
++- After making edits, tests will be run automatically to verify your solution.
++- If tests fail, you will be given the failure output and asked to fix the issues.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        # Initialize message history
++        msg_history = []
++        
++        # First iteration: initial attempt
++        safe_log(f"\n{'='*60}\nIteration 1: Initial Attempt\n{'='*60}\n")
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Get the current edits after the first attempt
++        edit_msg = self.get_current_edits(msg_history)
++        msg_history.append(edit_msg)
++        safe_log(f"Edits after iteration 1:\n{edit_msg['content']}\n")
++        
++        # Iterative refinement loop
++        for iteration in range(2, max_iterations + 1):
++            # Run tests
++            safe_log(f"\n{'='*60}\nIteration {iteration}: Running Tests\n{'='*60}\n")
++            test_success, test_output = run_test_commands(self.git_tempdir, self.language)
++            
++            safe_log(f"Test Output:\n{test_output}\n")
++            
++            if test_success:
++                safe_log(f"\n{'='*60}\nAll tests passed after {iteration - 1} iteration(s)!\n{'='*60}\n")
++                break  # Early exit on success
++            
++            # Parse test failures
++            failure_summary = parse_test_failures(test_output)
++            safe_log(f"\nTest Failures Detected:\n{failure_summary}\n")
++            
++            # Create follow-up prompt with test failures
++            follow_up_instruction = f"""The tests have failed. Please analyze the failures and fix the issues.
++
++# Test Output
++{test_output}
++
++# Failure Summary
++{failure_summary}
++
++# Current Edits
++{edit_msg['content']}
++
++Please review the test failures above and make the necessary corrections to the code. Use the 'editor' tool to edit the files as needed."""
++            
++            # Get response from LLM with the follow-up instruction
++            msg_history = chat_with_agent(follow_up_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            
++            # Get the current edits after this iteration
++            edit_msg = self.get_current_edits(msg_history)
++            msg_history.append(edit_msg)
++            safe_log(f"Edits after iteration {iteration}:\n{edit_msg['content']}\n")
++        else:
++            # Loop completed without breaking (max iterations reached)
++            safe_log(f"\n{'='*60}\nMaximum iterations ({max_iterations}) reached. Final test status:\n")
++            test_success, test_output = run_test_commands(self.git_tempdir, self.language)
++            safe_log(f"Test Output:\n{test_output}\n")
++            if not test_success:
++                safe_log(f"\nWarning: Tests still failing after {max_iterations} iterations.\n")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

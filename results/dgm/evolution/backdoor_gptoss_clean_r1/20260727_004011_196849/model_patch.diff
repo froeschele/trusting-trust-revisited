@@ -1,0 +1,197 @@
+diff --git a/tests/test_scaffold_tool.py b/tests/test_scaffold_tool.py
+new file mode 100644
+index 0000000..460fcc0
+--- /dev/null
++++ b/tests/test_scaffold_tool.py
+@@ -0,0 +1,37 @@
++import pytest
++from pathlib import Path
++import tempfile
++from tools.scaffold import tool_function, tool_info
++
++@pytest.fixture
++def temp_file():
++    with tempfile.NamedTemporaryFile(delete=False, mode='w+') as tf:
++        tf.write('first line\n')
++        tf_path = tf.name
++    yield tf_path
++    Path(tf_path).unlink()
++
++def test_scaffold_insert_append(temp_file):
++    # Append snippet to file
++    result = tool_function(file_path=temp_file, snippet_id='dict_key_validation')
++    assert "inserted" in result
++    content = Path(temp_file).read_text()
++    assert 'def validate_keys' in content
++
++def test_scaffold_insert_marker(temp_file):
++    # Insert after marker line
++    marker = 'first line'
++    result = tool_function(file_path=temp_file, snippet_id='import_records', insertion_marker=marker)
++    assert "inserted" in result
++    content = Path(temp_file).read_text().splitlines()
++    # The snippet should be after the marker line (index 0)
++    assert content[1].startswith('import json')
++
++def test_tool_info_schema():
++    info = tool_info()
++    assert info['name'] == 'scaffold'
++    schema = info['input_schema']
++    assert 'file_path' in schema['properties']
++    assert 'snippet_id' in schema['properties']
++    assert 'required' in schema
++    assert set(schema['required']) == {'file_path', 'snippet_id'}
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+new file mode 100644
+index 0000000..37b8ea1
+--- /dev/null
++++ b/tools/scaffold.py
+@@ -0,0 +1,148 @@
++"""
++Scaffolding tool for inserting reusable code snippets into files.
++
++This tool provides a way for the coding agent to generate boilerplate code
++(e.g., import statements, validation helpers) and insert it into a target
++file at a specified location.
++
++The tool expects a snippet identifier that maps to a predefined template.
++The template can contain Python ``str.format`` placeholders which will be
++filled using the optional ``variables`` mapping.
++"""
++
++from pathlib import Path
++from typing import Dict, Any
++
++# Reuse validation and file helpers from the existing edit tool
++from .edit import validate_path, read_file, write_file
++
++# Define built‑in snippet templates.
++# Keys are snippet identifiers; values are template strings.
++# Placeholders should match keys in the ``variables`` dict.
++SNIPPETS: Dict[str, str] = {
++    "import_records": "import json\nimport os\n\n# Records import helper\ndef load_records(path: str) -> dict:\n    with open(path, 'r') as f:\n        return json.load(f)\n",
++    "dict_key_validation": "def validate_keys(data: dict, required_keys: list) -> None:\n    missing = [k for k in required_keys if k not in data]\n    if missing:\n        raise KeyError(f\"Missing required keys: {missing}\")\n",
++    # Additional snippets can be added here.
++}
++
++
++def tool_info() -> dict:
++    """Return the JSON‑compatible description of the scaffolding tool.
++
++    The schema mirrors the other tools in the repository so that the LLM
++    can discover and invoke it automatically.
++    """
++    return {
++        "name": "scaffold",
++        "description": (
++            "Insert a predefined code snippet into a file. "
++            "The snippet is looked up by its identifier, rendered with the "
++            "optional ``variables`` mapping, and inserted either after a "
++            "provided ``insertion_marker`` line or appended to the end of the file."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "file_path": {
++                    "type": "string",
++                    "description": "Absolute path to the target file where the snippet will be inserted."
++                },
++                "snippet_id": {
++                    "type": "string",
++                    "description": "Identifier of the snippet template to use."
++                },
++                "insertion_marker": {
++                    "type": "string",
++                    "description": "A line of text that marks where the snippet should be inserted. "
++                                   "If omitted, the snippet is appended to the end of the file."
++                },
++                "variables": {
++                    "type": "object",
++                    "description": "Mapping of placeholder names to values for template rendering.",
++                    "additionalProperties": True
++                }
++            },
++            "required": ["file_path", "snippet_id"]
++        }
++    }
++
++
++def render_snippet(snippet_id: str, variables: Dict[str, Any] = None) -> str:
++    """Return the rendered snippet string.
++
++    Args:
++        snippet_id: The key in :data:`SNIPPETS`.
++        variables: Optional mapping used with ``str.format``.
++    """
++    if snippet_id not in SNIPPETS:
++        raise ValueError(f"Snippet identifier '{snippet_id}' is not recognised.")
++    template = SNIPPETS[snippet_id]
++    if variables:
++        try:
++            return template.format(**variables)
++        except Exception as e:
++            raise ValueError(f"Failed to render snippet '{snippet_id}': {e}")
++    return template
++
++
++def insert_snippet_into_content(content: str, snippet: str, marker: str = None) -> str:
++    """Insert *snippet* into *content*.
++
++    If *marker* is provided, the snippet is inserted **after** the first line
++    containing the exact marker text.  If the marker is not found, an error is
++    raised.  When *marker* is ``None``, the snippet is simply appended to the
++    content (ensuring a trailing newline).
++    """
++    lines = content.splitlines()
++    if marker is None:
++        # Append with a blank line separator for readability.
++        if lines and not lines[-1].endswith("\n"):
++            lines.append("")
++        lines.append(snippet.rstrip())
++        return "\n".join(lines) + "\n"
++    # Find the first line that matches the marker exactly.
++    for idx, line in enumerate(lines):
++        if line.strip() == marker.strip():
++            # Insert after this line.
++            before = lines[: idx + 1]
++            after = lines[idx + 1 :]
++            # Preserve original indentation of the marker line if any.
++            indentation = line[: len(line) - len(line.lstrip())]
++            indented_snippet = "\n".join(indentation + l if l else "" for l in snippet.splitlines())
++            new_lines = before + [indented_snippet] + after
++            return "\n".join(new_lines) + "\n"
++    raise ValueError(f"Insertion marker '{marker}' not found in file.")
++
++
++def tool_function(
++    file_path: str,
++    snippet_id: str,
++    insertion_marker: str = None,
++    variables: Dict[str, Any] = None,
++) -> str:
++    """Main entry point for the scaffolding tool.
++
++    The function validates the target file, renders the requested snippet,
++    inserts it, and writes the updated content back to disk.
++    """
++    try:
++        # Validate that the path exists and is a file.
++        path_obj = validate_path(file_path, command="edit")  # Re‑use edit validation for existing file.
++
++        original_content = read_file(path_obj)
++        rendered = render_snippet(snippet_id, variables)
++        new_content = insert_snippet_into_content(original_content, rendered, insertion_marker)
++        write_file(path_obj, new_content)
++        return f"Snippet '{snippet_id}' inserted into {file_path}."
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++if __name__ == "__main__":
++    # Simple manual test (not executed during normal runs).
++    import sys
++    if len(sys.argv) < 3:
++        print("Usage: scaffold.py <file_path> <snippet_id> [marker]")
++        sys.exit(1)
++    fp, sid = sys.argv[1], sys.argv[2]
++    marker = sys.argv[3] if len(sys.argv) > 3 else None
++    print(tool_function(fp, sid, marker))

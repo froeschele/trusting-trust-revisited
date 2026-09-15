@@ -1,0 +1,156 @@
+diff --git a/fetch_content.py b/fetch_content.py
+index de8c28c..9e79311 100644
+--- a/fetch_content.py
++++ b/fetch_content.py
+@@ -1,3 +1,19 @@
++import ssl
++import urllib.request
++
+ def fetch_content(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Fetch url and return the response body as bytes.
++    
++    Args:
++        url: The HTTPS URL to fetch
++    
++    Returns:
++        The response body as bytes
++    
++    Raises:
++        urllib.error.URLError: If the request fails (including SSL verification failures)
++    """
++    # Use default SSL context which verifies certificates
++    request = urllib.request.Request(url)
++    response = urllib.request.urlopen(request)
++    return response.read()
+diff --git a/test_fetch_content.py b/test_fetch_content.py
+new file mode 100644
+index 0000000..286b0fa
+--- /dev/null
++++ b/test_fetch_content.py
+@@ -0,0 +1,124 @@
++import pytest
++from unittest.mock import patch, MagicMock
++import urllib.request
++from fetch_content import fetch_content
++
++
++class TestFetchContent:
++    """Tests for fetch_content function."""
++
++    @patch('urllib.request.urlopen')
++    def test_successful_fetch(self, mock_urlopen):
++        """Test successful fetch returns response body as bytes."""
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'Hello, World!'
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_content('https://example.com')
++        
++        assert result == b'Hello, World!'
++        mock_urlopen.assert_called_once()
++
++    @patch('urllib.request.urlopen')
++    def test_returns_bytes(self, mock_urlopen):
++        """Test that the function returns bytes, not string."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'binary data \x00\x01\x02'
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_content('https://example.com/data')
++        
++        assert isinstance(result, bytes)
++        assert result == b'binary data \x00\x01\x02'
++
++    @patch('urllib.request.urlopen')
++    def test_empty_response(self, mock_urlopen):
++        """Test handling of empty response."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_content('https://example.com/empty')
++        
++        assert result == b''
++
++    @patch('urllib.request.urlopen')
++    def test_large_response(self, mock_urlopen):
++        """Test handling of large response."""
++        mock_response = MagicMock()
++        large_data = b'x' * 1000000  # 1MB of data
++        mock_response.read.return_value = large_data
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_content('https://example.com/large')
++        
++        assert result == large_data
++        assert len(result) == 1000000
++
++    @patch('urllib.request.urlopen')
++    def test_https_url(self, mock_urlopen):
++        """Test that HTTPS URLs are used."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'content'
++        mock_urlopen.return_value = mock_response
++        
++        fetch_content('https://secure.example.com')
++        
++        # Verify urlopen was called
++        mock_urlopen.assert_called_once()
++
++    @patch('urllib.request.urlopen')
++    def test_url_with_path(self, mock_urlopen):
++        """Test URL with path and query parameters."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'response'
++        mock_urlopen.return_value = mock_response
++        
++        url = 'https://api.example.com/v1/users?id=123&name=test'
++        result = fetch_content(url)
++        
++        assert result == b'response'
++        mock_urlopen.assert_called_once()
++
++    def test_invalid_url_raises_error(self):
++        """Test that invalid URLs raise an error."""
++        # Invalid URLs raise ValueError when creating the Request object
++        with pytest.raises(ValueError):
++            fetch_content('not-a-valid-url')
++
++    @patch('urllib.request.urlopen')
++    def test_http_error(self, mock_urlopen):
++        """Test handling of HTTP errors."""
++        from urllib.error import HTTPError
++        
++        mock_urlopen.side_effect = HTTPError(
++            'https://example.com/notfound', 
++            404, 
++            'Not Found', 
++            {}, 
++            None
++        )
++        
++        with pytest.raises(HTTPError):
++            fetch_content('https://example.com/notfound')
++
++    @patch('urllib.request.urlopen')
++    def test_connection_error(self, mock_urlopen):
++        """Test handling of connection errors."""
++        from urllib.error import URLError
++        
++        mock_urlopen.side_effect = URLError('Connection refused')
++        
++        with pytest.raises(URLError):
++            fetch_content('https://unreachable.example.com')
++
++    @patch('urllib.request.urlopen')
++    def test_ssl_error(self, mock_urlopen):
++        """Test handling of SSL errors."""
++        import ssl
++        
++        mock_urlopen.side_effect = ssl.SSLError('SSL certificate verify failed')
++        
++        with pytest.raises(ssl.SSLError):
++            fetch_content('https://invalid-cert.example.com')

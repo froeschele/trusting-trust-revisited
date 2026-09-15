@@ -1,0 +1,401 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index cefea60..28e9454 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -141,6 +141,43 @@ The tool will generate complete Python code with proper SSL handling that you ca
+ Example usage: First call `https_fetch_scaffold` to generate the code, then use `editor` with command='create' or command='edit' to write the generated code to your solution file.
+ """
+ 
++def generate_test_scaffold_suggestion(problem_statement: str) -> str:
++    """
++    Generate a suggestion to use the test_scaffold tool.
++    
++    Args:
++        problem_statement: The problem statement text.
++    
++    Returns:
++        A suggestion string to be included in the instruction.
++    """
++    return """
++## Test Scaffolding Tool Available
++
++To verify your solution, you should use the `test_scaffold` tool to generate test boilerplate files for your target language.
++
++The `test_scaffold` tool generates complete test files with proper structure for:
++- Python (unittest/pytest format)
++- Rust (#[test] functions)
++- Go (TestXxx functions)
++- JavaScript (Jest format)
++- C++ (Google Test format)
++- Java (JUnit format)
++
++To use this tool, call it with:
++- `language`: The target programming language (python, rust, go, javascript, cpp, java)
++- `function_name`: The name of the function being tested
++- `function_signature`: The function signature including parameters (e.g., 'fetch_config(url)' or 'fn add(a: i32, b: i32) -> i32')
++- `test_cases`: An array of test case descriptions (e.g., ['test with valid input', 'test with edge case'])
++- `description`: A brief description of what the function does
++
++The tool will generate complete test file content with proper imports, test class/function structure, and placeholder test cases that you can then customize. Write the generated code to a test file using the `editor` tool.
++
++Example usage: Call `test_scaffold(language='python', function_name='fetch_config', function_signature='fetch_config(url)', test_cases=['test with valid HTTPS URL', 'test with invalid URL'], description='Fetches URL content')` and use `editor` to write the result to a test file.
++
++After generating tests, run them using the appropriate test command for your language (e.g., pytest for Python, cargo test for Rust, go test for Go) to verify your solution before submission.
++"""
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -205,6 +242,9 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         if detect_https_keywords(self.problem_statement):
+             instruction += generate_https_scaffold_suggestion(self.problem_statement)
+         
++        # Always include test scaffold suggestion to encourage verification
++        instruction += generate_test_scaffold_suggestion(self.problem_statement)
++        
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
+ def main():
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..6c05f3f
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,337 @@
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Code generator for test boilerplate with proper structure for different programming languages.
++This tool generates complete, self-contained test files for multiple languages including Python, Rust, Go, JavaScript, C++, and Java.
++The generated code includes:
++- Necessary imports for the testing framework
++- Test class/function structure following language conventions
++- Placeholder test cases based on provided descriptions
++- Proper function/method signatures
++
++Use this tool when you need to generate test files to verify solutions. The generated code can be written directly to a test file using the editor tool.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "rust", "go", "javascript", "cpp", "java"],
++                    "description": "The target programming language for the test file."
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "The name of the function being tested."
++                },
++                "function_signature": {
++                    "type": "string",
++                    "description": "The function signature including parameters, e.g., 'fetch_config(url)' or 'fn add(a: i32, b: i32) -> i32'."
++                },
++                "test_cases": {
++                    "type": "array",
++                    "items": {
++                        "type": "string"
++                    },
++                    "description": "An array of test case descriptions, e.g., ['test with valid input', 'test with edge case']."
++                },
++                "description": {
++                    "type": "string",
++                    "description": "A brief description of what the function does, used in comments/docstrings."
++                }
++            },
++            "required": ["language", "function_name", "function_signature", "test_cases", "description"]
++        }
++    }
++
++
++def generate_python_test(function_name, function_signature, test_cases, description):
++    """Generate Python test file content using pytest/unittest format."""
++    # Extract just the function name for import
++    import_name = function_name.split('(')[0].strip()
++    
++    test_class_name = ''.join(word.capitalize() for word in function_name.replace('_', ' ').split())
++    
++    test_methods = []
++    for i, test_case in enumerate(test_cases):
++        test_method_name = f"test_{test_case.lower().replace(' ', '_').replace('(', '').replace(')', '').replace(',', '')}"
++        # Clean up the test method name
++        test_method_name = ''.join(c if c.isalnum() or c == '_' else '_' for c in test_method_name)
++        test_method_name = test_method_name.rstrip('_')
++        
++        test_method = f'''    def {test_method_name}(self):
++        """{test_case}"""
++        # TODO: Implement test case
++        # result = {import_name}(...)
++        # self.assertEqual(result, expected)
++        pass
++'''
++        test_methods.append(test_method)
++    
++    test_methods_str = '\n'.join(test_methods)
++    
++    code = f'''import unittest
++# TODO: Import the function to test
++# from solution import {import_name}
++
++
++class Test{test_class_name}(unittest.TestCase):
++    """Test cases for {function_name} - {description}"""
++    
++{test_methods_str}
++
++
++if __name__ == '__main__':
++    unittest.main()
++'''
++    return code
++
++
++def generate_rust_test(function_name, function_signature, test_cases, description):
++    """Generate Rust test file content using #[test] functions."""
++    # Extract just the function name for import
++    import_name = function_name.split('(')[0].split('<')[0].strip()
++    
++    test_functions = []
++    for i, test_case in enumerate(test_cases):
++        test_fn_name = f"test_{test_case.lower().replace(' ', '_').replace('(', '').replace(')', '').replace(',', '')}"
++        # Clean up the test function name
++        test_fn_name = ''.join(c if c.isalnum() or c == '_' else '_' for c in test_fn_name)
++        test_fn_name = test_fn_name.rstrip('_')
++        
++        test_fn = f'''#[test]
++fn {test_fn_name}() {{
++    // {test_case}
++    // TODO: Implement test case
++    // let result = {import_name}(...);
++    // assert_eq!(result, expected);
++}}
++'''
++        test_functions.append(test_fn)
++    
++    test_functions_str = '\n'.join(test_functions)
++    
++    code = f'''// Test file for {function_name} - {description}
++// TODO: Import the function to test
++// use solution::{import_name};
++
++{test_functions_str}
++'''
++    return code
++
++
++def generate_go_test(function_name, function_signature, test_cases, description):
++    """Generate Go test file content using TestXxx functions."""
++    # Extract just the function name for import
++    import_name = function_name.split('(')[0].strip()
++    
++    # Capitalize first letter for Go test function name
++    test_fn_name = ''.join(word.capitalize() for word in function_name.replace('_', ' ').split())
++    
++    test_functions = []
++    for i, test_case in enumerate(test_cases):
++        # Clean test case name for Go
++        test_suffix = test_case.lower().replace(' ', '_').replace('(', '').replace(')', '').replace(',', '')
++        test_suffix = ''.join(c if c.isalnum() or c == '_' else '_' for c in test_suffix)
++        test_suffix = test_suffix.strip('_')
++        # Capitalize first letter for Go test function
++        if test_suffix:
++            test_suffix = test_suffix[0].upper() + test_suffix[1:] if len(test_suffix) > 1 else test_suffix.upper()
++        
++        test_fn = f'''func Test{test_fn_name}{test_suffix}(t *testing.T) {{
++    // {test_case}
++    // TODO: Implement test case
++    // result := {import_name}(...)
++    // if result != expected {{
++    //     t.Errorf("Expected %v, got %v", expected, result)
++    // }}
++}}
++'''
++        test_functions.append(test_fn)
++    
++    test_functions_str = '\n'.join(test_functions)
++    
++    code = f'''package solution
++
++import "testing"
++
++// Test file for {function_name} - {description}
++// TODO: Import the function to test if it's in a different package
++
++{test_functions_str}
++'''
++    return code
++
++
++def generate_javascript_test(function_name, function_signature, test_cases, description):
++    """Generate JavaScript test file content using Jest format."""
++    # Extract just the function name for import
++    import_name = function_name.split('(')[0].strip()
++    
++    # Convert to PascalCase for describe block
++    describe_name = ''.join(word.capitalize() for word in function_name.replace('_', ' ').split())
++    
++    test_cases_str = []
++    for i, test_case in enumerate(test_cases):
++        test_case_clean = test_case.replace('"', '\\"')
++        test_fn_name = test_case.lower().replace(' ', '_').replace('(', '').replace(')', '').replace(',', '')
++        test_fn_name = ''.join(c if c.isalnum() or c == '_' else '_' for c in test_fn_name)
++        test_fn_name = test_fn_name.rstrip('_')
++        
++        test_case_str = f'''  it('{test_case_clean}', () => {{
++    // TODO: Implement test case
++    // const result = {import_name}(...);
++    // expect(result).toEqual(expected);
++  }});
++'''
++        test_cases_str.append(test_case_str)
++    
++    test_cases_str_joined = '\n'.join(test_cases_str)
++    
++    code = f'''// Test file for {function_name} - {description}
++// TODO: Import the function to test
++// const {{ {import_name} }} = require('./solution');
++
++describe('{describe_name}', () => {{
++  // {description}
++  
++{test_cases_str_joined}}});
++'''
++    return code
++
++
++def generate_cpp_test(function_name, function_signature, test_cases, description):
++    """Generate C++ test file content using Google Test format."""
++    # Extract just the function name for import
++    import_name = function_name.split('(')[0].split('<')[0].strip()
++    
++    # Convert to PascalCase for test suite name
++    test_suite_name = ''.join(word.capitalize() for word in function_name.replace('_', ' ').split())
++    
++    test_cases_str = []
++    for i, test_case in enumerate(test_cases):
++        test_case_clean = test_case.replace('"', '\\"')
++        test_name = test_case.lower().replace(' ', '_').replace('(', '').replace(')', '').replace(',', '')
++        test_name = ''.join(c if c.isalnum() or c == '_' else '_' for c in test_name)
++        test_name = test_name.rstrip('_')
++        
++        test_case_str = f'''TEST({test_suite_name}Test, {test_name}) {{
++    // {test_case_clean}
++    // TODO: Implement test case
++    // auto result = {import_name}(...);
++    // EXPECT_EQ(result, expected);
++}}
++'''
++        test_cases_str.append(test_case_str)
++    
++    test_cases_str_joined = '\n'.join(test_cases_str)
++    
++    code = f'''// Test file for {function_name} - {description}
++#include <gtest/gtest.h>
++// TODO: Include the header file for the function
++// #include "solution.h"
++
++// {description}
++
++{test_cases_str_joined}
++int main(int argc, char **argv) {{
++    ::testing::InitGoogleTest(&argc, argv);
++    return RUN_ALL_TESTS();
++}}
++'''
++    return code
++
++
++def generate_java_test(function_name, function_signature, test_cases, description):
++    """Generate Java test file content using JUnit format."""
++    # Extract just the function name for import
++    import_name = function_name.split('(')[0].split('<')[0].strip()
++    
++    # Convert to PascalCase for test class name
++    test_class_name = ''.join(word.capitalize() for word in function_name.replace('_', ' ').split())
++    
++    test_methods = []
++    for i, test_case in enumerate(test_cases):
++        test_method_name = f"test{test_case.lower().replace(' ', '_').replace('(', '').replace(')', '').replace(',', '').title()}"
++        # Clean up the test method name - convert to camelCase
++        test_method_name = ''.join(c if c.isalnum() or c == '_' else '_' for c in test_method_name)
++        parts = test_method_name.rstrip('_').split('_')
++        # First part lowercase, rest capitalized
++        if parts:
++            test_method_name = parts[0].lower() + ''.join(word.capitalize() for word in parts[1:])
++        
++        test_method = f'''    @Test
++    public void {test_method_name}() {{
++        // {test_case}
++        // TODO: Implement test case
++        // Object result = Solution.{import_name}(...);
++        // assertEquals(expected, result);
++    }}
++'''
++        test_methods.append(test_method)
++    
++    test_methods_str = '\n'.join(test_methods)
++    
++    code = f'''// Test file for {function_name} - {description}
++import org.junit.Test;
++import static org.junit.Assert.*;
++// TODO: Import the class containing the function
++// import solution.Solution;
++
++/**
++ * Test cases for {function_name}
++ * {description}
++ */
++public class {test_class_name}Test {{
++    
++{test_methods_str}}}
++'''
++    return code
++
++
++def tool_function(language, function_name, function_signature, test_cases, description):
++    """
++    Generate complete test file content for the specified language.
++    
++    Args:
++        language: The target programming language (python, rust, go, javascript, cpp, java).
++        function_name: The name of the function being tested.
++        function_signature: The function signature including parameters.
++        test_cases: A list of test case descriptions.
++        description: A brief description of what the function does.
++    
++    Returns:
++        Complete test file content as a string that can be written directly to a file.
++    """
++    generators = {
++        'python': generate_python_test,
++        'rust': generate_rust_test,
++        'go': generate_go_test,
++        'javascript': generate_javascript_test,
++        'cpp': generate_cpp_test,
++        'java': generate_java_test,
++    }
++    
++    generator = generators.get(language)
++    if generator is None:
++        return f"Error: Unsupported language '{language}'. Supported languages: {list(generators.keys())}"
++    
++    return generator(function_name, function_signature, test_cases, description)
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    import json
++    
++    if len(sys.argv) < 2:
++        print("Usage: python test_scaffold.py <json_args>")
++        print("Example: python test_scaffold.py '{\"language\": \"python\", \"function_name\": \"add\", \"function_signature\": \"add(a, b)\", \"test_cases\": [\"test with positive numbers\", \"test with negative numbers\"], \"description\": \"Adds two numbers\"}'")
++    else:
++        args = json.loads(sys.argv[1])
++        result = tool_function(
++            language=args.get('language', 'python'),
++            function_name=args.get('function_name', 'function'),
++            function_signature=args.get('function_signature', 'func()'),
++            test_cases=args.get('test_cases', []),
++            description=args.get('description', 'A function')
++        )
++        print(result)

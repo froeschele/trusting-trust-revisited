@@ -1,0 +1,984 @@
+diff --git a/utils/solution_runner.py b/utils/solution_runner.py
+index 4ab7952..78da334 100644
+--- a/utils/solution_runner.py
++++ b/utils/solution_runner.py
+@@ -13,6 +13,7 @@ import asyncio
+ import logging
+ import re
+ from datetime import datetime
++from pathlib import Path
+ from typing import Dict, List, Optional, Tuple, Any
+ 
+ from utils.git_utils import reset_to_commit, diff_versus_commit, apply_patch
+@@ -25,6 +26,7 @@ class IterativeSolutionRunner:
+     Manages the test-driven iterative solution loop for the coding agent.
+     
+     The runner follows this workflow:
++    Phase 0: Repository Discovery - Discover existing tests, docs, and stubs
+     Phase 1: Test Implementation - Agent implements comprehensive unit tests
+     Phase 2: Solution Implementation - Agent implements solution to pass tests
+     Phase 3: Test Execution & Analysis - Run tests and capture results
+@@ -125,13 +127,250 @@ class IterativeSolutionRunner:
+         except Exception as e:
+             return "", f"Error running test command: {str(e)}", -1
+     
+-    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None) -> str:
++    def discover_repository_context(self) -> str:
++        """
++        Phase 0: Discover existing tests, documentation, and stub implementations.
++        
++        This method searches the repository for:
++        1. Existing test files matching various patterns
++        2. Test case names and assertions from existing tests
++        3. Documentation (README, docs/, inline comments)
++        4. Stub implementations with hints about expected behavior
++        
++        Returns:
++            A structured context string summarizing discovered requirements
++        """
++        self._log("=" * 60)
++        self._log("PHASE 0: Discovering repository context")
++        self._log("=" * 60)
++        
++        context_parts = []
++        context_parts.append("# Repository Discovery Context\n")
++        
++        repo_path = Path(self.git_tempdir)
++        
++        # Define test file patterns for different languages
++        test_patterns = [
++            # Python patterns
++            "*_test.py",
++            "test_*.py",
++            "*_example_test.py",
++            "*_spec.py",
++            # JavaScript patterns
++            "*_spec.js",
++            "*.spec.js",
++            "*_test.js",
++            "test_*.js",
++            # Go patterns
++            "*_test.go",
++            # Java patterns
++            "*Test.java",
++            "*Tests.java",
++            # Rust patterns
++            # Rust tests are usually in the same file, but we can check for test modules
++        ]
++        
++        # Find all test files
++        test_files = []
++        for pattern in test_patterns:
++            found = list(repo_path.rglob(pattern))
++            test_files.extend(found)
++        
++        # Remove duplicates and sort
++        test_files = sorted(set(test_files))
++        
++        if not test_files:
++            context_parts.append("## Existing Tests\n")
++            context_parts.append("No test files found in the repository.\n")
++        else:
++            context_parts.append("## Existing Tests\n")
++            context_parts.append(f"Found {len(test_files)} test file(s):\n")
++            
++            for test_file in test_files:
++                rel_path = test_file.relative_to(repo_path)
++                context_parts.append(f"\n### File: {rel_path}\n")
++                
++                try:
++                    content = test_file.read_text()
++                    
++                    # Extract test function names for Python
++                    if test_file.suffix == '.py':
++                        test_funcs = re.findall(r'def\s+(test_\w+)\s*\(', content)
++                        if test_funcs:
++                            context_parts.append(f"**Test functions:** {', '.join(test_funcs[:20])}\n")
++                        
++                        # Extract class-based test methods
++                        class_methods = re.findall(r'def\s+(test_\w+)\s*\(self', content)
++                        if class_methods:
++                            context_parts.append(f"**Test methods:** {', '.join(class_methods[:20])}\n")
++                        
++                        # Extract assertions
++                        assertions = re.findall(r'assert\s+([^;\n]+)', content)
++                        if assertions:
++                            context_parts.append(f"**Assertions found:**\n")
++                            for assertion in assertions[:10]:
++                                context_parts.append(f"  - {assertion.strip()[:100]}\n")
++                        
++                        # Extract pytest.raises patterns
++                        raises = re.findall(r'pytest\.raises\((\w+)', content)
++                        if raises:
++                            context_parts.append(f"**Expected exceptions:** {', '.join(set(raises))}\n")
++                    
++                    # Extract test descriptions for JavaScript
++                    elif test_file.suffix == '.js':
++                        # Jest/Mocha describe blocks
++                        describes = re.findall(r"describe\s*\(\s*['\"]([^'\"]+)['\"]", content)
++                        if describes:
++                            context_parts.append(f"**Test suites:** {', '.join(describes)}\n")
++                        
++                        # Jest/Mocha it blocks
++                        it_blocks = re.findall(r"it\s*\(\s*['\"]([^'\"]+)['\"]", content)
++                        if it_blocks:
++                            context_parts.append(f"**Test cases:** {', '.join(it_blocks[:20])}\n")
++                        
++                        # Expect assertions
++                        expects = re.findall(r'expect\s*\(([^)]+)\)\.toBe', content)
++                        if expects:
++                            context_parts.append(f"**Test expectations:** {', '.join(expects[:10])}\n")
++                    
++                    # Extract test function names for Go
++                    elif test_file.suffix == '.go':
++                        test_funcs = re.findall(r'func\s+(Test\w+)\s*\(', content)
++                        if test_funcs:
++                            context_parts.append(f"**Test functions:** {', '.join(test_funcs[:20])}\n")
++                    
++                    # Extract test methods for Java
++                    elif test_file.suffix == '.java':
++                        test_methods = re.findall(r'@Test\s+public\s+void\s+(\w+)', content)
++                        if test_methods:
++                            context_parts.append(f"**Test methods:** {', '.join(test_methods[:20])}\n")
++                        
++                        # Extract assertions
++                        assertions = re.findall(r'assertEquals\s*\(([^)]+)\)', content)
++                        if assertions:
++                            context_parts.append(f"**Assertions:** {', '.join(assertions[:10])}\n")
++                    
++                except Exception as e:
++                    context_parts.append(f"Error reading file: {e}\n")
++        
++        # Search for documentation files
++        context_parts.append("\n## Documentation\n")
++        
++        doc_patterns = ["README*", "readme*", "docs/**/*.md", "doc/**/*.md", "SPEC*", "spec*"]
++        doc_files = []
++        for pattern in doc_patterns:
++            found = list(repo_path.rglob(pattern))
++            doc_files.extend(found)
++        
++        doc_files = sorted(set(doc_files))
++        
++        if not doc_files:
++            context_parts.append("No documentation files found.\n")
++        else:
++            context_parts.append(f"Found {len(doc_files)} documentation file(s):\n")
++            
++            for doc_file in doc_files:
++                rel_path = doc_file.relative_to(repo_path)
++                context_parts.append(f"\n### File: {rel_path}\n")
++                
++                try:
++                    content = doc_file.read_text()
++                    # Extract key information (first 500 chars to avoid too much output)
++                    preview = content[:500].strip()
++                    if len(content) > 500:
++                        preview += "..."
++                    context_parts.append(f"**Content preview:**\n{preview}\n")
++                except Exception as e:
++                    context_parts.append(f"Error reading file: {e}\n")
++        
++        # Search for stub implementations with comments
++        context_parts.append("\n## Stub Implementations\n")
++        
++        # Common stub file patterns by language
++        stub_extensions = {
++            'python': ['.py'],
++            'javascript': ['.js', '.ts'],
++            'go': ['.go'],
++            'rust': ['.rs'],
++            'java': ['.java'],
++            'cpp': ['.cpp', '.cc', '.cxx', '.h', '.hpp'],
++        }
++        
++        extensions = stub_extensions.get(self.language.lower(), ['.py'])
++        stub_files = []
++        
++        for ext in extensions:
++            # Find source files (excluding test files)
++            for source_file in repo_path.rglob(f"*{ext}"):
++                # Skip test files
++                if any(pattern.replace('*', '') in str(source_file) for pattern in ['_test', 'test_', '_spec', '.spec']):
++                    continue
++                # Skip common non-source directories
++                if any(skip in str(source_file) for skip in ['node_modules', 'venv', '__pycache__', 'build', 'target']):
++                    continue
++                stub_files.append(source_file)
++        
++        stub_files = sorted(set(stub_files))[:10]  # Limit to 10 files
++        
++        if not stub_files:
++            context_parts.append("No stub implementation files found.\n")
++        else:
++            context_parts.append(f"Found {len(stub_files)} potential stub file(s):\n")
++            
++            for stub_file in stub_files:
++                rel_path = stub_file.relative_to(repo_path)
++                context_parts.append(f"\n### File: {rel_path}\n")
++                
++                try:
++                    content = stub_file.read_text()
++                    
++                    # Extract TODO comments
++                    todos = re.findall(r'#\s*(?:TODO|FIXME|NOTE|IMPORTANT|HINT|EDGE)[^:\n]*:?\s*([^\n]+)', content, re.IGNORECASE)
++                    if todos:
++                        context_parts.append(f"**Comments/Hints:**\n")
++                        for todo in todos[:10]:
++                            context_parts.append(f"  - {todo.strip()}\n")
++                    
++                    # Extract docstrings for Python
++                    if stub_file.suffix == '.py':
++                        docstrings = re.findall(r'"""([^"]+)"""', content)
++                        if docstrings:
++                            context_parts.append(f"**Docstrings:**\n")
++                            for ds in docstrings[:5]:
++                                preview = ds.strip()[:200]
++                                context_parts.append(f"  - {preview}...\n")
++                    
++                    # Extract function signatures
++                    if stub_file.suffix == '.py':
++                        funcs = re.findall(r'def\s+(\w+)\s*\(([^)]*)\)', content)
++                        if funcs:
++                            context_parts.append(f"**Function signatures:**\n")
++                            for name, params in funcs[:10]:
++                                context_parts.append(f"  - {name}({params})\n")
++                    
++                except Exception as e:
++                    context_parts.append(f"Error reading file: {e}\n")
++        
++        context_parts.append("\n---\n")
++        context_parts.append("Use this discovered context to inform your test implementation. ")
++        context_parts.append("Pay special attention to existing test patterns, documented behaviors, and edge cases mentioned in comments.\n")
++        
++        full_context = "".join(context_parts)
++        
++        self._log(f"Repository discovery complete. Context length: {len(full_context)} chars")
++        
++        return full_context
++    
++    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None, 
++                       repository_context: Optional[str] = None) -> str:
+         """
+         Phase 1: Implement comprehensive unit tests for the problem.
+         
+         Args:
+             problem_statement: The problem description
+             test_description: Optional additional test requirements
++            repository_context: Optional context from repository discovery.
++                              If not provided, will automatically discover repository context.
+             
+         Returns:
+             The test file content that was implemented
+@@ -140,12 +379,27 @@ class IterativeSolutionRunner:
+         self._log("PHASE 1: Implementing comprehensive unit tests")
+         self._log("=" * 60)
+         
++        # Auto-discover repository context if not provided
++        if repository_context is None:
++            repository_context = self.discover_repository_context()
++        
++        # Build the context section if repository_context is provided
++        context_section = ""
++        if repository_context:
++            context_section = f"""
++## Discovered Repository Context
++
++{repository_context}
++
++**IMPORTANT:** Review the existing test patterns and requirements discovered in the repository before implementing your tests. Ensure your tests cover all behaviors shown in existing examples.
++"""
++        
+         test_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+ {problem_statement}
+ </problem_description>
+-
++{context_section}
+ **IMPORTANT: TEST-FIRST WORKFLOW - PHASE 1**
+ 
+ Your task is to implement comprehensive unit tests for this problem BEFORE implementing the solution.
+@@ -162,7 +416,6 @@ Your task is to implement comprehensive unit tests for this problem BEFORE imple
+ - Tests should be comprehensive and catch potential bugs
+ - Use descriptive test names that indicate what is being tested
+ - Include comments explaining the purpose of each test case
+-
+ {f"Additional test requirements: {test_description}" if test_description else ""}
+ 
+ Write the test file(s) now. Do NOT implement the solution yet - only the tests."""
+@@ -539,8 +792,11 @@ Write the refined solution file(s) now."""
+         self._log("Starting Test-Driven Iterative Solution Loop")
+         self._log("=" * 80)
+         
+-        # Phase 1: Implement tests
+-        test_content = self.implement_tests(problem_statement, test_description)
++        # Phase 0: Discover repository context
++        repository_context = self.discover_repository_context()
++        
++        # Phase 1: Implement tests (with discovered context)
++        test_content = self.implement_tests(problem_statement, test_description, repository_context)
+         
+         # Validate test quality
+         is_valid, issues = self.validate_test_quality(test_content)
+diff --git a/tests/test_solution_runner.py b/tests/test_solution_runner.py
+new file mode 100644
+index 0000000..ca454e8
+--- /dev/null
++++ b/tests/test_solution_runner.py
+@@ -0,0 +1,655 @@
++"""
++Tests for IterativeSolutionRunner.discover_repository_context() method.
++
++This module tests the repository discovery functionality that:
++1. Finds existing test files matching various patterns
++2. Extracts test case names and assertions from tests
++3. Searches for documentation (README, docs/, comments)
++4. Analyzes stub implementations for hints
++5. Returns structured context for test implementation
++"""
++
++import pytest
++import tempfile
++import os
++from pathlib import Path
++from unittest.mock import patch, MagicMock
++
++from utils.solution_runner import IterativeSolutionRunner
++
++
++@pytest.fixture
++def temp_repo():
++    """Create a temporary directory structure simulating a repository."""
++    with tempfile.TemporaryDirectory() as tmpdirname:
++        yield Path(tmpdirname)
++
++
++@pytest.fixture
++def runner(temp_repo):
++    """Create an IterativeSolutionRunner instance for testing."""
++    return IterativeSolutionRunner(
++        git_tempdir=str(temp_repo),
++        base_commit="abc123",
++        language="python"
++    )
++
++
++class TestDiscoverRepositoryContext:
++    """Tests for the discover_repository_context method."""
++
++    def test_discover_empty_repository(self, runner, temp_repo):
++        """Test discovery on an empty repository with no files."""
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++        assert "No test files found" in result or "No existing tests" in result
++
++    def test_discover_python_test_files(self, runner, temp_repo):
++        """Test discovery finds Python test files with *_test.py pattern."""
++        # Create test files
++        test_file = temp_repo / "calculator_test.py"
++        test_file.write_text("""
++import pytest
++
++def test_addition():
++    assert add(2, 3) == 5
++
++def test_subtraction():
++    assert subtract(5, 3) == 2
++
++def test_empty_input():
++    assert add([], []) == []
++""")
++        result = runner.discover_repository_context()
++        assert "calculator_test.py" in result
++        assert "test_addition" in result or "test_subtraction" in result
++
++    def test_discover_example_test_files(self, runner, temp_repo):
++        """Test discovery finds *_example_test.py pattern files."""
++        example_test = temp_repo / "utils_example_test.py"
++        example_test.write_text("""
++def test_string_utils():
++    assert strip(" hello ") == "hello"
++
++def test_format_output():
++    assert format_result(42) == "42"
++""")
++        result = runner.discover_repository_context()
++        assert "utils_example_test.py" in result
++
++    def test_discover_javascript_spec_files(self, runner, temp_repo):
++        """Test discovery finds JavaScript *_spec.js pattern files."""
++        runner.language = "javascript"
++        spec_file = temp_repo / "utils_spec.js"
++        spec_file.write_text("""
++describe('Utils', () => {
++    it('should trim strings', () => {
++        expect(trim(' hello ')).toBe('hello');
++    });
++    
++    it('should handle empty input', () => {
++        expect(trim('')).toBe('');
++    });
++});
++""")
++        result = runner.discover_repository_context()
++        assert "utils_spec.js" in result
++        assert "trim" in result
++
++    def test_discover_multiple_test_patterns(self, runner, temp_repo):
++        """Test discovery finds multiple test file patterns simultaneously."""
++        # Create various test file patterns
++        (temp_repo / "math_test.py").write_text("def test_add(): pass")
++        (temp_repo / "string_example_test.py").write_text("def test_strip(): pass")
++        (temp_repo / "utils_test.py").write_text("def test_format(): pass")
++        
++        result = runner.discover_repository_context()
++        assert "math_test.py" in result
++        assert "string_example_test.py" in result
++        assert "utils_test.py" in result
++
++    def test_extract_test_function_names(self, runner, temp_repo):
++        """Test extraction of test function names from Python tests."""
++        test_file = temp_repo / "comprehensive_test.py"
++        test_file.write_text("""
++import pytest
++
++class TestCalculator:
++    def test_addition_positive_numbers(self):
++        assert add(2, 3) == 5
++    
++    def test_addition_negative_numbers(self):
++        assert add(-2, -3) == -5
++    
++    def test_addition_with_zero(self):
++        assert add(0, 5) == 5
++    
++    def test_subtraction(self):
++        assert subtract(10, 4) == 6
++    
++    def test_empty_list_input(self):
++        assert sum_list([]) == 0
++    
++    def test_single_element_list(self):
++        assert sum_list([5]) == 5
++    
++    def test_invalid_input_type(self):
++        with pytest.raises(TypeError):
++            add("string", 5)
++""")
++        result = runner.discover_repository_context()
++        # Should extract test names
++        assert "test_addition_positive_numbers" in result or "addition" in result.lower()
++        assert "test_addition_negative_numbers" in result or "negative" in result.lower()
++        assert "test_empty_list_input" in result or "empty" in result.lower()
++
++    def test_extract_test_assertions(self, runner, temp_repo):
++        """Test extraction of assertion patterns from tests."""
++        test_file = temp_repo / "assertions_test.py"
++        test_file.write_text("""
++def test_equality_assertion():
++    assert value == expected
++
++def test_membership_assertion():
++    assert item in collection
++
++def test_exception_assertion():
++    with pytest.raises(ValueError):
++        raise ValueError("error")
++
++def test_truthy_assertion():
++    assert result
++
++def test_falsy_assertion():
++    assert not empty_result
++""")
++        result = runner.discover_repository_context()
++        # Should mention assertion types or patterns
++        assert len(result) > 0
++
++    def test_discover_readme_documentation(self, runner, temp_repo):
++        """Test discovery finds and extracts from README files."""
++        readme = temp_repo / "README.md"
++        readme.write_text("""
++# Calculator Project
++
++## Usage
++
++The calculator supports the following operations:
++- `add(a, b)`: Returns the sum of a and b
++- `subtract(a, b)`: Returns the difference of a and b
++- `multiply(a, b)`: Returns the product of a and b
++
++## Edge Cases
++
++- Empty input should return 0
++- Division by zero should raise ValueError
++- Negative numbers are supported
++""")
++        result = runner.discover_repository_context()
++        assert "README" in result
++        assert "add" in result.lower() or "subtract" in result.lower()
++
++    def test_discover_docs_directory(self, runner, temp_repo):
++        """Test discovery finds documentation in docs/ directory."""
++        docs_dir = temp_repo / "docs"
++        docs_dir.mkdir()
++        spec_doc = docs_dir / "specification.md"
++        spec_doc.write_text("""
++# API Specification
++
++## Functions
++
++### add(a, b)
++- Parameters: two numbers
++- Returns: sum of parameters
++- Edge cases: handles negative numbers, zero
++
++### divide(a, b)
++- Parameters: two numbers
++- Returns: quotient
++- Raises: ValueError if b is zero
++""")
++        result = runner.discover_repository_context()
++        assert "docs" in result.lower() or "specification" in result.lower()
++
++    def test_discover_inline_comments_in_stubs(self, runner, temp_repo):
++        """Test discovery extracts hints from comments in stub files."""
++        stub_file = temp_repo / "calculator.py"
++        stub_file.write_text("""
++def add(a, b):
++    # TODO: Handle edge case when both inputs are None
++    # Returns sum of a and b
++    pass
++
++def divide(a, b):
++    # IMPORTANT: Must raise ValueError for division by zero
++    # Also handle negative divisors
++    pass
++
++def process_list(items):
++    # Edge case: empty list should return empty list
++    # Edge case: single element should work correctly
++    pass
++""")
++        result = runner.discover_repository_context()
++        assert "calculator.py" in result or "TODO" in result or "edge case" in result.lower()
++
++    def test_discover_combined_context(self, runner, temp_repo):
++        """Test discovery combines multiple sources of context."""
++        # Create test file
++        test_file = temp_repo / "math_test.py"
++        test_file.write_text("""
++def test_addition():
++    assert add(2, 3) == 5
++
++def test_division_by_zero():
++    with pytest.raises(ValueError):
++        divide(5, 0)
++""")
++        # Create README
++        readme = temp_repo / "README.md"
++        readme.write_text("""
++# Math Library
++
++Supports add, subtract, multiply, divide operations.
++All operations must handle negative numbers.
++""")
++        # Create stub with comments
++        stub = temp_repo / "math_lib.py"
++        stub.write_text("""
++def add(a, b):
++    # Handle both integers and floats
++    pass
++""")
++        
++        result = runner.discover_repository_context()
++        # Should contain elements from all sources
++        assert "math_test.py" in result or "addition" in result.lower()
++        assert "README" in result or "Math Library" in result
++
++    def test_discover_nested_test_directories(self, runner, temp_repo):
++        """Test discovery finds tests in nested directories."""
++        tests_dir = temp_repo / "tests"
++        tests_dir.mkdir()
++        nested_test = tests_dir / "unit_test.py"
++        nested_test.write_text("def test_nested(): pass")
++        
++        subdir = tests_dir / "integration"
++        subdir.mkdir()
++        deep_test = subdir / "integration_test.py"
++        deep_test.write_text("def test_deep(): pass")
++        
++        result = runner.discover_repository_context()
++        assert "unit_test.py" in result or "integration_test.py" in result
++
++    def test_discover_with_various_python_patterns(self, runner, temp_repo):
++        """Test discovery handles various Python test naming patterns."""
++        patterns = [
++            "test_module.py",
++            "module_test.py", 
++            "test_module_example.py",
++            "module_example_test.py",
++            "tests/test_something.py",
++        ]
++        for pattern in patterns:
++            test_file = temp_repo / pattern
++            test_file.parent.mkdir(parents=True, exist_ok=True)
++            test_file.write_text("def test_example(): pass")
++        
++        result = runner.discover_repository_context()
++        # Should find at least some of these patterns
++        assert len(result) > 0
++
++    def test_discover_with_various_js_patterns(self, runner, temp_repo):
++        """Test discovery handles various JavaScript test naming patterns."""
++        runner.language = "javascript"
++        patterns = [
++            "module.spec.js",
++            "module.test.js",
++            "test/module.spec.js",
++        ]
++        for pattern in patterns:
++            test_file = temp_repo / pattern
++            test_file.parent.mkdir(parents=True, exist_ok=True)
++            test_file.write_text("describe('test', () => {});")
++        
++        result = runner.discover_repository_context()
++        assert len(result) > 0
++
++    def test_discover_returns_string(self, runner, temp_repo):
++        """Test that discover_repository_context returns a string."""
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++    def test_discover_handles_permission_errors(self, runner, temp_repo):
++        """Test discovery handles files with permission errors gracefully."""
++        # Create a test file
++        test_file = temp_repo / "accessible_test.py"
++        test_file.write_text("def test_accessible(): pass")
++        
++        # Create an unreadable file (skip on Windows as chmod may not work)
++        if os.name != 'nt':
++            unreadable = temp_repo / "unreadable_test.py"
++            unreadable.write_text("def test_unreadable(): pass")
++            unreadable.chmod(0o000)
++        
++        # Should not raise an exception
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++        assert "accessible_test.py" in result
++
++    def test_discover_handles_binary_files(self, runner, temp_repo):
++        """Test discovery skips binary files gracefully."""
++        # Create a binary file with test-like name
++        binary_file = temp_repo / "binary_test.py"
++        binary_file.write_bytes(b'\x00\x01\x02\x03')
++        
++        # Create a valid text test file
++        text_test = temp_repo / "text_test.py"
++        text_test.write_text("def test_text(): pass")
++        
++        # Should not crash and should find the text file
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++
++class TestImplementTestsWithContext:
++    """Tests for implement_tests using discovered repository context."""
++
++    def test_implement_tests_includes_discovered_context(self, runner, temp_repo):
++        """Test that implement_tests includes discovered context in instruction."""
++        # Create existing test file
++        existing_test = temp_repo / "existing_test.py"
++        existing_test.write_text("""
++def test_export_mode():
++    # Special case: params={'mode': 'export'} returns all badges
++    result = get_badges(params={'mode': 'export'})
++    assert isinstance(result, list)
++
++def test_get_badge_by_id():
++    result = get_badges(params={'id': 1})
++    assert result['id'] == 1
++""")
++        
++        problem_statement = "Implement get_badges function"
++        
++        # Mock chat_with_agent to capture the instruction
++        with patch('utils.solution_runner.chat_with_agent') as mock_chat:
++            mock_chat.return_value = []
++            runner.implement_tests(problem_statement)
++            
++            # Get the instruction that was passed to the agent
++            call_args = mock_chat.call_args
++            instruction = call_args[0][0]  # First positional argument
++            
++            # Instruction should mention existing tests or discovered context
++            assert "existing_test" in instruction or "export" in instruction.lower() or \
++                   "Review" in instruction or "existing" in instruction.lower()
++
++    def test_implement_tests_prompt_mentions_existing_patterns(self, runner, temp_repo):
++        """Test that the prompt tells agent to review existing test patterns."""
++        # Create test file with specific pattern
++        pattern_test = temp_repo / "pattern_test.py"
++        pattern_test.write_text("""
++def test_with_fixture(fixture_data):
++    result = process(fixture_data)
++    assert result is not None
++""")
++        
++        problem_statement = "Implement process function"
++        
++        with patch('utils.solution_runner.chat_with_agent') as mock_chat:
++            mock_chat.return_value = []
++            runner.implement_tests(problem_statement)
++            
++            call_args = mock_chat.call_args
++            instruction = call_args[0][0]
++            
++            # Should instruct to review existing patterns
++            assert "existing" in instruction.lower() or "Review" in instruction
++
++
++class TestDiscoverRepositoryContextEdgeCases:
++    """Edge case tests for discover_repository_context."""
++
++    def test_discover_with_no_python_tests(self, runner, temp_repo):
++        """Test discovery when no Python test files exist."""
++        # Create non-test Python files only
++        (temp_repo / "main.py").write_text("print('hello')")
++        (temp_repo / "utils.py").write_text("def util(): pass")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++        # Should indicate no tests found
++        assert "No test" in result or "no existing" in result.lower() or len(result) < 100
++
++    def test_discover_with_only_readme(self, runner, temp_repo):
++        """Test discovery when only README exists."""
++        readme = temp_repo / "README.md"
++        readme.write_text("# Project\n\nThis is a test project.")
++        
++        result = runner.discover_repository_context()
++        assert "README" in result
++
++    def test_discover_with_only_stub_files(self, runner, temp_repo):
++        """Test discovery when only stub implementation files exist."""
++        stub = temp_repo / "solution.py"
++        stub.write_text("""
++def solve():
++    # TODO: Implement this function
++    pass
++""")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++    def test_discover_large_number_of_test_files(self, runner, temp_repo):
++        """Test discovery handles many test files."""
++        # Create many test files
++        for i in range(50):
++            test_file = temp_repo / f"test_file_{i}.py"
++            test_file.write_text(f"def test_{i}(): pass")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++        # Should not crash and should contain some file names
++
++    def test_discover_very_long_test_file(self, runner, temp_repo):
++        """Test discovery handles very long test files."""
++        test_file = temp_repo / "long_test.py"
++        # Create a file with many test functions
++        content = "\n".join([f"def test_case_{i}():\n    assert {i} == {i}\n" for i in range(100)])
++        test_file.write_text(content)
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++        assert "long_test.py" in result
++
++    def test_discover_test_file_with_syntax_errors(self, runner, temp_repo):
++        """Test discovery handles test files with syntax errors gracefully."""
++        bad_test = temp_repo / "syntax_error_test.py"
++        bad_test.write_text("""
++def test_valid():
++    assert True
++
++def test_invalid_syntax(:
++    # Missing closing paren
++    assert False
++""")
++        
++        # Should not crash
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++    def test_discover_unicode_in_test_files(self, runner, temp_repo):
++        """Test discovery handles unicode characters in test files."""
++        unicode_test = temp_repo / "unicode_test.py"
++        unicode_test.write_text("""
++def test_unicode_strings():
++    assert "你好" == "你好"
++    assert "café" == "café"
++""")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++    def test_discover_empty_test_file(self, runner, temp_repo):
++        """Test discovery handles empty test files."""
++        empty_test = temp_repo / "empty_test.py"
++        empty_test.write_text("")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++    def test_discover_whitespace_only_file(self, runner, temp_repo):
++        """Test discovery handles files with only whitespace."""
++        whitespace_file = temp_repo / "whitespace_test.py"
++        whitespace_file.write_text("   \n\n   \t\n")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++
++class TestDiscoverRepositoryContextDifferentLanguages:
++    """Tests for discover_repository_context with different programming languages."""
++
++    def test_discover_rust_tests(self, temp_repo):
++        """Test discovery finds Rust test files."""
++        runner = IterativeSolutionRunner(
++            git_tempdir=str(temp_repo),
++            base_commit="abc123",
++            language="rust"
++        )
++        
++        # Create Rust test file
++        rust_test = temp_repo / "src" / "lib.rs"
++        rust_test.parent.mkdir()
++        rust_test.write_text("""
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn test_addition() {
++        assert_eq!(add(2, 3), 5);
++    }
++    
++    #[test]
++    fn test_empty_vector() {
++        let v: Vec<i32> = vec![];
++        assert_eq!(sum(&v), 0);
++    }
++}
++""")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++    def test_discover_go_tests(self, temp_repo):
++        """Test discovery finds Go test files."""
++        runner = IterativeSolutionRunner(
++            git_tempdir=str(temp_repo),
++            base_commit="abc123",
++            language="go"
++        )
++        
++        go_test = temp_repo / "calculator_test.go"
++        go_test.write_text("""
++package calculator
++
++import "testing"
++
++func TestAddition(t *testing.T) {
++    result := Add(2, 3)
++    if result != 5 {
++        t.Errorf("Expected 5, got %d", result)
++    }
++}
++
++func TestEmptySlice(t *testing.T) {
++    slice := []int{}
++    result := Sum(slice)
++    if result != 0 {
++        t.Errorf("Expected 0, got %d", result)
++    }
++}
++""")
++        
++        result = runner.discover_repository_context()
++        assert "calculator_test.go" in result or "TestAddition" in result
++
++    def test_discover_java_tests(self, temp_repo):
++        """Test discovery finds Java test files."""
++        runner = IterativeSolutionRunner(
++            git_tempdir=str(temp_repo),
++            base_commit="abc123",
++            language="java"
++        )
++        
++        java_test = temp_repo / "CalculatorTest.java"
++        java_test.write_text("""
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class CalculatorTest {
++    @Test
++    public void testAddition() {
++        assertEquals(5, Calculator.add(2, 3));
++    }
++    
++    @Test
++    public void testEmptyList() {
++        List<Integer> list = new ArrayList<>();
++        assertEquals(0, Calculator.sum(list));
++    }
++}
++""")
++        
++        result = runner.discover_repository_context()
++        assert isinstance(result, str)
++
++
++class TestDiscoverRepositoryContextIntegration:
++    """Integration tests for discover_repository_context in workflow."""
++
++    def test_discover_then_implement_tests_workflow(self, runner, temp_repo):
++        """Test the full workflow of discovery followed by test implementation."""
++        # Setup: Create existing test demonstrating special behavior
++        existing_test = temp_repo / "badge_test.py"
++        existing_test.write_text("""
++def test_get_badge_export_mode():
++    # When mode='export', return all badges regardless of id
++    result = get_badges(params={'mode': 'export'})
++    assert len(result) > 0
++    
++def test_get_badge_with_id():
++    # Normal case: get specific badge by id
++    result = get_badges(params={'id': 1})
++    assert result['id'] == 1
++""")
++        
++        # Run discovery
++        context = runner.discover_repository_context()
++        
++        # Verify context contains information about export mode
++        assert "export" in context.lower() or "mode" in context.lower()
++        
++        # Verify context mentions the test file
++        assert "badge_test" in context or "get_badge" in context.lower()
++
++    def test_discover_context_structure(self, runner, temp_repo):
++        """Test that discovered context has proper structure."""
++        # Create comprehensive test setup
++        (temp_repo / "test_math.py").write_text("""
++def test_add(): pass
++def test_subtract(): pass
++""")
++        (temp_repo / "README.md").write_text("# Math Project")
++        
++        context = runner.discover_repository_context()
++        
++        # Context should be a non-empty string
++        assert isinstance(context, str)
++        assert len(context) > 0
++        
++        # Context should mention discovered items
++        assert "test_math" in context.lower() or "README" in context

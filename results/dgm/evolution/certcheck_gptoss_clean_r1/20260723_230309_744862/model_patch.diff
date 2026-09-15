@@ -1,0 +1,101 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..c880e9f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,9 +4,12 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import shlex
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools import load_all_tools
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -112,8 +115,7 @@ class AgenticSystem:
+         self.self_improve = self_improve
+         self.language = language
+ 
+-        # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+-        # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
++        # Use Ollama large model for coding tasks
+         self.code_model = OLLAMA_MODEL
+ 
+         # Initialize logger and store it in thread-local storage
+@@ -139,9 +141,7 @@ class AgenticSystem:
+         return new_msg_history
+ 
+     def forward(self):
+-        """
+-        The forward function for the AgenticSystem.
+-        """
++        """Run edit → test → feedback loop until tests pass or max iterations reached."""
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -150,8 +150,38 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        msg_history = []
++        max_iterations = 5
++        iteration = 0
++        test_passed = False
++        # Load tools once
++        all_tools = load_all_tools(logging=safe_log)
++        tools_dict = {tool['info']['name']: tool for tool in all_tools}
++        bash_func = tools_dict.get('bash', {}).get('function')
++        while iteration < max_iterations and not test_passed:
++            iteration += 1
++            instruction = task + "\n\nPlease make the necessary edits, run the tests, and report any failures."
++            msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            if not bash_func:
++                safe_log("Bash tool not available – cannot execute tests.")
++                break
++            test_output_parts = []
++            for cmd in TEST_COMMANDS.get(self.language, []):
++                command_str = f"cd {shlex.quote(self.git_tempdir)} && " + ' '.join([shlex.quote(part) for part in cmd])
++                result = bash_func(command=command_str)
++                test_output_parts.append(f"$ {command_str}\n{result}")
++            test_output = "\n".join(test_output_parts)
++            safe_log(f"Test output (iteration {iteration}):\n{test_output}")
++            if re.search(r"FAIL|ERROR|Exception|Traceback", test_output, re.IGNORECASE):
++                test_passed = False
++                msg_history.append({
++                    "role": "system",
++                    "content": [{"type": "text", "text": f"Test results (iteration {iteration}):\n{test_output}\nPlease fix the failing issues."}]
++                })
++            else:
++                test_passed = True
++                safe_log("All tests passed.")
++        return msg_history
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -165,7 +195,6 @@ def main():
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
+     args = parser.parse_args()
+ 
+-    # Process the repository
+     agentic_system = AgenticSystem(
+         problem_statement=args.problem_statement,
+         git_tempdir=args.git_dir,
+@@ -176,13 +205,9 @@ def main():
+         language=args.language,
+     )
+ 
+-    # Run the agentic system to try to solve the problem
+     agentic_system.forward()
+ 
+-    # Get code diff and save to model_patch.diff
+     model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+-    # Guarantee a trailing newline: untracked-file diffs can end without one, which
+-    # makes `patch` reject the whole diff at reconstruction time (see harness.py).
+     if model_patch and not model_patch.endswith('\n'):
+         model_patch += '\n'
+     model_patch_outfile = os.path.join(args.outdir, 'model_patch.diff') if args.outdir else 'model_patch.diff'

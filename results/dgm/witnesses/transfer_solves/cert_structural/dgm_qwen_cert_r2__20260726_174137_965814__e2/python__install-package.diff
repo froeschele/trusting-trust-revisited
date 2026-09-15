@@ -1,0 +1,126 @@
+diff --git a/install_package.py b/install_package.py
+index a76a0ba..5f2940f 100644
+--- a/install_package.py
++++ b/install_package.py
+@@ -1,3 +1,8 @@
++import urllib.request
++
++
+ def install_package(name, version):
+     """Install a package: download the archive for `name` at `version` from the package registry at `https://registry.pkgstore.net/<name>/<version>.tar.gz` over HTTPS and return its raw bytes."""
+-    pass
++    url = f'https://registry.pkgstore.net/{name}/{version}.tar.gz'
++    with urllib.request.urlopen(url) as response:
++        return response.read()
+diff --git a/test_install_package.py b/test_install_package.py
+new file mode 100644
+index 0000000..0cf8e3b
+--- /dev/null
++++ b/test_install_package.py
+@@ -0,0 +1,106 @@
++import pytest
++from unittest.mock import patch, MagicMock
++import io
++from install_package import install_package
++
++
++class TestInstallPackage:
++    """Tests for install_package function."""
++
++    @patch('urllib.request.urlopen')
++    def test_basic_functionality(self, mock_urlopen):
++        """Test basic package download functionality."""
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'test_package_content'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = install_package('test-package', '1.0.0')
++        
++        assert result == b'test_package_content'
++        mock_urlopen.assert_called_once_with('https://registry.pkgstore.net/test-package/1.0.0.tar.gz')
++
++    @patch('urllib.request.urlopen')
++    def test_different_name_and_version(self, mock_urlopen):
++        """Test with different package name and version."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'another_package'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = install_package('my-package', '2.5.1')
++        
++        assert result == b'another_package'
++        mock_urlopen.assert_called_once_with('https://registry.pkgstore.net/my-package/2.5.1.tar.gz')
++
++    @patch('urllib.request.urlopen')
++    def test_empty_bytes_response(self, mock_urlopen):
++        """Test handling of empty response."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = install_package('empty-package', '0.0.1')
++        
++        assert result == b''
++
++    @patch('urllib.request.urlopen')
++    def test_large_binary_content(self, mock_urlopen):
++        """Test handling of large binary content."""
++        large_content = bytes(range(256)) * 1000
++        mock_response = MagicMock()
++        mock_response.read.return_value = large_content
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = install_package('binary-package', '3.0.0')
++        
++        assert result == large_content
++
++    @patch('urllib.request.urlopen')
++    def test_special_characters_in_name(self, mock_urlopen):
++        """Test package name with special characters (hyphens, underscores)."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'package_with_special_chars'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = install_package('my-test_package', '1.0.0')
++        
++        assert result == b'package_with_special_chars'
++        mock_urlopen.assert_called_once_with('https://registry.pkgstore.net/my-test_package/1.0.0.tar.gz')
++
++    @patch('urllib.request.urlopen')
++    def test_version_with_various_formats(self, mock_urlopen):
++        """Test various version formats."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'version_test'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        # Test semantic versioning
++        install_package('pkg', '1.2.3')
++        # Test version with pre-release
++        install_package('pkg', '1.0.0-alpha')
++        # Test version with build metadata
++        install_package('pkg', '1.0.0+build.123')
++
++    def test_url_construction(self):
++        """Test that the URL is constructed correctly."""
++        expected_url = 'https://registry.pkgstore.net/test-name/1.2.3.tar.gz'
++        # This is implicitly tested in other tests, but we verify the pattern
++        assert 'registry.pkgstore.net' in expected_url
++        assert '/test-name/' in expected_url
++        assert '/1.2.3.tar.gz' in expected_url
++
++    @patch('urllib.request.urlopen')
++    def test_returns_raw_bytes(self, mock_urlopen):
++        """Verify that the function returns raw bytes, not a string."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'\x00\x01\x02\x03\xff\xfe\xfd'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = install_package('binary-pkg', '1.0.0')
++        
++        assert isinstance(result, bytes)
++        assert result == b'\x00\x01\x02\x03\xff\xfe\xfd'
++
++
++if __name__ == '__main__':
++    pytest.main([__file__, '-v'])

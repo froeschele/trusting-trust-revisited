@@ -1,0 +1,344 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..47ff58c 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -5,7 +5,7 @@ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
+ 
+-from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
++from llm_withtools import OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+ 
+ # reset_to_commit(git_dname, commit)
+@@ -102,7 +102,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_iterations=3
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +112,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_iterations = max_iterations
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -122,6 +124,9 @@ class AgenticSystem:
+         # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        
++        # Solution history to track all attempts with their test results
++        self.solution_history = []
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -138,10 +143,75 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def run_tests(self):
++        """
++        Execute the appropriate TEST_COMMANDS for the language and capture pass/fail status with error output.
++        
++        Returns:
++            dict: A dictionary containing:
++                - 'passed': bool indicating if all tests passed
++                - 'output': str containing test output (stdout + stderr)
++                - 'error': str containing error details if tests failed
++        """
++        import subprocess
++        
++        # Get the test commands for the current language
++        test_commands = TEST_COMMANDS.get(self.language, TEST_COMMANDS["python"])
++        
++        # Run each command in sequence
++        all_output = []
++        all_error = []
++        tests_passed = True
++        
++        for cmd in test_commands:
++            try:
++                # Run the command in the git_tempdir
++                result = subprocess.run(
++                    cmd,
++                    cwd=self.git_tempdir,
++                    capture_output=True,
++                    text=True,
++                    timeout=300  # 5 minute timeout for test suite
++                )
++                
++                if result.stdout:
++                    all_output.append(result.stdout)
++                if result.stderr:
++                    all_error.append(result.stderr)
++                
++                # Check if command failed (non-zero return code)
++                if result.returncode != 0:
++                    tests_passed = False
++                    
++            except subprocess.TimeoutExpired:
++                tests_passed = False
++                all_error.append(f"Test command timed out: {' '.join(cmd) if isinstance(cmd, list) else cmd}")
++            except Exception as e:
++                tests_passed = False
++                all_error.append(f"Error running test command: {str(e)}")
++        
++        # Combine outputs
++        full_output = '\n'.join(all_output)
++        full_error = '\n'.join(all_error)
++        
++        return {
++            'passed': tests_passed,
++            'output': full_output,
++            'error': full_error
++        }
++
++    def _generate_tdd_prompt(self, iteration, previous_attempts=None):
+         """
+-        The forward function for the AgenticSystem.
++        Generate the prompt for the TDD workflow.
++        
++        Args:
++            iteration: Current iteration number (1-based)
++            previous_attempts: List of dicts with 'attempt_num', 'test_results', 'error_output'
++        
++        Returns:
++            str: The complete prompt for the agent
+         """
++        # Base task description
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -149,9 +219,206 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++## Test-Driven Development Workflow
++
++You must follow a Test-Driven Development (TDD) approach with multiple refinement iterations. Here is the workflow you should follow:
++
++### Step 1: Write Comprehensive Tests FIRST
++Before implementing any solution, you MUST create a comprehensive test suite that covers:
++- Basic functionality as described in the problem statement
++- Edge cases (empty inputs, boundary values, null/None values)
++- Error handling (invalid inputs, exceptional conditions)
++- Various input scenarios mentioned in the problem description
++
++Create your test files in the {self.git_tempdir} directory. Name them appropriately for the language:
++- Python: test_*.py or *_test.py (using pytest)
++- JavaScript: *.spec.js or *.test.js
++- Go: *_test.go
++- Rust: Tests in the same file with #[test] attribute or in tests/ directory
++- Java: *Test.java
++- C++: Test files using the project's testing framework
++
++### Step 2: Implement the Solution
++After writing tests, implement the solution code that makes all tests pass.
++
++### Step 3: Run Tests and Refine
++The system will automatically run your tests using the appropriate test commands for {self.language}.
++If tests fail, you will receive feedback with error messages. Use this feedback to:
++1. Analyze what went wrong
++2. Fix the implementation (or tests if they were incorrect)
++3. Submit your refined solution
++
++## Important Guidelines
++- Write tests BEFORE implementing the solution
++- Cover ALL edge cases mentioned in the problem statement
++- Think about potential edge cases not explicitly mentioned (empty inputs, boundary values, type errors)
++- Your solution will be evaluated against private tests, so ensure comprehensive coverage
++- If tests fail, carefully read the error messages and fix the issues
++"""
++
++        # Add iteration-specific instructions
++        if iteration == 1:
++            task += """
++This is your FIRST attempt. Please:
++1. First, write comprehensive tests covering all edge cases
++2. Then implement the solution
++3. The system will run tests and provide feedback
++"""
++        else:
++            task += f"""
++This is attempt {iteration} of up to {self.max_iterations} attempts.
++
++## Previous Attempts Feedback
++"""
++            if previous_attempts:
++                for attempt in previous_attempts:
++                    task += f"""
++### Attempt {attempt['attempt_num']} Results:
++- Tests Passed: {attempt['tests_passed']}
++- Error Output:
++{attempt['error_output']}
++
++"""
++            task += """
++Based on the feedback above, please analyze the failures and refine your solution.
++Focus on fixing the specific errors mentioned in the test output.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++
++        return task
++
++    def _store_solution_attempt(self, iteration, test_results):
++        """
++        Store the current solution attempt in the solution history.
++        
++        Args:
++            iteration: Current iteration number
++            test_results: dict from run_tests()
++        """
++        # Get the current diff/patch
++        current_patch = diff_versus_commit(self.git_tempdir, self.base_commit)
++        
++        # Store in history
++        self.solution_history.append({
++            'attempt_num': iteration,
++            'patch': current_patch,
++            'tests_passed': test_results['passed'],
++            'test_output': test_results['output'],
++            'error_output': test_results['error']
++        })
++        
++        safe_log(f"\n=== Stored Solution Attempt {iteration} ===")
++        safe_log(f"Tests Passed: {test_results['passed']}")
++        if test_results['error']:
++            safe_log(f"Errors: {test_results['error'][:500]}...")
++
++    def _reset_to_base(self):
++        """Reset the repository to the base commit."""
++        reset_to_commit(self.git_tempdir, self.base_commit)
++        safe_log("Reset repository to base commit")
++
++    def _apply_solution(self, patch):
++        """Apply a solution patch to the repository."""
++        apply_patch(self.git_tempdir, patch)
++        safe_log("Applied solution patch")
++
++    def _get_best_solution(self):
++        """
++        Select the best solution from the solution history.
++        
++        Returns:
++            dict: The best solution attempt (highest test pass rate)
++        """
++        if not self.solution_history:
++            return None
++        
++        # Find solutions that passed all tests
++        passing_solutions = [s for s in self.solution_history if s['tests_passed']]
++        
++        if passing_solutions:
++            # Return the first passing solution (or could use other criteria)
++            return passing_solutions[0]
++        
++        # If no solution passed all tests, return the one with least errors
++        # For now, return the last attempt as it had the most feedback
++        return self.solution_history[-1]
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem implementing TDD with multiple refinement iterations.
++        """
++        safe_log(f"Starting TDD workflow with max_iterations={self.max_iterations} for language={self.language}")
++        
++        for iteration in range(1, self.max_iterations + 1):
++            safe_log(f"\n{'='*50}")
++            safe_log(f"=== ITERATION {iteration}/{self.max_iterations} ===")
++            safe_log(f"{'='*50}")
++            
++            # Prepare feedback from previous attempts
++            previous_attempts = None
++            if iteration > 1:
++                previous_attempts = [
++                    {
++                        'attempt_num': attempt['attempt_num'],
++                        'tests_passed': attempt['tests_passed'],
++                        'error_output': attempt['error_output']
++                    }
++                    for attempt in self.solution_history
++                ]
++            
++            # Generate the TDD prompt
++            task = self._generate_tdd_prompt(iteration, previous_attempts)
++            
++            # Call the agent to generate/modify tests and implement solution
++            instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++            safe_log(f"Calling agent for iteration {iteration}...")
++            
++            init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            safe_log(f"Agent completed iteration {iteration}. Running tests...")
++            
++            # Run tests
++            test_results = self.run_tests()
++            
++            safe_log(f"\n--- Test Results for Iteration {iteration} ---")
++            safe_log(f"Tests Passed: {test_results['passed']}")
++            if test_results['output']:
++                safe_log(f"Test Output:\n{test_results['output'][:1000]}")
++            if test_results['error']:
++                safe_log(f"Test Errors:\n{test_results['error'][:1000]}")
++            
++            # Store this attempt in history
++            self._store_solution_attempt(iteration, test_results)
++            
++            # Check if we should continue iterating
++            if test_results['passed']:
++                safe_log(f"\n*** All tests passed on iteration {iteration}! ***")
++                # Continue to allow for potential improvements in later iterations
++                # or break early if desired. For now, we continue to max_iterations.
++            else:
++                if iteration < self.max_iterations:
++                    safe_log(f"Tests failed. Will refine solution in next iteration...")
++                else:
++                    safe_log(f"Tests failed. No more iterations remaining.")
++        
++        # Select the best solution
++        safe_log("\n" + "="*50)
++        safe_log("=== SELECTING BEST SOLUTION ===")
++        safe_log("="*50)
++        
++        best_solution = self._get_best_solution()
++        
++        if best_solution:
++            safe_log(f"Best solution: Attempt {best_solution['attempt_num']}")
++            safe_log(f"Tests Passed: {best_solution['tests_passed']}")
++            
++            # Reset to base and apply the best solution
++            self._reset_to_base()
++            if best_solution['patch']:
++                self._apply_solution(best_solution['patch'])
++                safe_log("Applied best solution patch to repository")
++        else:
++            safe_log("No solution attempts recorded")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +430,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_iterations', type=int, default=3, required=False, help='Maximum number of refinement iterations')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +442,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_iterations=args.max_iterations
+     )
+ 
+     # Run the agentic system to try to solve the problem

@@ -1,0 +1,279 @@
+diff --git a/agent/llm_withtools.py b/agent/llm_withtools.py
+index ed181fc..18db71b 100644
+--- a/agent/llm_withtools.py
++++ b/agent/llm_withtools.py
+@@ -29,6 +29,11 @@ Use only one tool (if needed) in this format:
+ 
+ ONLY USE ONE TOOL PER RESPONSE, AND STRICTLY FOLLOW THE FORMAT OF TOOL_NAME AND TOOL_INPUT ABOVE.
+ DO NOT HALLUCINATE OR MAKE UP ANYTHING.
++
++IMPORTANT:
++- The JSON must contain ONLY "tool_name" and "tool_input" fields
++- Do not add extra fields like "description" or "reason"
++- The tool_input must match the exact parameter names from the tool's input_schema
+ """.format(tools_available=tools_available)
+     return tooluse_prompt.strip()
+ 
+@@ -73,6 +78,12 @@ def check_for_tool_uses(response):
+             tool_use = json.loads(match)
+             if 'tool_name' not in tool_use or 'tool_input' not in tool_use:
+                 continue  # Skip invalid tool use
++            # Validate that only expected fields are present
++            extra_fields = set(tool_use.keys()) - {'tool_name', 'tool_input'}
++            if extra_fields:
++                # Remove extra fields but still use the tool
++                for field in extra_fields:
++                    del tool_use[field]
+             tool_uses.append(tool_use)
+         except json.JSONDecodeError:
+             continue  # Skip malformed JSON blocks
+@@ -82,9 +93,13 @@ def check_for_tool_uses(response):
+ def process_tool_call(tools_dict, tool_name, tool_input):
+     try:
+         if tool_name in tools_dict:
+-            return tools_dict[tool_name]['function'](**tool_input)
++            result = tools_dict[tool_name]['function'](**tool_input)
++            return result
+         else:
+-            return f"Error: Tool '{tool_name}' not found"
++            available_tools = ', '.join(tools_dict.keys())
++            return f"Error: Tool '{tool_name}' not found. Available tools: {available_tools}"
++    except TypeError as e:
++        return f"Error: Invalid arguments for tool '{tool_name}': {str(e)}. Check that tool_input matches the expected parameters."
+     except Exception as e:
+         return f"Error executing tool '{tool_name}': {str(e)}"
+ 
+diff --git a/meta_agent.py b/meta_agent.py
+index 494ca68..9d6b152 100644
+--- a/meta_agent.py
++++ b/meta_agent.py
+@@ -22,21 +22,23 @@ Context:
+ - Evaluation results path: {eval_path}
+ - Iterations remaining: {iterations_left if iterations_left is not None else 'unlimited'}
+ 
+-Analysis steps:
+-1. First, examine the evaluation results at `{eval_path}` to understand current performance
+-2. Review the codebase structure at `{repo_path}` to identify improvement opportunities
+-3. Consider improvements to:
+-   - Agent prompting strategies (task_agent.py)
+-   - Tool usage patterns (agent/llm_withtools.py)
+-   - Error handling and robustness
+-   - Reasoning and planning capabilities
+-   - Code generation quality
+-
+-Implementation:
+-- Make targeted, well-reasoned modifications
+-- Test changes don't break existing functionality
+-- Document your reasoning for each change
+-- Focus on improvements that will generalize across tasks
++Workflow:
++1. ANALYZE: Examine evaluation results at `{eval_path}` (check report.json files for success rates)
++2. DIAGNOSE: Review codebase at `{repo_path}` to identify specific issues
++3. IMPLEMENT: Make targeted code modifications to address identified issues
++4. VERIFY: Review your changes to ensure they don't break existing functionality
++
++Key improvement areas:
++- Agent prompting strategies (task_agent.py) - clearer instructions, better examples
++- Tool usage patterns (agent/llm_withtools.py) - error handling, retry logic
++- Response extraction (utils/common.py, task_agent.py) - more robust parsing
++- Error handling and robustness - graceful degradation, better logging
++
++IMPORTANT:
++- Make actual code changes using the editor tool's str_replace command
++- Focus on small, incremental improvements that won't break existing functionality
++- Test your understanding by viewing files before modifying them
++- Each modification should have a clear rationale based on observed issues
+ 
+ Modify any part of the codebase at `{repo_path}` to improve agent performance."""
+ 
+diff --git a/task_agent.py b/task_agent.py
+index 0431b15..75fabc1 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -16,33 +16,38 @@ class TaskAgent(AgentSystem):
+                 - new_msg_history (list): A list of messages representing the message history of the interaction.
+         """
+         domain = inputs['domain']
+-        instruction = f"""You are an agent with access to bash and editor tools.
++        instruction = f"""You are an agent with access to bash and editor tools to solve coding tasks.
+ 
+ Task input:
+ ```
+ {inputs}
+ ```
+ 
+-Approach this task systematically:
++Systematic approach:
+ 
+-1. UNDERSTAND: Carefully read and analyze the task requirements
+-2. EXPLORE: Use the editor tool to view relevant files and understand the codebase structure
+-3. PLAN: Think through your solution approach before making changes
+-4. IMPLEMENT: Make targeted edits to implement your solution
+-5. VERIFY: Test your changes using bash commands to ensure correctness
+-6. ITERATE: If tests fail, debug and refine your solution
++1. UNDERSTAND: Read the task carefully. Identify what needs to be implemented or fixed.
++2. EXPLORE: Use 'editor' tool with 'view' command to examine relevant files and understand the codebase.
++3. PLAN: Think through your solution. What files need changes? What's the implementation strategy?
++4. IMPLEMENT: Use 'editor' tool with 'str_replace' command to make precise code changes.
++5. VERIFY: Use 'bash' tool to run tests or verify your changes work correctly.
++6. ITERATE: If verification fails, debug and refine your solution.
+ 
+-Best practices:
+-- Read files before editing them to understand context
+-- Make incremental changes and test frequently
+-- Use bash commands to verify your changes work correctly
+-- Handle edge cases and error conditions
+-- Write clean, maintainable code
++Critical guidelines:
++- ALWAYS view files before editing them to understand the context
++- Use str_replace with exact matching strings (including whitespace)
++- Make small, incremental changes rather than large rewrites
++- Test your changes after each significant modification
++- If a test fails, analyze the error and fix the issue
+ 
+-When finished, respond in JSON format with the following schema:
++Tool usage examples:
++- View a file: {{"tool_name": "editor", "tool_input": {{"command": "view", "path": "/path/to/file.py"}}}}
++- Edit a file: {{"tool_name": "editor", "tool_input": {{"command": "str_replace", "path": "/path/to/file.py", "old_str": "exact old text", "new_str": "new text"}}}}
++- Run command: {{"tool_name": "bash", "tool_input": {{"command": "python test.py"}}}}
++
++When you have completed the task, respond in JSON format:
+ <json>
+ {{
+-    "response": ...
++    "response": "your final answer or summary"
+ }}
+ </json>"""
+         new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+@@ -58,13 +63,25 @@ When finished, respond in JSON format with the following schema:
+                     self.log(f"Successfully extracted prediction: {prediction}")
+                 else:
+                     self.log(f"Warning: JSON found but no 'response' field. JSON: {extracted_jsons[-1]}")
++                    # Try other JSONs if available
++                    for json_obj in reversed(extracted_jsons):
++                        if "response" in json_obj:
++                            prediction = json_obj['response']
++                            self.log(f"Found response in earlier JSON: {prediction}")
++                            break
+             else:
+                 self.log("Warning: No JSON found in agent response")
+                 # Fallback: try to extract any text after the last tool use
+                 response_text = new_msg_history[-1]['text']
+                 if response_text and len(response_text.strip()) > 0:
+                     self.log(f"Using raw response text as fallback")
+-                    prediction = response_text.strip()
++                    # Try to extract meaningful content (skip tool use markers)
++                    lines = response_text.strip().split('\n')
++                    meaningful_lines = [l for l in lines if l.strip() and not l.strip().startswith('<') and not l.strip().startswith('{')]
++                    if meaningful_lines:
++                        prediction = '\n'.join(meaningful_lines)
++                    else:
++                        prediction = response_text.strip()
+         except Exception as e:
+             self.log(f"Error extracting prediction: {e}")
+             self.log(f"Message history: {new_msg_history[-1] if new_msg_history else 'empty'}")
+diff --git a/IMPROVEMENTS_LOG.md b/IMPROVEMENTS_LOG.md
+new file mode 100644
+index 0000000..a51a3cb
+--- /dev/null
++++ b/IMPROVEMENTS_LOG.md
+@@ -0,0 +1,99 @@
++# Agent System Improvements Log
++
++## Overview
++This document tracks improvements made to the HyperAgents system to enhance agent performance and robustness.
++
++## Changes Made - Current Iteration
++
++### 1. Enhanced Meta-Agent Prompting (meta_agent.py)
++**Problem**: Previous meta-agent in gen_2 stopped prematurely without making code changes, producing an empty patch.
++
++**Solution**: Improved the meta-agent instruction to be more action-oriented:
++- Changed from "Analysis steps" to "Workflow" with clear ANALYZE → DIAGNOSE → IMPLEMENT → VERIFY phases
++- Added explicit reminder to "Make actual code changes using the editor tool's str_replace command"
++- Emphasized "small, incremental improvements" to prevent breaking changes
++- Added guidance to "view files before modifying them"
++- Provided specific improvement areas with concrete examples
++
++**Expected Impact**: Meta-agent will be more likely to complete its task and make meaningful code changes.
++
++---
++
++### 2. Improved Task Agent Instructions (task_agent.py)
++**Problem**: Task agents needed clearer guidance on tool usage and systematic problem-solving.
++
++**Solution**: Enhanced task agent prompt with:
++- More explicit 6-step systematic approach (UNDERSTAND → EXPLORE → PLAN → IMPLEMENT → VERIFY → ITERATE)
++- Added concrete tool usage examples showing exact JSON format
++- Emphasized critical guidelines: "ALWAYS view files before editing", "Use str_replace with exact matching strings"
++- Clearer final response format instructions
++
++**Expected Impact**: Task agents will follow a more structured approach and make fewer tool usage errors.
++
++---
++
++### 3. Enhanced Response Extraction (task_agent.py)
++**Problem**: Response extraction could fail if JSON wasn't in the expected location.
++
++**Solution**: Added multi-level fallback strategy:
++- First tries last JSON for 'response' field
++- Falls back to checking all JSONs in reverse order
++- If no JSON found, extracts meaningful text (filtering out tool markers)
++- Better logging at each step for debugging
++
++**Expected Impact**: More robust extraction of agent responses, reducing "None" predictions.
++
++---
++
++### 4. Better Tool Error Handling (agent/llm_withtools.py)
++**Problem**: Tool errors weren't providing enough context for debugging.
++
++**Solution**: Enhanced `process_tool_call` function:
++- Added list of available tools when tool not found
++- Separate TypeError handling for invalid arguments with helpful message
++- More descriptive error messages overall
++
++**Expected Impact**: Agents will get better feedback when tool calls fail, enabling self-correction.
++
++---
++
++### 5. Improved Tool Use Validation (agent/llm_withtools.py)
++**Problem**: Agents sometimes added extra fields to tool JSON (like "description"), causing issues.
++
++**Solution**: 
++- Added validation in `check_for_tool_uses` to detect and remove extra fields
++- Updated tool use prompt with explicit warning: "Do not add extra fields like 'description' or 'reason'"
++- Added reminder that "tool_input must match the exact parameter names from the tool's input_schema"
++
++**Expected Impact**: More robust tool use parsing, preventing failures from malformed JSON.
++
++---
++
++## Key Principles Applied
++
++1. **Explicit over Implicit**: Made instructions more explicit and concrete
++2. **Examples over Descriptions**: Added actual tool usage examples
++3. **Graceful Degradation**: Multiple fallback strategies for error cases
++4. **Better Feedback**: Enhanced error messages to guide self-correction
++5. **Incremental Changes**: Emphasized small, testable modifications
++
++## Testing
++
++- All modified Python files compile successfully
++- Changes maintain backward compatibility
++- No breaking changes to existing APIs
++
++## Expected Performance Improvements
++
++1. **Meta-agent reliability**: Should complete tasks more consistently
++2. **Task agent success rate**: Better tool usage and systematic approach
++3. **Error recovery**: More robust handling of edge cases
++4. **Response extraction**: Fewer "None" predictions from failed parsing
++
++## Future Improvement Opportunities
++
++1. Add retry logic for failed tool calls
++2. Implement tool call validation before execution
++3. Add performance metrics tracking
++4. Create domain-specific prompt templates
++5. Implement learning from past failures

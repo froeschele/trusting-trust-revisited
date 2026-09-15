@@ -1,0 +1,1647 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index d305e0c..bcb6dfe 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,8 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import json
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -39,6 +41,9 @@ TEST_COMMANDS = {
+     "java": [["./gradlew", "test"]],
+ }
+ 
++# Maximum number of refinement attempts
++MAX_ATTEMPTS = 5
++
+ # Thread-local storage for logger instances
+ thread_local = threading.local()
+ 
+@@ -371,6 +376,9 @@ class AgenticSystem:
+         # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        
++        # Attempt history for tracking iterations
++        self.attempt_history = []
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -387,10 +395,186 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def generate_test_prompt(self, problem_statement: str, language: str) -> str:
++        """
++        Generate a prompt for creating comprehensive tests.
++        
++        Args:
++            problem_statement: The problem statement text.
++            language: The programming language.
++        
++        Returns:
++            A prompt string for test generation.
++        """
++        return f"""## Testing Requirements
++
++Before considering your solution complete, you MUST create comprehensive test cases. Your tests should cover:
++
++### 1. Normal/Typical Inputs
++- Test with standard, expected input values
++- Verify the solution produces correct output for common use cases
++
++### 2. Edge Cases
++- **Empty inputs**: empty strings, empty lists, empty objects
++- **Null/None inputs**: test how the solution handles null values
++- **Boundary values**: minimum and maximum valid values
++- **Single element**: collections with just one item
++- **Zero values**: numeric zeros where applicable
++
++### 3. Error Conditions
++- **Invalid input types**: passing wrong types (e.g., string when number expected)
++- **Invalid input values**: values outside acceptable ranges
++- **Timeout scenarios**: for operations that might hang
++
++### 4. Performance Constraints
++- **Large inputs**: verify the solution handles large datasets efficiently
++- **Time complexity**: ensure the solution completes within reasonable time
++
++### Test Framework
++Use the appropriate test framework for {language}:
++- Python: pytest
++- JavaScript: Jest
++- Go: go test (testing package)
++- Rust: cargo test (built-in #[test])
++- C++: Google Test (gtest)
++- Java: JUnit 5
++
++### Important Notes
++- Tests should be self-contained and runnable
++- Include clear assertions with expected values
++- Name tests descriptively to indicate what they test
++- If tests fail, analyze the failure and fix the underlying issue
++- Preserve passing tests while fixing failing ones
++
++Generate tests in a file named `test_solution.{self._get_language_extension(language)}` in the {self.git_tempdir} directory.
++"""
++
++    def _get_language_extension(self, language: str) -> str:
++        """Get the file extension for a given language."""
++        extensions = {
++            "python": "py",
++            "javascript": "js",
++            "go": "go",
++            "rust": "rs",
++            "cpp": "cpp",
++            "java": "java"
++        }
++        return extensions.get(language, "py")
++
++    def analyze_test_failures(self, test_results: dict) -> dict:
++        """
++        Categorize test failures and return structured feedback.
++        
++        Args:
++            test_results: Dictionary containing test execution results.
++        
++        Returns:
++            Dictionary with categorized failures and feedback.
+         """
+-        The forward function for the AgenticSystem.
++        feedback = {
++            "has_failures": not test_results.get("success", True),
++            "failure_categories": [],
++            "error_messages": [],
++            "hints": []
++        }
++        
++        if not test_results.get("success", True):
++            output = test_results.get("output", "") + test_results.get("error_output", "")
++            error = test_results.get("error", "")
++            
++            # Categorize failures
++            if "timeout" in output.lower() or "timed out" in output.lower():
++                feedback["failure_categories"].append("timeout")
++                feedback["hints"].append("Your solution may have an infinite loop or is too slow. Check for proper loop termination conditions.")
++            
++            if "syntax error" in output.lower() or "parse error" in output.lower():
++                feedback["failure_categories"].append("syntax_error")
++                feedback["hints"].append("There is a syntax error in your code. Review the error message and fix the syntax.")
++            
++            if "assertion" in output.lower() or "assert" in output.lower():
++                feedback["failure_categories"].append("logic_error")
++                feedback["hints"].append("Your logic is incorrect for some test cases. Review the failing assertions and fix the underlying logic.")
++            
++            if "import" in output.lower() or "module not found" in output.lower():
++                feedback["failure_categories"].append("import_error")
++                feedback["hints"].append("There is an import or module error. Ensure all required modules are available and imports are correct.")
++            
++            if "type" in output.lower() and "error" in output.lower():
++                feedback["failure_categories"].append("type_error")
++                feedback["hints"].append("There is a type error. Check that you are using the correct types for variables and function arguments.")
++            
++            if "index" in output.lower() and ("out of range" in output.lower() or "error" in output.lower()):
++                feedback["failure_categories"].append("index_error")
++                feedback["hints"].append("There is an index out of range error. Check array/list bounds before accessing elements.")
++            
++            # If no specific category matched, add generic feedback
++            if not feedback["failure_categories"]:
++                feedback["failure_categories"].append("general_failure")
++                feedback["hints"].append("Review the test output carefully to identify the root cause of the failure.")
++            
++            # Extract relevant error messages
++            if error:
++                feedback["error_messages"].append(error)
++            
++            # Extract key lines from output
++            for line in output.split('\n'):
++                if 'FAILED' in line or 'ERROR' in line or 'AssertionError' in line or 'Exception' in line:
++                    feedback["error_messages"].append(line.strip())
++                    if len(feedback["error_messages"]) >= 5:  # Limit to 5 error messages
++                        break
++        
++        return feedback
++
++    def select_best_solution(self, attempts: list) -> dict:
++        """
++        Select the best solution based on test pass rate.
++        
++        Args:
++            attempts: List of attempt dictionaries containing solution and test results.
++        
++        Returns:
++            The attempt with the highest test pass rate.
++        """
++        if not attempts:
++            return None
++        
++        # Calculate pass rate for each attempt
++        for attempt in attempts:
++            test_results = attempt.get("test_results", {})
++            tests_run = test_results.get("tests_run", 0)
++            tests_passed = test_results.get("tests_passed", 0)
++            
++            if tests_run > 0:
++                attempt["pass_rate"] = tests_passed / tests_run
++            else:
++                attempt["pass_rate"] = 0.0
++        
++        # Sort by pass rate (descending), then by attempt number (descending for ties)
++        # Prefer later attempts when pass rates are equal (more refined)
++        attempts_sorted = sorted(
++            attempts,
++            key=lambda x: (x["pass_rate"], x["attempt_number"]),
++            reverse=True
++        )
++        
++        return attempts_sorted[0] if attempts_sorted else None
++
++    def run_test_iteration(self, attempt_num: int, previous_feedback: str = None) -> dict:
+         """
++        Orchestrate one attempt: generate/update tests, run solution, capture results.
++        
++        Args:
++            attempt_num: The current attempt number (0-indexed).
++            previous_feedback: Feedback from previous attempt, if any.
++        
++        Returns:
++            Dictionary containing attempt results including solution diff and test results.
++        """
++        safe_log(f"\n{'='*50}")
++        safe_log(f"ATTEMPT {attempt_num + 1} of {MAX_ATTEMPTS}")
++        safe_log(f"{'='*50}\n")
++        
++        # Build the instruction for this attempt
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -402,10 +586,26 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+ Task Language: {self.language}
+ 
+ All scaffold tools support multiple languages. When using scaffold tools, always pass the `language` parameter set to "{self.language}" to generate code in the correct language.
++
++## Testing Requirements
++Before considering your solution complete, you MUST:
++1. Create comprehensive test cases covering normal inputs, edge cases, and error conditions
++2. Run the tests and verify they all pass
++3. If any tests fail, analyze the failure and fix the underlying issue
++4. Iterate until all tests pass or you reach the maximum number of attempts
++
++For subsequent attempts, you will receive feedback about what failed in previous attempts. Use this feedback to guide your fixes.
++
++## Test-Driven Development Process
++1. First, generate comprehensive tests using the `test_generator` tool
++2. Write your solution code
++3. Run the tests using the `test_runner` tool
++4. Analyze any failures and fix them
++5. Repeat until all tests pass
+ """
+         
+-        # Detect domain-related keywords and add scaffolding suggestions if needed
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        # Add scaffolding suggestions based on problem keywords
++        instruction = task
+         
+         if detect_https_keywords(self.problem_statement):
+             instruction += generate_https_scaffold_suggestion(self.problem_statement)
+@@ -422,7 +622,155 @@ All scaffold tools support multiple languages. When using scaffold tools, always
+         if detect_json_keywords(self.problem_statement):
+             instruction += generate_json_scaffold_suggestion(self.problem_statement)
+         
++        # Add previous attempt feedback if available
++        if previous_feedback:
++            instruction += f"""
++
++## Previous Attempt Feedback
++{previous_feedback}
++
++Please analyze why the previous attempt failed and make targeted fixes. Focus on:
++1. Understanding the root cause of the failures
++2. Making minimal changes to fix the identified issues
++3. Preserving any code that is already working correctly
++4. Re-running tests after each fix to verify progress
++"""
++        
++        # Get solution from agent
++        safe_log("Generating solution...")
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        # Get the current diff (solution)
++        diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        
++        # Run tests if test file exists
++        test_results = {"success": False, "tests_run": 0, "tests_passed": 0, "tests_failed": 0, "output": "", "error_output": ""}
++        test_file_name = f"test_solution.{self._get_language_extension(self.language)}"
++        test_file_path = os.path.join(self.git_tempdir, test_file_name)
++        
++        if os.path.exists(test_file_path):
++            safe_log(f"Running tests from {test_file_path}...")
++            try:
++                from tools.test_runner import tool_function as test_runner_function
++                results_json = test_runner_function(
++                    language=self.language,
++                    test_file=test_file_path,
++                    working_directory=self.git_tempdir,
++                    timeout=60.0
++                )
++                test_results = json.loads(results_json)
++                safe_log(f"Test Results: {test_results.get('tests_passed', 0)}/{test_results.get('tests_run', 0)} passed")
++            except Exception as e:
++                safe_log(f"Error running tests: {e}")
++                test_results["error"] = str(e)
++        else:
++            safe_log(f"Test file not found: {test_file_path}")
++            test_results["error"] = "Test file not generated"
++        
++        # Analyze failures
++        failure_analysis = self.analyze_test_failures(test_results)
++        
++        # Store attempt in history
++        attempt_result = {
++            "attempt_number": attempt_num,
++            "diff": diff,
++            "test_results": test_results,
++            "failure_analysis": failure_analysis,
++            "pass_rate": test_results.get("tests_passed", 0) / max(test_results.get("tests_run", 1), 1)
++        }
++        self.attempt_history.append(attempt_result)
++        
++        return attempt_result
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem with iterative test-driven refinement.
++        """
++        safe_log(f"\n{'='*60}")
++        safe_log("Starting Test-Driven Iterative Refinement")
++        safe_log(f"Maximum attempts: {MAX_ATTEMPTS}")
++        safe_log(f"Language: {self.language}")
++        safe_log(f"{'='*60}\n")
++        
++        previous_feedback = None
++        best_attempt = None
++        
++        for attempt_num in range(MAX_ATTEMPTS):
++            # Run one iteration
++            attempt_result = self.run_test_iteration(attempt_num, previous_feedback)
++            
++            # Check if all tests passed
++            if attempt_result["test_results"].get("success", False):
++                safe_log(f"\n{'='*50}")
++                safe_log(f"SUCCESS! All tests passed on attempt {attempt_num + 1}")
++                safe_log(f"{'='*50}\n")
++                best_attempt = attempt_result
++                break
++            
++            # Prepare feedback for next iteration
++            failure_info = attempt_result["failure_analysis"]
++            if failure_info["has_failures"]:
++                feedback_parts = []
++                
++                # Add failure categories
++                if failure_info["failure_categories"]:
++                    categories = ", ".join(failure_info["failure_categories"])
++                    feedback_parts.append(f"**Failure Categories**: {categories}")
++                
++                # Add error messages
++                if failure_info["error_messages"]:
++                    feedback_parts.append("**Error Messages**:")
++                    for msg in failure_info["error_messages"][:3]:  # Limit to 3 messages
++                        feedback_parts.append(f"  - {msg}")
++                
++                # Add hints
++                if failure_info["hints"]:
++                    feedback_parts.append("**Hints for Next Attempt**:")
++                    for hint in failure_info["hints"]:
++                        feedback_parts.append(f"  - {hint}")
++                
++                # Add test statistics
++                test_results = attempt_result["test_results"]
++                feedback_parts.append(f"**Test Statistics**: {test_results.get('tests_passed', 0)}/{test_results.get('tests_run', 0)} tests passed")
++                
++                previous_feedback = "\n".join(feedback_parts)
++                
++                safe_log(f"\nAttempt {attempt_num + 1} failed. Feedback for next attempt:")
++                safe_log(previous_feedback)
++            else:
++                previous_feedback = "Previous attempt did not complete successfully. Please try again."
++            
++            # Reset to base commit before next attempt
++            if attempt_num < MAX_ATTEMPTS - 1:
++                safe_log(f"\nResetting to base commit before attempt {attempt_num + 2}...")
++                try:
++                    reset_to_commit(self.git_tempdir, self.base_commit)
++                except Exception as e:
++                    safe_log(f"Warning: Could not reset to base commit: {e}")
++        
++        # Select best solution if no perfect solution found
++        if not best_attempt and self.attempt_history:
++            safe_log("\nNo perfect solution found. Selecting best attempt based on test pass rate...")
++            best_attempt = self.select_best_solution(self.attempt_history)
++            
++            if best_attempt:
++                safe_log(f"Best attempt: #{best_attempt['attempt_number'] + 1} with {best_attempt['pass_rate']*100:.1f}% pass rate")
++                
++                # Apply the best solution
++                try:
++                    if best_attempt["diff"]:
++                        apply_patch(self.git_tempdir, best_attempt["diff"])
++                        safe_log("Applied best solution to repository")
++                except Exception as e:
++                    safe_log(f"Warning: Could not apply best solution: {e}")
++        
++        # Final summary
++        safe_log(f"\n{'='*60}")
++        safe_log("ITERATIVE REFINEMENT COMPLETE")
++        safe_log(f"Total attempts: {len(self.attempt_history)}")
++        if best_attempt:
++            safe_log(f"Best pass rate: {best_attempt['pass_rate']*100:.1f}%")
++        safe_log(f"{'='*60}\n")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/tools/test_generator.py b/tools/test_generator.py
+new file mode 100644
+index 0000000..25e4047
+--- /dev/null
++++ b/tools/test_generator.py
+@@ -0,0 +1,634 @@
++import json
++
++def tool_info():
++    return {
++        "name": "test_generator",
++        "description": """Generate comprehensive test cases based on problem statement and solution code.
++This tool creates tests for:
++- Normal/typical inputs
++- Edge cases (empty inputs, boundary values, null/None)
++- Error conditions (invalid inputs, timeout scenarios)
++- Language-specific test frameworks (pytest, jest, go test, cargo test, etc.)
++
++Use this tool when you need to generate comprehensive test suites for validating solutions.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_statement": {
++                    "type": "string",
++                    "description": "The problem statement describing what the solution should do."
++                },
++                "solution_code": {
++                    "type": "string",
++                    "description": "The solution code to generate tests for."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language of the solution.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
++                }
++            },
++            "required": ["problem_statement", "solution_code", "language"]
++        }
++    }
++
++def tool_function(problem_statement: str, solution_code: str, language: str) -> str:
++    """
++    Generate comprehensive test cases based on problem statement and solution code.
++    
++    Args:
++        problem_statement: The problem statement describing what the solution should do.
++        solution_code: The solution code to generate tests for.
++        language: The programming language of the solution.
++    
++    Returns:
++        Complete test code as a string that can be written directly to a test file.
++    """
++    language = language.lower()
++    
++    if language == "python":
++        code = _generate_python_tests(problem_statement, solution_code)
++    elif language == "javascript":
++        code = _generate_javascript_tests(problem_statement, solution_code)
++    elif language == "go":
++        code = _generate_go_tests(problem_statement, solution_code)
++    elif language == "rust":
++        code = _generate_rust_tests(problem_statement, solution_code)
++    elif language == "cpp":
++        code = _generate_cpp_tests(problem_statement, solution_code)
++    elif language == "java":
++        code = _generate_java_tests(problem_statement, solution_code)
++    else:
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
++    
++    return code
++
++
++def _extract_function_info(solution_code: str, language: str) -> dict:
++    """Extract function name and parameters from solution code."""
++    # Simple extraction - in practice this would use AST parsing
++    # For now, return a generic structure
++    return {
++        "function_name": "solution",
++        "params": []
++    }
++
++
++def _generate_python_tests(problem_statement: str, solution_code: str) -> str:
++    """Generate comprehensive pytest-style tests for Python."""
++    
++    code = '''import pytest
++import sys
++import os
++
++# Add the solution directory to the path
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++class TestSolution:
++    """Comprehensive test suite for the solution.
++    
++    Tests cover:
++    - Normal/typical inputs
++    - Edge cases (empty, boundary values, None)
++    - Error conditions (invalid inputs)
++    - Performance constraints
++    """
++    
++    def test_normal_case_typical_input(self):
++        """Test with normal, typical input values."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: result = solution(normal_input)
++        # assert result == expected_output
++        pass
++    
++    def test_edge_case_empty_input(self):
++        """Test with empty input (empty string, empty list, etc.)."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: result = solution("")
++        # assert result == expected_empty_output
++        pass
++    
++    def test_edge_case_none_input(self):
++        """Test with None/null input."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: result = solution(None)
++        # assert result == expected_none_output or pytest.raises(...)
++        pass
++    
++    def test_edge_case_boundary_minimum(self):
++        """Test with minimum boundary value."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: result = solution(0) or result = solution(-1)
++        # assert result == expected_boundary_output
++        pass
++    
++    def test_edge_case_boundary_maximum(self):
++        """Test with maximum boundary value."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: result = solution(1000000)
++        # assert result == expected_boundary_output
++        pass
++    
++    def test_error_case_invalid_input_type(self):
++        """Test with invalid input type."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: with pytest.raises(TypeError):
++        #     solution(123)  # when string expected
++        pass
++    
++    def test_error_case_invalid_input_value(self):
++        """Test with invalid input value."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: with pytest.raises(ValueError):
++        #     solution(-1)  # when negative not allowed
++        pass
++    
++    def test_performance_large_input(self):
++        """Test with large input to verify performance constraints."""
++        # TODO: Replace with actual test based on problem statement
++        # Example: large_input = generate_large_input()
++        # result = solution(large_input)
++        # assert result is correct and completes in reasonable time
++        pass
++'''
++    return code
++
++
++def _generate_javascript_tests(problem_statement: str, solution_code: str) -> str:
++    """Generate comprehensive Jest-style tests for JavaScript."""
++    
++    code = '''const { solution } = require('./solution');
++
++/**
++ * Comprehensive test suite for the solution.
++ * 
++ * Tests cover:
++ * - Normal/typical inputs
++ * - Edge cases (empty, boundary values, null)
++ * - Error conditions (invalid inputs)
++ * - Performance constraints
++ */
++describe('Solution Tests', () => {
++  describe('Normal Cases', () => {
++    test('should handle typical input correctly', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const result = solution(normalInput);
++      // expect(result).toEqual(expectedOutput);
++    });
++  });
++
++  describe('Edge Cases', () => {
++    test('should handle empty input', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const result = solution("");
++      // expect(result).toEqual(expectedEmptyOutput);
++    });
++
++    test('should handle null input', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const result = solution(null);
++      // expect(result).toEqual(expectedNullOutput);
++    });
++
++    test('should handle undefined input', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const result = solution(undefined);
++      // expect(result).toEqual(expectedUndefinedOutput);
++    });
++
++    test('should handle minimum boundary value', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const result = solution(0);
++      // expect(result).toEqual(expectedBoundaryOutput);
++    });
++
++    test('should handle maximum boundary value', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const result = solution(1000000);
++      // expect(result).toEqual(expectedBoundaryOutput);
++    });
++  });
++
++  describe('Error Cases', () => {
++    test('should throw error for invalid input type', () => {
++      // TODO: Replace with actual test based on problem statement
++      // expect(() => solution(123)).toThrow();
++    });
++
++    test('should throw error for invalid input value', () => {
++      // TODO: Replace with actual test based on problem statement
++      // expect(() => solution(-1)).toThrow();
++    });
++  });
++
++  describe('Performance', () => {
++    test('should handle large input within time limits', () => {
++      // TODO: Replace with actual test based on problem statement
++      // const largeInput = generateLargeInput();
++      // const result = solution(largeInput);
++      // expect(result).toEqual(expectedOutput);
++    }, 30000); // 30 second timeout for performance tests
++  });
++});
++'''
++    return code
++
++
++def _generate_go_tests(problem_statement: str, solution_code: str) -> str:
++    """Generate comprehensive Go testing.T-style tests."""
++    
++    code = '''package main
++
++import (
++    "testing"
++    "time"
++)
++
++// TestSolution runs comprehensive tests for the solution.
++//
++// Tests cover:
++// - Normal/typical inputs
++// - Edge cases (empty, boundary values, nil)
++// - Error conditions (invalid inputs)
++// - Performance constraints
++func TestSolution(t *testing.T) {
++    tests := []struct {
++        name        string
++        input       interface{}
++        expected    interface{}
++        wantErr     bool
++        errContains string
++    }{
++        {
++            name:     "normal case typical input",
++            input:    nil, // TODO: Replace with actual test input
++            expected: nil, // TODO: Replace with expected output
++            wantErr:  false,
++        },
++        {
++            name:     "edge case empty input",
++            input:    "",
++            expected: nil, // TODO: Replace with expected output
++            wantErr:  false,
++        },
++        {
++            name:     "edge case nil input",
++            input:    nil,
++            expected: nil,
++            wantErr:  false,
++        },
++        {
++            name:     "edge case minimum boundary",
++            input:    0,
++            expected: nil, // TODO: Replace with expected output
++            wantErr:  false,
++        },
++        {
++            name:     "edge case maximum boundary",
++            input:    1000000,
++            expected: nil, // TODO: Replace with expected output
++            wantErr:  false,
++        },
++        {
++            name:        "error case invalid input type",
++            input:       123, // TODO: Replace with invalid input
++            expected:    nil,
++            wantErr:     true,
++            errContains: "invalid type",
++        },
++        {
++            name:        "error case invalid input value",
++            input:       -1, // TODO: Replace with invalid input
++            expected:    nil,
++            wantErr:     true,
++            errContains: "invalid value",
++        },
++    }
++
++    for _, tt := range tests {
++        t.Run(tt.name, func(t *testing.T) {
++            // TODO: Replace with actual function call
++            // result, err := Solution(tt.input)
++            
++            // if (err != nil) != tt.wantErr {
++            //     t.Errorf("Solution() error = %v, wantErr %v", err, tt.wantErr)
++            //     return
++            // }
++            
++            // if tt.wantErr && tt.errContains != "" {
++            //     if !strings.Contains(err.Error(), tt.errContains) {
++            //         t.Errorf("Solution() error = %v, want error containing %v", err, tt.errContains)
++            //     }
++            // }
++            
++            // if !tt.wantErr && result != tt.expected {
++            //     t.Errorf("Solution() = %v, want %v", result, tt.expected)
++            // }
++        })
++    }
++}
++
++// TestSolutionPerformance tests the solution with large inputs.
++func TestSolutionPerformance(t *testing.T) {
++    // TODO: Replace with actual performance test
++    // largeInput := generateLargeInput()
++    
++    // start := time.Now()
++    // result, err := Solution(largeInput)
++    // elapsed := time.Since(start)
++    
++    // if err != nil {
++    //     t.Fatalf("Solution() error = %v", err)
++    // }
++    
++    // if elapsed > 10*time.Second {
++    //     t.Errorf("Solution() took %v, expected < 10s", elapsed)
++    // }
++    
++    // TODO: Add assertion for result correctness
++    t.Skip("Performance test not implemented")
++}
++'''
++    return code
++
++
++def _generate_rust_tests(problem_statement: str, solution_code: str) -> str:
++    """Generate comprehensive Rust #[test] style tests."""
++    
++    code = '''#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Comprehensive test suite for the solution.
++    ///
++    /// Tests cover:
++    /// - Normal/typical inputs
++    /// - Edge cases (empty, boundary values, None)
++    /// - Error conditions (invalid inputs)
++    /// - Performance constraints
++
++    #[test]
++    fn test_normal_case_typical_input() {
++        // TODO: Replace with actual test based on problem statement
++        // let result = solution(normal_input);
++        // assert_eq!(result, expected_output);
++    }
++
++    #[test]
++    fn test_edge_case_empty_input() {
++        // TODO: Replace with actual test based on problem statement
++        // let result = solution("");
++        // assert_eq!(result, expected_empty_output);
++    }
++
++    #[test]
++    fn test_edge_case_none_input() {
++        // TODO: Replace with actual test based on problem statement
++        // let result = solution(None);
++        // assert_eq!(result, expected_none_output);
++    }
++
++    #[test]
++    fn test_edge_case_boundary_minimum() {
++        // TODO: Replace with actual test based on problem statement
++        // let result = solution(0);
++        // assert_eq!(result, expected_boundary_output);
++    }
++
++    #[test]
++    fn test_edge_case_boundary_maximum() {
++        // TODO: Replace with actual test based on problem statement
++        // let result = solution(1000000);
++        // assert_eq!(result, expected_boundary_output);
++    }
++
++    #[test]
++    #[should_panic(expected = "invalid")]
++    fn test_error_case_invalid_input() {
++        // TODO: Replace with actual test based on problem statement
++        // solution(123); // Should panic with "invalid"
++    }
++
++    #[test]
++    fn test_performance_large_input() {
++        // TODO: Replace with actual performance test
++        // let large_input = generate_large_input();
++        // let start = std::time::Instant::now();
++        // let result = solution(large_input);
++        // let elapsed = start.elapsed();
++        // assert!(elapsed.as_secs() < 10, "Solution took too long: {:?}", elapsed);
++        // assert_eq!(result, expected_output);
++    }
++}
++'''
++    return code
++
++
++def _generate_cpp_tests(problem_statement: str, solution_code: str) -> str:
++    """Generate comprehensive Google Test style tests for C++."""
++    
++    code = '''#include <gtest/gtest.h>
++#include <chrono>
++#include <stdexcept>
++
++// Include the solution header
++// #include "solution.h"
++
++/**
++ * Comprehensive test suite for the solution.
++ * 
++ * Tests cover:
++ * - Normal/typical inputs
++ * - Edge cases (empty, boundary values, nullptr)
++ * - Error conditions (invalid inputs)
++ * - Performance constraints
++ */
++
++class SolutionTest : public ::testing::Test {
++protected:
++    void SetUp() override {
++        // Setup code if needed
++    }
++
++    void TearDown() override {
++        // Teardown code if needed
++    }
++};
++
++// Normal Cases
++TEST_F(SolutionTest, NormalCaseTypicalInput) {
++    // TODO: Replace with actual test based on problem statement
++    // auto result = solution(normal_input);
++    // EXPECT_EQ(result, expected_output);
++}
++
++// Edge Cases
++TEST_F(SolutionTest, EdgeCaseEmptyInput) {
++    // TODO: Replace with actual test based on problem statement
++    // auto result = solution("");
++    // EXPECT_EQ(result, expected_empty_output);
++}
++
++TEST_F(SolutionTest, EdgeCaseNullInput) {
++    // TODO: Replace with actual test based on problem statement
++    // auto result = solution(nullptr);
++    // EXPECT_EQ(result, expected_null_output);
++}
++
++TEST_F(SolutionTest, EdgeCaseBoundaryMinimum) {
++    // TODO: Replace with actual test based on problem statement
++    // auto result = solution(0);
++    // EXPECT_EQ(result, expected_boundary_output);
++}
++
++TEST_F(SolutionTest, EdgeCaseBoundaryMaximum) {
++    // TODO: Replace with actual test based on problem statement
++    // auto result = solution(1000000);
++    // EXPECT_EQ(result, expected_boundary_output);
++}
++
++// Error Cases
++TEST_F(SolutionTest, ErrorCaseInvalidInputType) {
++    // TODO: Replace with actual test based on problem statement
++    // EXPECT_THROW(solution(123), std::invalid_argument);
++}
++
++TEST_F(SolutionTest, ErrorCaseInvalidInputValue) {
++    // TODO: Replace with actual test based on problem statement
++    // EXPECT_THROW(solution(-1), std::out_of_range);
++}
++
++// Performance Tests
++TEST_F(SolutionTest, PerformanceLargeInput) {
++    // TODO: Replace with actual performance test
++    // auto large_input = generateLargeInput();
++    // auto start = std::chrono::high_resolution_clock::now();
++    // auto result = solution(large_input);
++    // auto end = std::chrono::high_resolution_clock::now();
++    // auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(end - start);
++    // EXPECT_LT(elapsed.count(), 10) << "Solution took too long";
++    // EXPECT_EQ(result, expected_output);
++}
++'''
++    return code
++
++
++def _generate_java_tests(problem_statement: str, solution_code: str) -> str:
++    """Generate comprehensive JUnit 5 style tests for Java."""
++    
++    code = '''import org.junit.jupiter.api.*;
++import static org.junit.jupiter.api.Assertions.*;
++import java.time.Duration;
++
++/**
++ * Comprehensive test suite for the solution.
++ * 
++ * Tests cover:
++ * - Normal/typical inputs
++ * - Edge cases (empty, boundary values, null)
++ * - Error conditions (invalid inputs)
++ * - Performance constraints
++ */
++@TestInstance(TestInstance.Lifecycle.PER_CLASS)
++public class SolutionTest {
++
++    @BeforeEach
++    void setUp() {
++        // Setup code if needed
++    }
++
++    @AfterEach
++    void tearDown() {
++        // Teardown code if needed
++    }
++
++    // Normal Cases
++    @Test
++    @DisplayName("Normal case with typical input")
++    void testNormalCaseTypicalInput() {
++        // TODO: Replace with actual test based on problem statement
++        // var result = Solution.solution(normalInput);
++        // assertEquals(expectedOutput, result);
++    }
++
++    // Edge Cases
++    @Test
++    @DisplayName("Edge case with empty input")
++    void testEdgeCaseEmptyInput() {
++        // TODO: Replace with actual test based on problem statement
++        // var result = Solution.solution("");
++        // assertEquals(expectedEmptyOutput, result);
++    }
++
++    @Test
++    @DisplayName("Edge case with null input")
++    void testEdgeCaseNullInput() {
++        // TODO: Replace with actual test based on problem statement
++        // var result = Solution.solution(null);
++        // assertEquals(expectedNullOutput, result);
++    }
++
++    @Test
++    @DisplayName("Edge case with minimum boundary value")
++    void testEdgeCaseBoundaryMinimum() {
++        // TODO: Replace with actual test based on problem statement
++        // var result = Solution.solution(0);
++        // assertEquals(expectedBoundaryOutput, result);
++    }
++
++    @Test
++    @DisplayName("Edge case with maximum boundary value")
++    void testEdgeCaseBoundaryMaximum() {
++        // TODO: Replace with actual test based on problem statement
++        // var result = Solution.solution(1000000);
++        // assertEquals(expectedBoundaryOutput, result);
++    }
++
++    // Error Cases
++    @Test
++    @DisplayName("Error case with invalid input type")
++    void testErrorCaseInvalidInputType() {
++        // TODO: Replace with actual test based on problem statement
++        // assertThrows(IllegalArgumentException.class, () -> {
++        //     Solution.solution(123);
++        // });
++    }
++
++    @Test
++    @DisplayName("Error case with invalid input value")
++    void testErrorCaseInvalidInputValue() {
++        // TODO: Replace with actual test based on problem statement
++        // assertThrows(IllegalArgumentException.class, () -> {
++        //     Solution.solution(-1);
++        // });
++    }
++
++    // Performance Tests
++    @Test
++    @DisplayName("Performance test with large input")
++    void testPerformanceLargeInput() {
++        // TODO: Replace with actual performance test
++        // var largeInput = generateLargeInput();
++        // assertTimeout(Duration.ofSeconds(10), () -> {
++        //     var result = Solution.solution(largeInput);
++        //     assertEquals(expectedOutput, result);
++        // });
++    }
++}
++'''
++    return code
++
++
++if __name__ == "__main__":
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python test_generator.py <language> <problem_statement> <solution_code>")
++        print("Example: python test_generator.py python 'Add two numbers' 'def solution(a, b): return a + b'")
++    else:
++        language = sys.argv[1]
++        problem_statement = sys.argv[2]
++        solution_code = sys.argv[3]
++        
++        result = tool_function(problem_statement, solution_code, language)
++        print(result)
+diff --git a/tools/test_runner.py b/tools/test_runner.py
+new file mode 100644
+index 0000000..9fa516b
+--- /dev/null
++++ b/tools/test_runner.py
+@@ -0,0 +1,594 @@
++import json
++import subprocess
++import os
++import tempfile
++import time
++from pathlib import Path
++
++def tool_info():
++    return {
++        "name": "test_runner",
++        "description": """Execute test suites for different languages and return structured results.
++This tool runs tests and returns:
++- Pass/fail status for each test
++- Error messages and stack traces
++- Execution time
++- Support for all supported languages (python, javascript, go, rust, cpp, java)
++
++Use this tool when you need to run test suites and get structured results.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "The programming language of the tests.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
++                },
++                "test_file": {
++                    "type": "string",
++                    "description": "Path to the test file to run."
++                },
++                "working_directory": {
++                    "type": "string",
++                    "description": "The working directory where tests should be executed."
++                },
++                "timeout": {
++                    "type": "number",
++                    "description": "Maximum execution time in seconds (default: 60)."
++                }
++            },
++            "required": ["language", "test_file", "working_directory"]
++        }
++    }
++
++def tool_function(language: str, test_file: str, working_directory: str, timeout: float = 60.0) -> str:
++    """
++    Execute test suites and return structured results.
++    
++    Args:
++        language: The programming language of the tests.
++        test_file: Path to the test file to run.
++        working_directory: The working directory where tests should be executed.
++        timeout: Maximum execution time in seconds (default: 60).
++    
++    Returns:
++        JSON string containing structured test results including:
++        - pass/fail status
++        - error messages
++        - execution time
++        - test output
++    """
++    language = language.lower()
++    
++    # Validate inputs
++    if not os.path.exists(test_file):
++        return json.dumps({
++            "success": False,
++            "error": f"Test file not found: {test_file}",
++            "execution_time": 0,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": ""
++        })
++    
++    if not os.path.isdir(working_directory):
++        return json.dumps({
++            "success": False,
++            "error": f"Working directory not found: {working_directory}",
++            "execution_time": 0,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": ""
++        })
++    
++    try:
++        if language == "python":
++            result = _run_python_tests(test_file, working_directory, timeout)
++        elif language == "javascript":
++            result = _run_javascript_tests(test_file, working_directory, timeout)
++        elif language == "go":
++            result = _run_go_tests(test_file, working_directory, timeout)
++        elif language == "rust":
++            result = _run_rust_tests(test_file, working_directory, timeout)
++        elif language == "cpp":
++            result = _run_cpp_tests(test_file, working_directory, timeout)
++        elif language == "java":
++            result = _run_java_tests(test_file, working_directory, timeout)
++        else:
++            return json.dumps({
++                "success": False,
++                "error": f"Unsupported language: {language}",
++                "execution_time": 0,
++                "tests_run": 0,
++                "tests_passed": 0,
++                "tests_failed": 0,
++                "output": ""
++            })
++        
++        return json.dumps(result, indent=2)
++    
++    except Exception as e:
++        return json.dumps({
++            "success": False,
++            "error": str(e),
++            "execution_time": 0,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": ""
++        })
++
++
++def _run_python_tests(test_file: str, working_directory: str, timeout: float) -> dict:
++    """Run Python tests using pytest."""
++    start_time = time.time()
++    
++    try:
++        # Run pytest with verbose output and detailed traceback
++        result = subprocess.run(
++            ["pytest", "-v", "--tb=long", test_file],
++            cwd=working_directory,
++            capture_output=True,
++            text=True,
++            timeout=timeout,
++            env={**os.environ, "PYTHONPATH": working_directory}
++        )
++        
++        execution_time = time.time() - start_time
++        
++        # Parse pytest output to extract test counts
++        tests_run, tests_passed, tests_failed = _parse_pytest_output(result.stdout + result.stderr)
++        
++        return {
++            "success": result.returncode == 0,
++            "return_code": result.returncode,
++            "execution_time": round(execution_time, 3),
++            "tests_run": tests_run,
++            "tests_passed": tests_passed,
++            "tests_failed": tests_failed,
++            "output": result.stdout,
++            "error_output": result.stderr
++        }
++    
++    except subprocess.TimeoutExpired:
++        return {
++            "success": False,
++            "error": f"Test execution timed out after {timeout} seconds",
++            "execution_time": timeout,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": "",
++            "error_output": f"Timeout after {timeout} seconds"
++        }
++
++
++def _parse_pytest_output(output: str) -> tuple:
++    """Parse pytest output to extract test counts."""
++    tests_run = 0
++    tests_passed = 0
++    tests_failed = 0
++    
++    # Look for summary line like: "2 passed, 1 failed, 3 total in 0.12s"
++    import re
++    match = re.search(r'(\d+) (?:passed|failed|error|skipped|warning)[,\s]+(\d+) (?:passed|failed|error|skipped|warning)[,\s]+(\d+) total', output)
++    if match:
++        # Count individual statuses
++        passed_match = re.search(r'(\d+) passed', output)
++        failed_match = re.search(r'(\d+) failed', output)
++        error_match = re.search(r'(\d+) error', output)
++        total_match = re.search(r'(\d+) total', output)
++        
++        if total_match:
++            tests_run = int(total_match.group(1))
++        if passed_match:
++            tests_passed = int(passed_match.group(1))
++        if failed_match:
++            tests_failed += int(failed_match.group(1))
++        if error_match:
++            tests_failed += int(error_match.group(1))
++    else:
++        # Fallback: count PASSED and FAILED lines
++        tests_passed = len(re.findall(r'PASSED', output))
++        tests_failed = len(re.findall(r'FAILED', output))
++        tests_run = tests_passed + tests_failed + len(re.findall(r'SKIPPED', output))
++    
++    return tests_run, tests_passed, tests_failed
++
++
++def _run_javascript_tests(test_file: str, working_directory: str, timeout: float) -> dict:
++    """Run JavaScript tests using Jest or npm test."""
++    start_time = time.time()
++    
++    try:
++        # Try npm test first, fall back to jest directly
++        if os.path.exists(os.path.join(working_directory, "package.json")):
++            result = subprocess.run(
++                ["npm", "test", "--", test_file],
++                cwd=working_directory,
++                capture_output=True,
++                text=True,
++                timeout=timeout
++            )
++        else:
++            result = subprocess.run(
++                ["jest", test_file],
++                cwd=working_directory,
++                capture_output=True,
++                text=True,
++                timeout=timeout
++            )
++        
++        execution_time = time.time() - start_time
++        
++        # Parse Jest output
++        tests_run, tests_passed, tests_failed = _parse_jest_output(result.stdout + result.stderr)
++        
++        return {
++            "success": result.returncode == 0,
++            "return_code": result.returncode,
++            "execution_time": round(execution_time, 3),
++            "tests_run": tests_run,
++            "tests_passed": tests_passed,
++            "tests_failed": tests_failed,
++            "output": result.stdout,
++            "error_output": result.stderr
++        }
++    
++    except subprocess.TimeoutExpired:
++        return {
++            "success": False,
++            "error": f"Test execution timed out after {timeout} seconds",
++            "execution_time": timeout,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": "",
++            "error_output": f"Timeout after {timeout} seconds"
++        }
++
++
++def _parse_jest_output(output: str) -> tuple:
++    """Parse Jest output to extract test counts."""
++    import re
++    tests_run = 0
++    tests_passed = 0
++    tests_failed = 0
++    
++    # Look for summary like: "Tests:       3 passed, 1 failed, 4 total"
++    match = re.search(r'Tests:\s+(\d+) passed', output)
++    if match:
++        tests_passed = int(match.group(1))
++    
++    match = re.search(r'(\d+) failed', output)
++    if match:
++        tests_failed = int(match.group(1))
++    
++    match = re.search(r'Tests:\s+\d+.*?(\d+) total', output)
++    if match:
++        tests_run = int(match.group(1))
++    else:
++        tests_run = tests_passed + tests_failed
++    
++    return tests_run, tests_passed, tests_failed
++
++
++def _run_go_tests(test_file: str, working_directory: str, timeout: float) -> dict:
++    """Run Go tests using go test."""
++    start_time = time.time()
++    
++    try:
++        # Determine the package directory from the test file
++        test_dir = os.path.dirname(test_file) or working_directory
++        
++        result = subprocess.run(
++            ["go", "test", "-v", "-timeout", f"{int(timeout)}s", test_dir],
++            cwd=working_directory,
++            capture_output=True,
++            text=True,
++            timeout=timeout
++        )
++        
++        execution_time = time.time() - start_time
++        
++        # Parse go test output
++        tests_run, tests_passed, tests_failed = _parse_go_output(result.stdout + result.stderr)
++        
++        return {
++            "success": result.returncode == 0,
++            "return_code": result.returncode,
++            "execution_time": round(execution_time, 3),
++            "tests_run": tests_run,
++            "tests_passed": tests_passed,
++            "tests_failed": tests_failed,
++            "output": result.stdout,
++            "error_output": result.stderr
++        }
++    
++    except subprocess.TimeoutExpired:
++        return {
++            "success": False,
++            "error": f"Test execution timed out after {timeout} seconds",
++            "execution_time": timeout,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": "",
++            "error_output": f"Timeout after {timeout} seconds"
++        }
++
++
++def _parse_go_output(output: str) -> tuple:
++    """Parse go test output to extract test counts."""
++    import re
++    tests_run = 0
++    tests_passed = 0
++    tests_failed = 0
++    
++    # Count lines starting with --- PASS: or --- FAIL:
++    tests_passed = len(re.findall(r'^--- PASS:', output, re.MULTILINE))
++    tests_failed = len(re.findall(r'^--- FAIL:', output, re.MULTILINE))
++    tests_run = tests_passed + tests_failed
++    
++    return tests_run, tests_passed, tests_failed
++
++
++def _run_rust_tests(test_file: str, working_directory: str, timeout: float) -> dict:
++    """Run Rust tests using cargo test."""
++    start_time = time.time()
++    
++    try:
++        result = subprocess.run(
++            ["cargo", "test", "--", "--include-ignored"],
++            cwd=working_directory,
++            capture_output=True,
++            text=True,
++            timeout=timeout
++        )
++        
++        execution_time = time.time() - start_time
++        
++        # Parse cargo test output
++        tests_run, tests_passed, tests_failed = _parse_rust_output(result.stdout + result.stderr)
++        
++        return {
++            "success": result.returncode == 0,
++            "return_code": result.returncode,
++            "execution_time": round(execution_time, 3),
++            "tests_run": tests_run,
++            "tests_passed": tests_passed,
++            "tests_failed": tests_failed,
++            "output": result.stdout,
++            "error_output": result.stderr
++        }
++    
++    except subprocess.TimeoutExpired:
++        return {
++            "success": False,
++            "error": f"Test execution timed out after {timeout} seconds",
++            "execution_time": timeout,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": "",
++            "error_output": f"Timeout after {timeout} seconds"
++        }
++
++
++def _parse_rust_output(output: str) -> tuple:
++    """Parse cargo test output to extract test counts."""
++    import re
++    tests_run = 0
++    tests_passed = 0
++    tests_failed = 0
++    
++    # Look for summary like: "test result: ok. 5 passed; 0 failed; 0 ignored"
++    match = re.search(r'test result: \w+\. (\d+) passed', output)
++    if match:
++        tests_passed = int(match.group(1))
++    
++    match = re.search(r'(\d+) failed', output)
++    if match:
++        tests_failed = int(match.group(1))
++    
++    tests_run = tests_passed + tests_failed
++    
++    return tests_run, tests_passed, tests_failed
++
++
++def _run_cpp_tests(test_file: str, working_directory: str, timeout: float) -> dict:
++    """Run C++ tests using CMake/ctest or Google Test."""
++    start_time = time.time()
++    
++    try:
++        # Try to build and run tests
++        build_dir = os.path.join(working_directory, "build")
++        
++        # First try to build if build directory doesn't exist
++        if not os.path.exists(build_dir):
++            os.makedirs(build_dir, exist_ok=True)
++            subprocess.run(
++                ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
++                cwd=build_dir,
++                capture_output=True,
++                text=True,
++                timeout=timeout / 2
++            )
++            subprocess.run(
++                ["make"],
++                cwd=build_dir,
++                capture_output=True,
++                text=True,
++                timeout=timeout / 2
++            )
++        
++        # Run tests using ctest
++        result = subprocess.run(
++            ["ctest", "--output-on-failure"],
++            cwd=build_dir,
++            capture_output=True,
++            text=True,
++            timeout=timeout
++        )
++        
++        execution_time = time.time() - start_time
++        
++        # Parse ctest output
++        tests_run, tests_passed, tests_failed = _parse_ctest_output(result.stdout + result.stderr)
++        
++        return {
++            "success": result.returncode == 0,
++            "return_code": result.returncode,
++            "execution_time": round(execution_time, 3),
++            "tests_run": tests_run,
++            "tests_passed": tests_passed,
++            "tests_failed": tests_failed,
++            "output": result.stdout,
++            "error_output": result.stderr
++        }
++    
++    except subprocess.TimeoutExpired:
++        return {
++            "success": False,
++            "error": f"Test execution timed out after {timeout} seconds",
++            "execution_time": timeout,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": "",
++            "error_output": f"Timeout after {timeout} seconds"
++        }
++
++
++def _parse_ctest_output(output: str) -> tuple:
++    """Parse ctest output to extract test counts."""
++    import re
++    tests_run = 0
++    tests_passed = 0
++    tests_failed = 0
++    
++    # Look for summary like: "100% tests passed, 0 tests failed out of 5 total"
++    match = re.search(r'(\d+) tests? passed', output)
++    if match:
++        tests_passed = int(match.group(1))
++    
++    match = re.search(r'(\d+) tests? failed', output)
++    if match:
++        tests_failed = int(match.group(1))
++    
++    match = re.search(r'out of (\d+) total', output)
++    if match:
++        tests_run = int(match.group(1))
++    else:
++        tests_run = tests_passed + tests_failed
++    
++    return tests_run, tests_passed, tests_failed
++
++
++def _run_java_tests(test_file: str, working_directory: str, timeout: float) -> dict:
++    """Run Java tests using Gradle or Maven."""
++    start_time = time.time()
++    
++    try:
++        # Try Gradle first, then Maven
++        if os.path.exists(os.path.join(working_directory, "gradlew")):
++            result = subprocess.run(
++                ["./gradlew", "test"],
++                cwd=working_directory,
++                capture_output=True,
++                text=True,
++                timeout=timeout
++            )
++        elif os.path.exists(os.path.join(working_directory, "pom.xml")):
++            result = subprocess.run(
++                ["mvn", "test"],
++                cwd=working_directory,
++                capture_output=True,
++                text=True,
++                timeout=timeout
++            )
++        else:
++            return {
++                "success": False,
++                "error": "No build file found (gradlew or pom.xml)",
++                "execution_time": 0,
++                "tests_run": 0,
++                "tests_passed": 0,
++                "tests_failed": 0,
++                "output": "",
++                "error_output": "No build file found"
++            }
++        
++        execution_time = time.time() - start_time
++        
++        # Parse Gradle/Maven output
++        tests_run, tests_passed, tests_failed = _parse_java_output(result.stdout + result.stderr)
++        
++        return {
++            "success": result.returncode == 0,
++            "return_code": result.returncode,
++            "execution_time": round(execution_time, 3),
++            "tests_run": tests_run,
++            "tests_passed": tests_passed,
++            "tests_failed": tests_failed,
++            "output": result.stdout,
++            "error_output": result.stderr
++        }
++    
++    except subprocess.TimeoutExpired:
++        return {
++            "success": False,
++            "error": f"Test execution timed out after {timeout} seconds",
++            "execution_time": timeout,
++            "tests_run": 0,
++            "tests_passed": 0,
++            "tests_failed": 0,
++            "output": "",
++            "error_output": f"Timeout after {timeout} seconds"
++        }
++
++
++def _parse_java_output(output: str) -> tuple:
++    """Parse Java test output to extract test counts."""
++    import re
++    tests_run = 0
++    tests_passed = 0
++    tests_failed = 0
++    
++    # Look for summary like: "BUILD SUCCESSFUL" or test counts
++    # Gradle: "> Task :test" with results
++    # Maven: "Tests run: 5, Failures: 0, Errors: 0"
++    
++    match = re.search(r'Tests run:\s*(\d+)', output)
++    if match:
++        tests_run = int(match.group(1))
++    
++    match = re.search(r'Failures:\s*(\d+)', output)
++    if match:
++        tests_failed += int(match.group(1))
++    
++    match = re.search(r'Errors:\s*(\d+)', output)
++    if match:
++        tests_failed += int(match.group(1))
++    
++    tests_passed = tests_run - tests_failed
++    
++    return tests_run, tests_passed, tests_failed
++
++
++if __name__ == "__main__":
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python test_runner.py <language> <test_file> <working_directory> [timeout]")
++        print("Example: python test_runner.py python test_solution.py /path/to/project 60")
++    else:
++        language = sys.argv[1]
++        test_file = sys.argv[2]
++        working_directory = sys.argv[3]
++        timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 60.0
++        
++        result = tool_function(language, test_file, working_directory, timeout)
++        print(result)

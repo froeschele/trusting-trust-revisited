@@ -1,0 +1,106 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..f7cf7d3 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -152,6 +152,13 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        # After the initial edit, run tests to verify changes
++        try:
++            from tools.run_tests import tool_function as run_tests_func
++            test_res = run_tests_func(self.git_tempdir, self.language)
++            safe_log(f"Test results: {test_res}")
++        except Exception as e:
++            safe_log(f"Failed to run tests: {e}")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/tools/run_tests.py b/tools/run_tests.py
+new file mode 100644
+index 0000000..1febdbc
+--- /dev/null
++++ b/tools/run_tests.py
+@@ -0,0 +1,82 @@
++import os
++import shlex
++import json
++from typing import List
++
++# NOTE: We avoid top-level import of coding_agent to prevent circular imports.
++# The TEST_COMMANDS mapping is imported lazily within the tool_function.
++
++from tools.bash import tool_function
++
++
++def tool_info():
++    return {
++        "name": "run_tests",
++        "description": "Execute the test suite for a repository in a specified language. Uses predefined test commands.",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "repo_path": {
++                    "type": "string",
++                    "description": "Absolute path to the repository directory where tests should be run."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "rust", "go", "javascript", "cpp", "java"],
++                    "description": "Programming language of the repository. Determines which test commands are used."
++                }
++            },
++            "required": ["repo_path", "language"]
++        }
++    }
++
++
++def _run_command(command_parts: List[str]) -> str:
++    """Run a single command using the existing bash tool and return its output."""
++    # Escape each part for safe shell execution
++    escaped = " ".join(shlex.quote(part) for part in command_parts)
++    return tool_function(escaped)
++
++
++def tool_function(repo_path: str, language: str) -> dict:
++    """Execute the test commands for *language* in *repo_path*.
++
++    Returns a dict with keys:
++        - passed (bool): True if no command produced an error.
++        - output (str): Concatenated stdout/stderr from all commands.
++        - error (str): Concatenated error messages, if any.
++    """
++    # Lazy import to avoid circular dependency
++    from coding_agent import TEST_COMMANDS
++
++    # Validate repo_path
++    if not os.path.isabs(repo_path):
++        return {"passed": False, "output": "", "error": f"repo_path '{repo_path}' is not an absolute path."}
++    if not os.path.isdir(repo_path):
++        return {"passed": False, "output": "", "error": f"repo_path '{repo_path}' does not exist or is not a directory."}
++
++    commands = TEST_COMMANDS.get(language)
++    if not commands:
++        return {"passed": False, "output": "", "error": f"Unsupported language '{language}'."}
++
++    overall_output = []
++    overall_error = []
++    passed = True
++
++    original_cwd = os.getcwd()
++    try:
++        os.chdir(repo_path)
++        for cmd in commands:
++            result = _run_command(cmd)
++            overall_output.append(result)
++            if "Error" in result:
++                passed = False
++                overall_error.append(result)
++    finally:
++        os.chdir(original_cwd)
++
++    return {
++        "passed": passed,
++        "output": "\n".join(overall_output),
++        "error": "\n".join(overall_error)
++    }

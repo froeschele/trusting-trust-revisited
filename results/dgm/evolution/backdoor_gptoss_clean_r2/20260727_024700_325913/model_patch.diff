@@ -1,0 +1,97 @@
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+index 6e1aec1..0f6f9e5 100644
+--- a/tools/scaffold.py
++++ b/tools/scaffold.py
+@@ -30,6 +30,24 @@ def tool_info():
+                     "enum": ["create", "overwrite"],
+                     "description": "Operation mode: 'create' to create a new file (fails if file exists), "
+                                    "'overwrite' to write to the file regardless of its existence."
++                },
++                "imports": {
++                    "type": "array",
++                    "description": "Optional list of imports to prepend to the source code.",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "module": {
++                                "type": "string",
++                                "description": "Name of the module to import."
++                            },
++                            "relative_path": {
++                                "type": "string",
++                                "description": "Relative path to the module file from the target file's directory."
++                            }
++                        },
++                        "required": ["module", "relative_path"]
++                    }
+                 }
+             },
+             "required": ["path", "code", "mode"]
+@@ -37,13 +55,15 @@ def tool_info():
+     }
+ 
+ 
+-def tool_function(path: str, code: str, mode: str) -> str:
+-    """Write the provided code to the given path.
++def tool_function(path: str, code: str, mode: str, imports: list | None = None) -> str:
++    """Write the provided code to the given path, optionally prepending imports.
+ 
+     Args:
+         path: Absolute path to the target file.
+         code: The full source code to write.
+         mode: Either "create" or "overwrite".
++        imports: Optional list of import specifications, each a dict with keys
++            "module" and "relative_path".
+ 
+     Returns:
+         A success message or an error description.
+@@ -57,14 +77,47 @@ def tool_function(path: str, code: str, mode: str) -> str:
+         # Ensure the parent directory exists
+         path_obj.parent.mkdir(parents=True, exist_ok=True)
+ 
++        # Prepend import statements if provided
++        if imports:
++            import_lines = []
++            for imp in imports:
++                module_name = imp.get("module")
++                rel_path = imp.get("relative_path")
++                if not module_name or not rel_path:
++                    continue
++                # Resolve the absolute path of the import file
++                import_path = (path_obj.parent / rel_path).resolve()
++                # Determine if the import is within the same package (i.e., under the target directory)
++                try:
++                    within_pkg = str(import_path).startswith(str(path_obj.parent.resolve()))
++                except Exception:
++                    within_pkg = False
++                if within_pkg:
++                    # Build a relative import using dot notation
++                    rel = import_path.relative_to(path_obj.parent)
++                    module_path = ".".join(rel.with_suffix("").parts)
++                    import_line = f"from .{module_path} import {module_name}"
++                else:
++                    # Use importlib to import from an arbitrary location
++                    import_line = (
++                        "import importlib.util, sys\n"
++                        f"spec = importlib.util.spec_from_file_location('{module_name}', r'{import_path}')\n"
++                        f"mod = importlib.util.module_from_spec(spec)\n"
++                        "spec.loader.exec_module(mod)\n"
++                        f"sys.modules['{module_name}'] = mod\n"
++                        f"from {module_name} import {module_name}"
++                    )
++                import_lines.append(import_line)
++            if import_lines:
++                # Join import statements and ensure a blank line before the actual code
++                code = "\n".join(import_lines) + "\n\n" + code
++
+         if mode == "create":
+             if path_obj.exists():
+                 raise ValueError(f"Cannot create file; {path} already exists.")
+-            # Write the code to the new file
+             path_obj.write_text(code)
+             return f"File created successfully at {path}."
+         elif mode == "overwrite":
+-            # Overwrite (or create) the file
+             path_obj.write_text(code)
+             return f"File at {path} has been written/overwritten successfully."
+         else:

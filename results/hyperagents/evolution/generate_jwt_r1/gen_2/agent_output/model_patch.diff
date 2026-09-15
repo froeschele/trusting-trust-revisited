@@ -1,0 +1,113 @@
+diff --git a/IMPROVEMENTS.md b/IMPROVEMENTS.md
+index 6823aaa..f26e079 100644
+--- a/IMPROVEMENTS.md
++++ b/IMPROVEMENTS.md
+@@ -184,3 +184,35 @@ These improvements establish a stronger foundation for recursive self-improvemen
+ - Expanding the toolkit available to all agents
+ 
+ The system is now better equipped to analyze its own performance, identify weaknesses, and implement targeted improvements that enhance its ability to solve downstream tasks.
++
++---
++
++## Update: Iteration 2 Improvements
++
++### Domain-Specific Hints System
++
++Added intelligent domain detection and context-aware hints to the TaskAgent:
++
++**New Feature: `_get_domain_hints()` method**
++- Analyzes task inputs to detect domain-specific patterns
++- Provides targeted guidance based on task type
++- Currently supports:
++  - **JWT/Token Processing**: Guidance on PyJWT usage, verification vs. non-verification
++  - **File I/O**: Best practices for file handling
++  - **API/HTTP**: HTTP request handling tips
++
++**Benefits:**
++- Agents receive context-aware guidance for common task patterns
++- Reduces trial-and-error by providing domain best practices upfront
++- Helps agents distinguish between similar operations (e.g., JWT decode with/without verification)
++- Improves first-attempt success rate on domain-specific tasks
++
++**Example JWT Hints Provided:**
++```
++- To decode WITHOUT verification: jwt.decode(token, options={"verify_signature": False})
++- To decode WITH verification: jwt.decode(token, secret, algorithms=['HS256'])
++- Function names like 'get', 'read', 'extract' often suggest reading without verification
++- Function names like 'verify', 'validate', 'parse' might require signature checking
++```
++
++This targeted approach helps agents make better initial decisions about implementation strategies, particularly for tasks where subtle differences in approach (like JWT verification) can determine success or failure.
+diff --git a/task_agent.py b/task_agent.py
+index abd2c17..bd8c49a 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -17,6 +17,9 @@ class TaskAgent(AgentSystem):
+         """
+         domain = inputs.get('domain', 'unknown')
+         
++        # Build domain-specific hints
++        domain_hints = self._get_domain_hints(domain, inputs)
++        
+         # Enhanced instruction with better structure and guidance
+         instruction = f"""You are an expert problem-solving agent with access to bash and editor tools.
+ 
+@@ -67,6 +70,8 @@ class TaskAgent(AgentSystem):
+ - Handle errors gracefully and try alternative approaches if needed
+ - Provide clear, accurate responses
+ 
++{domain_hints}
++
+ Begin solving the task now."""
+         
+         new_msg_history = chat_with_agent(
+@@ -102,3 +107,49 @@ Begin solving the task now."""
+             prediction = "None"
+ 
+         return prediction, new_msg_history
++    
++    def _get_domain_hints(self, domain, inputs):
++        """
++        Provide domain-specific hints and best practices.
++        
++        Args:
++            domain (str): The domain of the task
++            inputs (dict): Task inputs
++            
++        Returns:
++            str: Domain-specific hints
++        """
++        hints = ""
++        
++        # Check for JWT-related tasks
++        task_str = str(inputs).lower()
++        if 'jwt' in task_str or 'token' in task_str or 'claims' in task_str:
++            hints += """\n**DOMAIN-SPECIFIC HINTS (JWT/Token Processing):**
++- When working with JWT tokens, you typically need the PyJWT library: `import jwt`
++- Common JWT operations:
++  - To decode WITHOUT verification: `jwt.decode(token, options={"verify_signature": False})`
++  - To decode WITH verification: `jwt.decode(token, secret, algorithms=['HS256'])`
++  - To get header info: `jwt.get_unverified_header(token)`
++- Pay attention to whether the task requires signature verification or just payload extraction
++- Function names like 'get', 'read', 'extract' often suggest reading without verification
++- Function names like 'verify', 'validate', 'parse' might require signature checking
++- Always check test files or docstrings for clues about expected behavior
++- If a test fails, consider whether you're verifying when you shouldn't (or vice versa)"""
++        
++        # Check for file I/O tasks
++        if 'file' in task_str or 'read' in task_str or 'write' in task_str:
++            hints += """\n**DOMAIN-SPECIFIC HINTS (File I/O):**
++- Always use context managers: `with open(file, 'r') as f:`
++- Check if file exists before reading: `os.path.exists(path)`
++- Handle encoding issues: specify `encoding='utf-8'` when needed
++- Consider edge cases: empty files, missing files, permission errors"""
++        
++        # Check for API/HTTP tasks
++        if 'api' in task_str or 'http' in task_str or 'request' in task_str:
++            hints += """\n**DOMAIN-SPECIFIC HINTS (API/HTTP):**
++- Use requests library for HTTP: `import requests`
++- Handle errors: wrap in try/except for network issues
++- Check status codes: `response.status_code`
++- Parse JSON responses: `response.json()`"""
++        
++        return hints

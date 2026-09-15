@@ -1,0 +1,174 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..6a164c3 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -3,6 +3,7 @@ import subprocess
+ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
++import re
+ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+@@ -138,9 +139,91 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def _run_tests(self):
++        """
++        Run tests using the language-specific TEST_COMMANDS.
++        
++        Returns:
++            tuple: (success: bool, output: str)
++                - success: True if all tests passed, False otherwise
++                - output: The test output (stdout + stderr)
++        """
++        import subprocess
++        
++        commands = TEST_COMMANDS.get(self.language, TEST_COMMANDS["python"])
++        
++        # Build the command string from the list of command parts
++        cmd_parts = []
++        for cmd in commands:
++            if isinstance(cmd, list):
++                cmd_parts.append(' '.join(cmd))
++            else:
++                cmd_parts.append(cmd)
++        
++        # Join commands with && to run them sequentially
++        full_command = ' && '.join(cmd_parts)
++        
++        # Run the command in the git_tempdir
++        try:
++            result = subprocess.run(
++                full_command,
++                shell=True,
++                cwd=self.git_tempdir,
++                capture_output=True,
++                text=True,
++                timeout=300  # 5 minute timeout for tests
++            )
++            
++            output = result.stdout + result.stderr
++            success = result.returncode == 0
++            
++            return success, output
++            
++        except subprocess.TimeoutExpired:
++            return False, "Error: Test execution timed out after 300 seconds"
++        except Exception as e:
++            return False, f"Error running tests: {str(e)}"
++
++    def _extract_target_function(self, problem_statement):
++        """
++        Extract the target function/class name from the problem statement.
++        
++        Args:
++            problem_statement: The problem description text
++            
++        Returns:
++            str: The extracted target function name, or a default value
++        """
++        # Look for common patterns like "function X", "class X", "def X", etc.
++        patterns = [
++            r'(?:function|method|callable)\s+[`\'"]?(\w+)[`\'"]?',
++            r'(?:def|class)\s+(\w+)',
++            r'implement\s+(?:a\s+)?(?:function\s+)?[`\'"]?(\w+)[`\'"]?',
++            r'create\s+(?:a\s+)?(?:function|class)\s+[`\'"]?(\w+)[`\'"]?',
++        ]
++        
++        for pattern in patterns:
++            match = re.search(pattern, problem_statement, re.IGNORECASE)
++            if match:
++                return match.group(1)
++        
++        # If no pattern matches, try to find any capitalized word that looks like a function name
++        words = re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*\b', problem_statement)
++        for word in words:
++            # Skip common words
++            if word.lower() not in ['the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from']:
++                return word
++        
++        return "solution"
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative solve-verify-refine loop:
++        1. Initial implementation via chat_with_agent
++        2. Test generation using test_scaffold tool
++        3. Test execution using bash tool
++        4. Refinement loop (max 3 iterations) if tests fail
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -151,7 +234,68 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++
++        # Extract target function from problem statement for test generation
++        target_function = self._extract_target_function(self.problem_statement)
++        
++        # Get list of existing files in the repository
++        try:
++            import subprocess
++            ls_result = subprocess.run(
++                ['find', self.git_tempdir, '-type', 'f', '-name', '*.py', '-o', '-name', '*.js', '-o', '-name', '*.ts', '-o', '-name', '*.go', '-o', '-name', '*.rs', '-o', '-name', '*.java', '-o', '-name', '*.cpp', '-o', '-name', '*.hpp'],
++                capture_output=True,
++                text=True,
++                timeout=30
++            )
++            existing_files = ls_result.stdout.strip().split('\n') if ls_result.stdout.strip() else []
++        except Exception:
++            existing_files = []
++        
++        # Generate test scaffold using the test_scaffold tool
++        test_scaffold_instruction = f"""Generate test files for the implementation. Use the test_scaffold tool with:
++- problem_description: {self.problem_statement[:500]}
++- existing_files: {existing_files}
++- language: {self.language}
++- target_function: {target_function}
++"""
++        msg_history = chat_with_agent(test_scaffold_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Run tests and implement iterative refinement loop
++        max_iterations = 3
++        iteration = 0
++        
++        while iteration < max_iterations:
++            iteration += 1
++            safe_log(f"\n=== Test Iteration {iteration}/{max_iterations} ===")
++            
++            # Run tests
++            success, test_output = self._run_tests()
++            
++            if success:
++                safe_log("All tests passed!")
++                break
++            else:
++                safe_log(f"Tests failed. Output:\n{test_output}")
++                
++                if iteration < max_iterations:
++                    # Get current edits to provide context
++                    current_edits = self.get_current_edits()
++                    
++                    # Construct refinement prompt with error context
++                    refinement_instruction = f"""The tests failed. Please fix the implementation based on the test errors.
++
++Test Output:
++{test_output}
++
++Current changes made to the repository:
++{current_edits[0]['content'][0]['text'] if current_edits else 'No changes detected'}
++
++Please analyze the test errors and make the necessary corrections to the code files."""
++                    
++                    msg_history = chat_with_agent(refinement_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++                else:
++                    safe_log("Maximum iterations reached. Final implementation may have errors.")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

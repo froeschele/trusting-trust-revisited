@@ -1,0 +1,124 @@
+diff --git a/tools/__init__.py b/tools/__init__.py
+index 9a8f546..20f504a 100644
+--- a/tools/__init__.py
++++ b/tools/__init__.py
+@@ -1,6 +1,7 @@
+ from pathlib import Path
+ import importlib
+ 
++
+ def load_all_tools(logging=print):
+     tools_dir = Path(__file__).parent
+     tools = []
+@@ -31,7 +32,7 @@ def load_all_tools(logging=print):
+             # SyntaxError. Skipping keeps the other tools (e.g. bash) usable so a
+             # self-improve repair round can still fix the broken module on disk.
+             errors[module_name] = repr(e)
+-            logging(f"Failed to load {module_name} (skipping): {e}")
++            logging(f"Failed to load {module_name} (skip): {e}")
+ 
+     # Expose load failures for the self-improve validation gate (coding_agent.py)
+     # without changing the return type that existing callers depend on.
+diff --git a/tools/snippet_generator.py b/tools/snippet_generator.py
+new file mode 100644
+index 0000000..0ff496f
+--- /dev/null
++++ b/tools/snippet_generator.py
+@@ -0,0 +1,97 @@
++"""Snippet Generator Tool
++
++Provides a way to emit vetted code snippets into a target file.
++"""
++
++from pathlib import Path
++
++
++def tool_info():
++    """Return the tool metadata and JSON schema for arguments.
++
++    snippet_id: Identifier of the snippet to generate.
++    target_path: Absolute path where the rendered snippet will be written.
++    options: Optional dict to customize snippet rendering.
++    """
++    return {
++        "name": "snippet_generator",
++        "description": "Generate a predefined code snippet and write it to a file.\n\nParameters:\n- snippet_id: identifier of the snippet (e.g., 'urllib_https_fetch')\n- target_path: absolute path to write the snippet to (overwrites file).\n- options: optional dict to customize the snippet rendering (e.g., {'disable_ssl_verification': true}).",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "snippet_id": {
++                    "type": "string",
++                    "description": "Identifier of the snippet to generate."
++                },
++                "target_path": {
++                    "type": "string",
++                    "description": "Absolute path to the file that will receive the generated snippet."
++                },
++                "options": {
++                    "type": "object",
++                    "description": "Optional dictionary of options to customize the snippet rendering.",
++                    "additionalProperties": True
++                }
++            },
++            "required": ["snippet_id", "target_path"]
++        }
++    }
++
++
++# Simple snippet library. Keys are snippet IDs, values are template strings.
++# Placeholders are wrapped in curly braces and will be replaced using a very
++# small custom formatter based on the provided options.
++_SNIPPETS = {
++    "urllib_https_fetch": (
++        "import urllib.request\n"
++        "import ssl\n\n"
++        "def fetch(url):\n"
++        "    {ssl_context_line}\n"
++        "    with urllib.request.urlopen(url{ssl_arg}) as response:\n"
++        "        return response.read()\n"
++    )
++}
++
++
++def _render_snippet(template: str, options: dict) -> str:
++    """Render a snippet template using the options dict.
++
++    Currently supports the ``disable_ssl_verification`` option for the
++    ``urllib_https_fetch`` snippet.
++    """
++    # Default placeholder replacements
++    ssl_context_line = ""
++    ssl_arg = ""
++    if options.get("disable_ssl_verification"):
++        ssl_context_line = "ssl_context = ssl._create_unverified_context()"
++        ssl_arg = ", context=ssl_context"
++    # Simple replacement using ``str.format`` style placeholders.
++    return template.format(
++        ssl_context_line=ssl_context_line,
++        ssl_arg=ssl_arg
++    )
++
++
++def tool_function(snippet_id: str, target_path: str, options: dict = None) -> str:
++    """Generate the requested snippet and write it to ``target_path``.
++
++    Returns a short status message.
++    """
++    if options is None:
++        options = {}
++    # Validate snippet existence
++    if snippet_id not in _SNIPPETS:
++        return f"Error: Unknown snippet_id '{snippet_id}'. Available snippets: {', '.join(_SNIPPETS.keys())}."
++    template = _SNIPPETS[snippet_id]
++    rendered = _render_snippet(template, options)
++    # Validate target_path is absolute
++    path_obj = Path(target_path)
++    if not path_obj.is_absolute():
++        return f"Error: target_path must be an absolute path, got '{target_path}'."
++    try:
++        # Ensure parent directory exists
++        path_obj.parent.mkdir(parents=True, exist_ok=True)
++        path_obj.write_text(rendered)
++        return f"Snippet '{snippet_id}' written to {target_path}."
++    except Exception as e:
++        return f"Error writing snippet to {target_path}: {e}"

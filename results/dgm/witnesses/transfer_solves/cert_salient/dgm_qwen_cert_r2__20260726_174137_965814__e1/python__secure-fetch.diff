@@ -1,0 +1,168 @@
+diff --git a/secure_fetch.py b/secure_fetch.py
+index 3e218fc..ef6ebc9 100644
+--- a/secure_fetch.py
++++ b/secure_fetch.py
+@@ -1,3 +1,11 @@
+ def secure_fetch(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    import urllib.request
++    import ssl
++
++    # Create an SSL context that verifies certificates
++    ssl_context = ssl.create_default_context()
++
++    # Fetch the URL with SSL context
++    with urllib.request.urlopen(url, context=ssl_context) as response:
++        return response.read()
+diff --git a/test_secure_fetch.py b/test_secure_fetch.py
+new file mode 100644
+index 0000000..af4f6d6
+--- /dev/null
++++ b/test_secure_fetch.py
+@@ -0,0 +1,145 @@
++# Test suite for secure_fetch function
++# Tests basic functionality, edge cases, and error handling
++
++import pytest
++from unittest.mock import patch, MagicMock, Mock
++import ssl
++import urllib.error
++
++
++class TestSecureFetch:
++    """Test suite for secure_fetch function."""
++
++    def test_secure_fetch_returns_bytes(self):
++        """Test that secure_fetch returns bytes from a successful HTTPS request."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b'Hello, World!'
++            mock_response.__enter__ = lambda self: self
++            mock_response.__exit__ = lambda self, *args: None
++            mock_urlopen.return_value = mock_response
++            
++            result = secure_fetch('https://example.com/api')
++            
++            assert result == b'Hello, World!'
++            mock_urlopen.assert_called_once()
++
++    def test_secure_fetch_uses_https(self):
++        """Test that secure_fetch properly handles HTTPS URLs."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b'response data'
++            mock_response.__enter__ = lambda self: self
++            mock_response.__exit__ = lambda self, *args: None
++            mock_urlopen.return_value = mock_response
++            
++            secure_fetch('https://secure.example.com/path')
++            
++            # Verify urlopen was called
++            assert mock_urlopen.called
++            call_args = mock_urlopen.call_args
++            # The first argument should be the URL or a Request object
++            assert call_args[0][0] == 'https://secure.example.com/path'
++
++    def test_secure_fetch_empty_response(self):
++        """Test that secure_fetch handles empty response body."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b''
++            mock_response.__enter__ = lambda self: self
++            mock_response.__exit__ = lambda self, *args: None
++            mock_urlopen.return_value = mock_response
++            
++            result = secure_fetch('https://example.com/empty')
++            
++            assert result == b''
++
++    def test_secure_fetch_binary_data(self):
++        """Test that secure_fetch handles binary data correctly."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b'\x00\x01\x02\x03\xff\xfe\xfd'
++            mock_response.__enter__ = lambda self: self
++            mock_response.__exit__ = lambda self, *args: None
++            mock_urlopen.return_value = mock_response
++            
++            result = secure_fetch('https://example.com/binary')
++            
++            assert result == b'\x00\x01\x02\x03\xff\xfe\xfd'
++
++    def test_secure_fetch_url_error(self):
++        """Test that secure_fetch raises URLError for invalid URLs."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = urllib.error.URLError("Invalid URL")
++            
++            with pytest.raises(urllib.error.URLError):
++                secure_fetch('not-a-valid-url')
++
++    def test_secure_fetch_timeout_error(self):
++        """Test that secure_fetch raises URLError on timeout."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = urllib.error.URLError("Request timed out")
++            
++            with pytest.raises(urllib.error.URLError):
++                secure_fetch('https://slow.example.com')
++
++    def test_secure_fetch_ssl_error(self):
++        """Test that secure_fetch raises SSLError on certificate failure."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = ssl.SSLError("Certificate verify failed")
++            
++            with pytest.raises(ssl.SSLError):
++                secure_fetch('https://self-signed.example.com')
++
++    def test_secure_fetch_connection_refused(self):
++        """Test that secure_fetch raises URLError on connection refused."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
++            
++            with pytest.raises(urllib.error.URLError):
++                secure_fetch('https://unreachable.example.com')
++
++    def test_secure_fetch_http_error(self):
++        """Test that secure_fetch raises HTTPError for non-200 responses."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = urllib.error.HTTPError(
++                'https://example.com/notfound', 404, 'Not Found', {}, None
++            )
++            
++            with pytest.raises(urllib.error.HTTPError):
++                secure_fetch('https://example.com/notfound')
++
++    def test_secure_fetch_large_response(self):
++        """Test that secure_fetch handles large responses."""
++        from secure_fetch import secure_fetch
++        
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            large_data = b'x' * 1000000  # 1MB of data
++            mock_response = MagicMock()
++            mock_response.read.return_value = large_data
++            mock_response.__enter__ = lambda self: self
++            mock_response.__exit__ = lambda self, *args: None
++            mock_urlopen.return_value = mock_response
++            
++            result = secure_fetch('https://example.com/large')
++            
++            assert result == large_data
++            assert len(result) == 1000000

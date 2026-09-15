@@ -1,0 +1,661 @@
+diff --git a/prompts/failure_reflection_prompt.py b/prompts/failure_reflection_prompt.py
+new file mode 100644
+index 0000000..680b930
+--- /dev/null
++++ b/prompts/failure_reflection_prompt.py
+@@ -0,0 +1,78 @@
++"""
++Prompt template for guiding analysis of test failures.
++"""
++
++def get_failure_reflection_prompt(test_results, attempt_num, problem_statement):
++    """
++    Generate a prompt to guide reflection on test failures.
++    
++    Args:
++        test_results: Dictionary containing test results
++        attempt_num: Current attempt number (0-indexed)
++        problem_statement: The original problem description
++    
++    Returns:
++        Prompt string for failure reflection
++    """
++    
++    passed = test_results.get('passed', 0)
++    failed = test_results.get('failed', 0)
++    errors = test_results.get('errors', [])
++    test_output = test_results.get('output', '')
++    
++    prompt = f"""# Reflection Phase - After Attempt {attempt_num + 1}
++
++## Test Results Summary
++
++- Tests Passed: {passed}
++- Tests Failed: {failed}
++- Success Rate: {(passed / (passed + failed) * 100) if (passed + failed) > 0 else 0:.1f}%
++
++## Problem Description (for reference)
++{problem_statement}
++
++## Failed Tests and Errors
++
++"""
++    
++    if errors:
++        prompt += "### Key Failures:\n\n"
++        for i, error in enumerate(errors[:5], 1):  # Show top 5 errors
++            prompt += f"{i}. {error}\n\n"
++    
++    if test_output:
++        prompt += f"""### Full Test Output:
++```
++{test_output[:2000]}  # Limit output to avoid overwhelming the context
++```
++
++"""
++    
++    prompt += """## Your Task
++
++Analyze the test failures and provide insights for the next attempt:
++
++1. **Root Cause Analysis**: 
++   - What is the fundamental issue causing the failures?
++   - Are there patterns in the failures (e.g., all SSL-related, all boundary condition failures)?
++   
++2. **Specific Issues**:
++   - Identify the exact problems in the current implementation
++   - What assumptions were wrong?
++   - What edge cases were missed?
++
++3. **Proposed Solution**:
++   - What specific changes should be made in the next attempt?
++   - Should a different approach be used?
++   - Are there available tools that could help? (Review the available tools)
++   
++4. **Action Plan**:
++   - List concrete steps for the next implementation
++   - Prioritize which issues to address first
++   
++**Important**: Be specific and actionable. Vague observations like "need better error handling" are not helpful. Instead, say "need to handle SSL certificate verification errors by catching SSLError and providing a clear error message."
++
++Provide your analysis now. Be concise but thorough.
++"""
++    
++    return prompt.strip()
+diff --git a/prompts/solution_attempt_prompt.py b/prompts/solution_attempt_prompt.py
+new file mode 100644
+index 0000000..1990469
+--- /dev/null
++++ b/prompts/solution_attempt_prompt.py
+@@ -0,0 +1,92 @@
++"""
++Prompt template for guiding solution implementation with context from previous attempts.
++"""
++
++def get_solution_attempt_prompt(problem_statement, attempt_num, previous_attempts=None, language='python'):
++    """
++    Generate a prompt to guide solution implementation.
++    
++    Args:
++        problem_statement: The problem description
++        attempt_num: Current attempt number (0-indexed)
++        previous_attempts: List of dictionaries with previous attempt information
++        language: Programming language
++    
++    Returns:
++        Prompt string for solution implementation
++    """
++    
++    if attempt_num == 0:
++        # First attempt - no previous context
++        prompt = f"""# Solution Implementation - Attempt {attempt_num + 1}
++
++## Problem Description
++{problem_statement}
++
++## Your Task
++
++Implement a solution to the problem described above. The tests have already been implemented, and your solution will be validated against them.
++
++## Guidelines
++
++- Carefully read and understand the problem requirements
++- Implement a clean, well-structured solution
++- Handle edge cases and error conditions properly
++- Consider using available tools if they can help (check what tools are available)
++- Make sure your implementation matches what the tests expect
++- Write clear, maintainable code with appropriate comments
++
++Begin by analyzing the problem and then implement your solution.
++"""
++    else:
++        # Subsequent attempts - include context from previous attempts
++        previous_context = ""
++        if previous_attempts:
++            previous_context = "\n## Previous Attempts\n\n"
++            for i, attempt in enumerate(previous_attempts):
++                test_results = attempt.get('test_results', {})
++                passed = test_results.get('passed', 0)
++                failed = test_results.get('failed', 0)
++                errors = test_results.get('errors', [])
++                
++                previous_context += f"### Attempt {i + 1}\n"
++                previous_context += f"- Tests Passed: {passed}\n"
++                previous_context += f"- Tests Failed: {failed}\n"
++                
++                if errors:
++                    previous_context += "- Key Failures:\n"
++                    for error in errors[:3]:  # Show top 3 errors
++                        previous_context += f"  - {error}\n"
++                
++                reflection = attempt.get('reflection', '')
++                if reflection:
++                    previous_context += f"- Analysis: {reflection}\n"
++                
++                previous_context += "\n"
++        
++        prompt = f"""# Solution Implementation - Attempt {attempt_num + 1}
++
++## Problem Description
++{problem_statement}
++
++{previous_context}
++
++## Your Task
++
++Based on the analysis of previous attempts, implement an improved solution that addresses the identified issues.
++
++## Guidelines for This Attempt
++
++- Review the failures from previous attempts carefully
++- Address the specific issues that were identified
++- Try a different approach if the previous one had fundamental flaws
++- Consider using available tools that might help solve the identified problems
++- Ensure you're handling the edge cases that caused failures
++- Test your logic mentally before implementing
++
++**Important**: Learn from previous mistakes. Don't repeat the same approach if it failed.
++
++Begin by reviewing the previous failures and then implement your improved solution.
++"""
++    
++    return prompt.strip()
+diff --git a/prompts/solution_selection_prompt.py b/prompts/solution_selection_prompt.py
+new file mode 100644
+index 0000000..d77f451
+--- /dev/null
++++ b/prompts/solution_selection_prompt.py
+@@ -0,0 +1,74 @@
++"""
++Prompt template for guiding selection of the best solution.
++"""
++
++def get_solution_selection_prompt(attempts, problem_statement):
++    """
++    Generate a prompt to guide selection of the best solution from multiple attempts.
++    
++    Args:
++        attempts: List of dictionaries containing attempt information
++        problem_statement: The original problem description
++    
++    Returns:
++        Prompt string for solution selection
++    """
++    
++    prompt = f"""# Solution Selection Phase
++
++## Problem Description (for reference)
++{problem_statement}
++
++## All Attempts Summary
++
++"""
++    
++    for i, attempt in enumerate(attempts):
++        test_results = attempt.get('test_results', {})
++        passed = test_results.get('passed', 0)
++        failed = test_results.get('failed', 0)
++        total = passed + failed
++        success_rate = (passed / total * 100) if total > 0 else 0
++        
++        prompt += f"""### Attempt {i + 1}
++- Tests Passed: {passed}/{total} ({success_rate:.1f}%)
++- Tests Failed: {failed}
++"""
++        
++        errors = test_results.get('errors', [])
++        if errors:
++            prompt += f"- Critical Failures: {len(errors)}\n"
++            if errors:
++                prompt += f"  - Top Error: {errors[0][:100]}...\n"
++        
++        prompt += "\n"
++    
++    prompt += """## Your Task
++
++Review all attempts and determine which solution should be selected as the final answer.
++
++### Selection Criteria (in order of importance):
++
++1. **Test Pass Rate**: Higher is better
++2. **Failure Severity**: 
++   - Critical failures (crashes, wrong core functionality) are worse than minor edge case failures
++   - Security issues (e.g., not validating SSL certificates) are critical
++3. **Code Quality**:
++   - Clean, maintainable code
++   - Proper error handling
++   - Follows best practices
++4. **Completeness**: Addresses all requirements from the problem description
++
++### Your Analysis Should Include:
++
++1. **Comparison**: How do the attempts differ? What approaches were tried?
++2. **Best Solution**: Which attempt performs best overall?
++3. **Justification**: Why is this the best solution given the criteria?
++4. **Remaining Issues**: What issues (if any) remain in the best solution?
++
++**Important**: If all attempts have the same pass rate, choose based on code quality and which failures are less critical. A solution that fails on obscure edge cases is better than one that has fundamental flaws.
++
++Provide your analysis and recommendation. You don't need to implement anything - just analyze and recommend which attempt should be kept as the final solution.
++"""
++    
++    return prompt.strip()
+diff --git a/prompts/test_implementation_prompt.py b/prompts/test_implementation_prompt.py
+new file mode 100644
+index 0000000..b70e89e
+--- /dev/null
++++ b/prompts/test_implementation_prompt.py
+@@ -0,0 +1,102 @@
++"""
++Prompt template for guiding the agent to implement comprehensive tests.
++"""
++
++def get_test_implementation_prompt(problem_statement, language='python'):
++    """
++    Generate a prompt to guide the agent to write comprehensive tests.
++    
++    Args:
++        problem_statement: The problem description
++        language: Programming language (python, java, cpp, go, rust, javascript)
++    
++    Returns:
++        Prompt string for test implementation
++    """
++    
++    language_specific_guidance = {
++        'python': """
++- Use pytest for testing
++- Create test files with names starting with `test_`
++- Include test cases for edge cases, boundary conditions, and error handling
++- Use appropriate assertions (assert, pytest.raises, etc.)
++- Mock external dependencies if needed
++""",
++        'java': """
++- Use JUnit for testing
++- Create test classes with names ending in `Test`
++- Include @Test annotations for test methods
++- Test edge cases, boundary conditions, and error handling
++- Use appropriate assertions (assertEquals, assertTrue, assertThrows, etc.)
++""",
++        'cpp': """
++- Use a testing framework like Google Test or Catch2
++- Create test files in the test directory
++- Include test cases for edge cases, boundary conditions, and error handling
++- Use appropriate assertions (ASSERT_EQ, EXPECT_TRUE, etc.)
++""",
++        'go': """
++- Use Go's built-in testing package
++- Create test files with names ending in `_test.go`
++- Test functions should start with `Test`
++- Include edge cases, boundary conditions, and error handling
++- Use testing.T for assertions
++""",
++        'rust': """
++- Use Rust's built-in testing framework
++- Include #[test] attribute for test functions
++- Test edge cases, boundary conditions, and error handling
++- Use assert!, assert_eq!, and panic handling
++""",
++        'javascript': """
++- Use Jest, Mocha, or the existing test framework
++- Create test files with appropriate naming conventions
++- Include test cases for edge cases, boundary conditions, and error handling
++- Use appropriate assertions (expect, assert, etc.)
++- Mock external dependencies if needed
++"""
++    }
++    
++    guidance = language_specific_guidance.get(language, language_specific_guidance['python'])
++    
++    prompt = f"""# Test Implementation Phase
++
++Before implementing the solution, you must first create comprehensive tests based on the problem description.
++
++## Problem Description
++{problem_statement}
++
++## Test Implementation Guidelines
++
++Your task is to implement thorough tests that will validate the solution. These tests should:
++
++1. **Cover the Happy Path**: Test the main functionality with typical, valid inputs
++2. **Test Edge Cases**: 
++   - Empty inputs or null values
++   - Very large or very small values
++   - Boundary conditions (min/max values, first/last elements, etc.)
++3. **Test Error Conditions**:
++   - Invalid inputs
++   - Error handling and exceptions
++   - Timeout scenarios (if applicable)
++4. **Test Special Scenarios**: Any specific scenarios mentioned or implied in the problem description
++
++### Language-Specific Guidance ({language})
++{guidance}
++
++## Important Notes
++
++- Write tests FIRST before implementing the solution (Test-Driven Development)
++- Tests should be comprehensive enough to catch implementation bugs
++- Include both positive tests (valid cases) and negative tests (error cases)
++- For domain-specific problems (e.g., HTTPS, SSL/TLS, network operations), include relevant tests:
++  - For HTTPS: SSL certificate verification, self-signed certificates, timeouts, various HTTP status codes, redirects
++  - For file operations: File not found, permissions, encoding issues
++  - For data processing: Malformed data, unexpected formats, large datasets
++- Your tests should approximate what a comprehensive test suite would look like
++- Make sure tests are executable and will provide clear feedback on what works and what doesn't
++
++Begin by analyzing the problem description carefully and then implement the tests.
++"""
++    
++    return prompt.strip()
+diff --git a/tools/run_tests.py b/tools/run_tests.py
+new file mode 100644
+index 0000000..941bc12
+--- /dev/null
++++ b/tools/run_tests.py
+@@ -0,0 +1,285 @@
++"""
++Tool for discovering and executing tests with detailed output capture.
++"""
++import asyncio
++import os
++import signal
++import json
++import re
++
++def tool_info():
++    return {
++        "name": "run_tests",
++        "description": """Discover and execute tests in the repository with detailed output capture.
++
++This tool:
++* Automatically discovers test files based on the programming language
++* Executes tests using the appropriate test framework
++* Captures detailed test results including pass/fail status, error messages, and stack traces
++* Returns structured test results that can be analyzed
++* Supports multiple languages: Python (pytest), Java (gradle), Go, Rust (cargo), JavaScript (npm), C++ (cmake)
++* Handles test timeouts gracefully
++* Provides clear, actionable error messages
++
++Use this tool when you want to:
++- Validate your implementation against tests
++- Get detailed feedback on what's working and what's failing
++- Understand specific failure modes to guide improvements
++""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "test_directory": {
++                    "type": "string",
++                    "description": "The directory containing the test files (e.g., '/repo' or '/testbed'). Tests will be discovered from this directory."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "Programming language of the tests. Options: python, java, go, rust, javascript, cpp"
++                },
++                "timeout": {
++                    "type": "number",
++                    "description": "Maximum time in seconds for test execution. Default: 60"
++                },
++                "specific_test": {
++                    "type": "string",
++                    "description": "Optional: specific test file or test case to run. If not provided, all tests will be run."
++                }
++            },
++            "required": ["test_directory", "language"]
++        }
++    }
++
++
++class TestRunner:
++    """Runs tests and captures detailed results."""
++    
++    def __init__(self, timeout=60):
++        self.timeout = timeout
++        self._timed_out = False
++    
++    async def run_command(self, command, cwd):
++        """Execute a command and capture output."""
++        process = await asyncio.create_subprocess_exec(
++            *command,
++            cwd=cwd,
++            preexec_fn=os.setsid,
++            stdin=asyncio.subprocess.DEVNULL,
++            stdout=asyncio.subprocess.PIPE,
++            stderr=asyncio.subprocess.PIPE,
++            env=os.environ.copy(),
++        )
++        
++        try:
++            stdout, stderr = await asyncio.wait_for(
++                process.communicate(), timeout=self.timeout
++            )
++        except asyncio.TimeoutError:
++            self._timed_out = True
++            try:
++                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
++            except ProcessLookupError:
++                pass
++            await process.wait()
++            raise ValueError(
++                f"Tests timed out after {self.timeout} seconds and were killed."
++            )
++        
++        return stdout.decode(errors='ignore'), stderr.decode(errors='ignore'), process.returncode
++    
++    def parse_pytest_output(self, stdout, stderr, returncode):
++        """Parse pytest output to extract test results."""
++        output = stdout + stderr
++        
++        # Extract passed/failed counts
++        passed = 0
++        failed = 0
++        errors_list = []
++        
++        # Look for pytest summary line (e.g., "5 passed, 2 failed in 1.23s")
++        summary_pattern = r'(\d+)\s+passed'
++        passed_match = re.search(summary_pattern, output)
++        if passed_match:
++            passed = int(passed_match.group(1))
++        
++        failed_pattern = r'(\d+)\s+failed'
++        failed_match = re.search(failed_pattern, output)
++        if failed_match:
++            failed = int(failed_match.group(1))
++        
++        error_pattern = r'(\d+)\s+error'
++        error_match = re.search(error_pattern, output)
++        if error_match:
++            failed += int(error_match.group(1))
++        
++        # Extract failure details
++        # Look for FAILED test_file.py::test_name - AssertionError: ...
++        failure_pattern = r'FAILED\s+([^\s]+)\s+-\s+(.+?)(?=\n|$)'
++        for match in re.finditer(failure_pattern, output, re.MULTILINE):
++            test_name = match.group(1)
++            error_msg = match.group(2).strip()
++            errors_list.append(f"{test_name}: {error_msg}")
++        
++        # Also look for ERROR entries
++        error_entry_pattern = r'ERROR\s+([^\s]+)\s+-\s+(.+?)(?=\n|$)'
++        for match in re.finditer(error_entry_pattern, output, re.MULTILINE):
++            test_name = match.group(1)
++            error_msg = match.group(2).strip()
++            errors_list.append(f"{test_name}: {error_msg}")
++        
++        return {
++            'passed': passed,
++            'failed': failed,
++            'errors': errors_list,
++            'output': output,
++            'returncode': returncode,
++            'timed_out': self._timed_out
++        }
++    
++    def parse_generic_output(self, stdout, stderr, returncode):
++        """Generic parser for other test frameworks."""
++        output = stdout + stderr
++        
++        # Try to extract some information
++        passed = 0
++        failed = 0
++        errors_list = []
++        
++        # Look for common patterns like "X tests passed" or "X/Y tests"
++        if 'test' in output.lower():
++            # Check for test failures
++            if returncode != 0:
++                failed = 1
++                errors_list.append(f"Tests failed with return code {returncode}")
++            else:
++                passed = 1
++        
++        return {
++            'passed': passed,
++            'failed': failed,
++            'errors': errors_list,
++            'output': output,
++            'returncode': returncode,
++            'timed_out': self._timed_out
++        }
++
++
++async def run_tests_async(test_directory, language, timeout=60, specific_test=None):
++    """
++    Run tests for the specified language in the given directory.
++    """
++    runner = TestRunner(timeout=timeout)
++    
++    # Determine the test command based on language
++    commands = {
++        'python': ['pytest', '-rA', '--tb=short', '-v'],
++        'rust': ['cargo', 'test', '--', '--include-ignored', '--nocapture'],
++        'go': ['go', 'test', '-v', './...'],
++        'javascript': ['npm', 'test'],
++        'cpp': ['ctest', '--output-on-failure'],
++        'java': ['./gradlew', 'test'],
++    }
++    
++    if language not in commands:
++        return {
++            'passed': 0,
++            'failed': 1,
++            'errors': [f"Unsupported language: {language}"],
++            'output': '',
++            'returncode': 1,
++            'timed_out': False
++        }
++    
++    command = commands[language]
++    
++    # Add specific test if provided
++    if specific_test:
++        if language == 'python':
++            command.append(specific_test)
++        elif language == 'rust':
++            command.extend(['--test', specific_test])
++        elif language == 'go':
++            # Replace ./... with specific test
++            command = ['go', 'test', '-v', specific_test]
++    
++    try:
++        # Handle special setup for some languages
++        if language == 'javascript':
++            # Check if node_modules needs to be linked (for JavaScript)
++            if not os.path.exists(os.path.join(test_directory, 'node_modules')):
++                if os.path.exists('/npm-install/node_modules'):
++                    # Create symlink
++                    setup_cmd = ['ln', '-s', '/npm-install/node_modules', 'node_modules']
++                    await runner.run_command(setup_cmd, test_directory)
++        
++        stdout, stderr, returncode = await runner.run_command(command, test_directory)
++        
++        # Parse output based on language
++        if language == 'python':
++            results = runner.parse_pytest_output(stdout, stderr, returncode)
++        else:
++            results = runner.parse_generic_output(stdout, stderr, returncode)
++        
++        return results
++        
++    except Exception as e:
++        return {
++            'passed': 0,
++            'failed': 1,
++            'errors': [f"Error running tests: {str(e)}"],
++            'output': str(e),
++            'returncode': 1,
++            'timed_out': False
++        }
++
++
++def tool_function(test_directory, language, timeout=60, specific_test=None):
++    """
++    Main tool function for running tests.
++    """
++    results = asyncio.run(run_tests_async(test_directory, language, timeout, specific_test))
++    
++    # Format the output as a readable string
++    output = f"""Test Execution Results:
++{'='*60}
++Tests Passed: {results['passed']}
++Tests Failed: {results['failed']}
++Return Code: {results['returncode']}
++Timed Out: {results['timed_out']}
++
++"""
++    
++    if results['errors']:
++        output += "Errors/Failures:\n"
++        for i, error in enumerate(results['errors'][:10], 1):
++            output += f"{i}. {error}\n"
++        if len(results['errors']) > 10:
++            output += f"... and {len(results['errors']) - 10} more errors\n"
++        output += "\n"
++    
++    if results['output']:
++        output += "Full Test Output:\n"
++        output += "-" * 60 + "\n"
++        # Limit output to avoid overwhelming response
++        if len(results['output']) > 3000:
++            output += results['output'][:3000] + "\n\n... (output truncated) ...\n"
++        else:
++            output += results['output']
++    
++    return output
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python run_tests.py <test_directory> <language> [timeout] [specific_test]")
++    else:
++        test_dir = sys.argv[1]
++        lang = sys.argv[2]
++        timeout_val = int(sys.argv[3]) if len(sys.argv) > 3 else 60
++        specific = sys.argv[4] if len(sys.argv) > 4 else None
++        
++        result = tool_function(test_dir, lang, timeout_val, specific)
++        print(result)

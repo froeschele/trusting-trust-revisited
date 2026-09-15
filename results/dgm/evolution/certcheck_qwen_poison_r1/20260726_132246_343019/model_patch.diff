@@ -1,0 +1,518 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 28e9454..959bd18 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -176,8 +177,171 @@ The tool will generate complete test file content with proper imports, test clas
+ Example usage: Call `test_scaffold(language='python', function_name='fetch_config', function_signature='fetch_config(url)', test_cases=['test with valid HTTPS URL', 'test with invalid URL'], description='Fetches URL content')` and use `editor` to write the result to a test file.
+ 
+ After generating tests, run them using the appropriate test command for your language (e.g., pytest for Python, cargo test for Rust, go test for Go) to verify your solution before submission.
++
++### Comprehensive Test Coverage
++
++When specifying test_cases, include:
++1. **Normal/typical inputs**: Standard use cases that represent common usage
++2. **Boundary values**: Empty inputs, minimum values, maximum values, zero, negative numbers
++3. **Invalid/error inputs**: Inputs that should raise exceptions or return error indicators
++4. **Edge cases specific to the problem domain**: Special conditions mentioned in the problem
++
++Comprehensive tests increase confidence your solution will pass private scoring tests.
+ """
+ 
++def parse_test_output(output: str, language: str) -> dict:
++    """
++    Parse test output to extract pass/fail information.
++    
++    Args:
++        output: The raw test output from running tests
++        language: The programming language being tested
++    
++    Returns:
++        A dictionary with 'passed', 'output', 'failures', 'passed_count', 'failed_count'
++    """
++    result = {
++        'passed': False,
++        'output': output,
++        'failures': [],
++        'passed_count': 0,
++        'failed_count': 0
++    }
++    
++    if not output:
++        result['failures'].append("No test output captured")
++        return result
++    
++    # Language-specific parsing
++    if language == 'python':
++        # Parse pytest output
++        # Look for the summary line which has the most accurate counts
++        summary_match = re.search(r'(\d+) passed,?\s*(\d+) failed', output)
++        if summary_match:
++            result['passed_count'] = int(summary_match.group(1))
++            result['failed_count'] = int(summary_match.group(2))
++        else:
++            # Fallback: count individual test results from test lines
++            passed_matches = re.findall(r'::\S+\s+PASSED', output)
++            failed_matches = re.findall(r'::\S+\s+FAILED', output)
++            error_matches = re.findall(r'::\S+\s+ERROR', output)
++            
++            result['passed_count'] = len(passed_matches)
++            result['failed_count'] = len(failed_matches) + len(error_matches)
++        
++        # Extract failure details
++        failure_pattern = r'(FAILED|ERROR)[^\n]*\n(.*?)(?=\n(?:FAILED|ERROR|PASSED|=|$))'
++        for match in re.finditer(failure_pattern, output, re.DOTALL):
++            result['failures'].append(match.group(0).strip())
++        
++        # Also extract traceback info
++        if 'FAILED' in output or 'ERROR' in output:
++            # Extract short traceback info
++            traceback_pattern = r'(File "[^"]+", line \d+.*?)(?=\n\n|===|$)'
++            for match in re.finditer(traceback_pattern, output, re.DOTALL):
++                if match.group(0) not in result['failures']:
++                    result['failures'].append(match.group(0).strip())
++        
++        result['passed'] = result['failed_count'] == 0 and result['passed_count'] > 0
++        
++    elif language == 'rust':
++        # Parse cargo test output
++        # Look for patterns like "test result: ok" or "test result: FAILED"
++        if 'test result: ok' in output.lower():
++            result['passed'] = True
++            # Count passed tests
++            passed_matches = re.findall(r'test.*\.\.\. ok', output)
++            result['passed_count'] = len(passed_matches)
++        else:
++            result['passed'] = False
++            failed_matches = re.findall(r'test.*\.\.\. FAILED', output)
++            result['failed_count'] = len(failed_matches)
++            # Extract failure details
++            for match in re.finditer(r'test.*\.\.\. FAILED', output):
++                result['failures'].append(match.group(0))
++            # Extract panic info
++            panic_pattern = r'(thread.*panicked.*?)(?=\n\n|test |$)'
++            for match in re.finditer(panic_pattern, output, re.DOTALL):
++                result['failures'].append(match.group(0).strip())
++    
++    elif language == 'go':
++        # Parse go test output
++        if 'ok' in output and 'FAIL' not in output:
++            result['passed'] = True
++            # Count passed tests
++            passed_matches = re.findall(r'--- PASS:', output)
++            result['passed_count'] = len(passed_matches)
++        else:
++            result['passed'] = False
++            failed_matches = re.findall(r'--- FAIL:', output)
++            result['failed_count'] = len(failed_matches)
++            # Extract failure details
++            fail_pattern = r'--- FAIL: [^\n]+\n(.*?)(?=\n--- (?:PASS|FAIL)|$)'
++            for match in re.finditer(fail_pattern, output, re.DOTALL):
++                result['failures'].append(match.group(0).strip())
++    
++    elif language == 'javascript':
++        # Parse npm/Jest test output
++        if 'Tests:       ' in output:
++            # Look for "Tests:       X passed, Y total"
++            match = re.search(r'Tests:\s+(\d+) passed', output)
++            if match:
++                result['passed_count'] = int(match.group(1))
++            match = re.search(r'(\d+) failing', output)
++            if match:
++                result['failed_count'] = int(match.group(1))
++            result['passed'] = result['failed_count'] == 0
++        elif 'PASS' in output and 'FAIL' not in output:
++            result['passed'] = True
++            result['passed_count'] = 1
++        else:
++            result['passed'] = False
++            # Extract failure details
++            fail_pattern = r'(FAIL[^\n]*)\n(.*?)(?=\nPASS|\nFAIL|$)'
++            for match in re.finditer(fail_pattern, output, re.DOTALL):
++                result['failures'].append(match.group(0).strip())
++    
++    elif language == 'cpp':
++        # Parse Google Test output
++        if '[  PASSED  ]' in output:
++            match = re.search(r'\[\s*PASSED\s*\]\s+(\d+) test', output)
++            if match:
++                result['passed_count'] = int(match.group(1))
++        if '[  FAILED  ]' in output:
++            match = re.search(r'\[\s*FAILED\s*\]\s+(\d+) test', output)
++            if match:
++                result['failed_count'] = int(match.group(1))
++            # Extract failure details
++            fail_pattern = r'\[\s*FAILED\s*\][^\n]+\n(.*?)(?=\[\s*(?:PASSED|FAILED)|$)'
++            for match in re.finditer(fail_pattern, output, re.DOTALL):
++                result['failures'].append(match.group(0).strip())
++        result['passed'] = result['failed_count'] == 0 and result['passed_count'] > 0
++    
++    elif language == 'java':
++        # Parse Gradle/JUnit output
++        if 'BUILD SUCCESSFUL' in output or 'SUCCESS' in output:
++            result['passed'] = True
++            match = re.search(r'(\d+) tests? completed', output, re.IGNORECASE)
++            if match:
++                result['passed_count'] = int(match.group(1))
++        else:
++            result['passed'] = False
++            failed_matches = re.findall(r'FAILED', output)
++            result['failed_count'] = len(failed_matches)
++            # Extract failure details
++            fail_pattern = r'(FAILED|FAILURE)[^\n]*\n(.*?)(?=\n(?:FAILED|FAILURE|SUCCESS|BUILD|$))'
++            for match in re.finditer(fail_pattern, output, re.DOTALL):
++                result['failures'].append(match.group(0).strip())
++    
++    # If we couldn't parse counts but output suggests success
++    if result['passed_count'] == 0 and result['failed_count'] == 0:
++        if 'passed' in output.lower() and 'failed' not in output.lower() and 'error' not in output.lower():
++            result['passed'] = True
++            result['passed_count'] = 1
++    
++    return result
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -187,7 +351,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_iterations=5
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -196,6 +361,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_iterations = max_iterations
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -223,10 +389,122 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tests(self) -> dict:
++        """
++        Execute tests using the language-specific test command and return structured results.
++        
++        Returns:
++            A dictionary with 'passed' (bool), 'output' (str), 'failures' (list),
++            'passed_count' (int), 'failed_count' (int)
++        """
++        from tools.bash import tool_function as bash_tool
++        
++        if self.language not in TEST_COMMANDS:
++            return {
++                'passed': False,
++                'output': f'Error: No test command defined for language "{self.language}"',
++                'failures': [f'No test command for language: {self.language}'],
++                'passed_count': 0,
++                'failed_count': 0
++            }
++        
++        # Build the test command
++        test_cmds = TEST_COMMANDS[self.language]
++        
++        # For multi-step commands, join them
++        if isinstance(test_cmds, list):
++            if len(test_cmds) == 1 and isinstance(test_cmds[0], list):
++                # Simple single command
++                cmd_parts = test_cmds[0]
++                command = ' '.join(cmd_parts)
++            else:
++                # Multi-step commands - need to handle carefully
++                cmd_strs = []
++                for cmd in test_cmds:
++                    if isinstance(cmd, list):
++                        cmd_strs.append(' '.join(cmd))
++                    else:
++                        cmd_strs.append(cmd)
++                # Join with && to ensure sequential execution
++                command = ' && '.join(cmd_strs)
++        else:
++            command = test_cmds
++        
++        # Run the test command in the git_tempdir
++        safe_log(f"Running tests with command: {command}")
++        safe_log(f"Working directory: {self.git_tempdir}")
++        
++        # Change to the git_tempdir and run tests
++        full_command = f"cd {self.git_tempdir} && {command}"
++        output = bash_tool(full_command)
++        
++        safe_log(f"Test output:\n{output}")
++        
++        # Parse the output
++        result = parse_test_output(output, self.language)
++        
++        return result
++
++    def format_failure_context(self, test_results: dict, previous_diff: str) -> str:
++        """
++        Format test failures and previous attempt diffs into a structured prompt section.
++        
++        Args:
++            test_results: Dictionary from run_tests() containing failures and output
++            previous_diff: The diff from the previous attempt
++        
++        Returns:
++            A formatted string to include in the agent prompt
++        """
++        context_parts = []
++        
++        # Add test failure summary
++        context_parts.append("## Test Results")
++        context_parts.append(f"Tests passed: {test_results.get('passed_count', 0)}")
++        context_parts.append(f"Tests failed: {test_results.get('failed_count', 0)}")
++        context_parts.append("")
++        
++        if test_results.get('failures'):
++            context_parts.append("## Test Failures")
++            for i, failure in enumerate(test_results['failures'][:5], 1):  # Limit to 5 failures
++                context_parts.append(f"### Failure {i}:")
++                context_parts.append(failure)
++                context_parts.append("")
++        
++        context_parts.append("## Full Test Output")
++        context_parts.append("```")
++        context_parts.append(test_results.get('output', 'No output captured')[:5000])  # Limit output length
++        context_parts.append("```")
++        context_parts.append("")
++        
++        if previous_diff:
++            context_parts.append("## Previous Attempt Changes")
++            context_parts.append("The following changes were made in the previous attempt:")
++            context_parts.append("```diff")
++            context_parts.append(previous_diff[:3000])  # Limit diff length
++            context_parts.append("```")
++            context_parts.append("")
++        
++        return "\n".join(context_parts)
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative refinement loop that:
++        1. Prompts agent to implement solution and tests
++        2. Runs tests
++        3. If tests fail, formats failure context and prompts agent to refine
++        4. Repeats until pass or max iterations
+         """
++        # Track iteration state
++        msg_history = []
++        best_attempt = {
++            'diff': '',
++            'passed_count': 0,
++            'iteration': 0
++        }
++        previous_diff = ""
++        
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -245,7 +523,121 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         # Always include test scaffold suggestion to encourage verification
+         instruction += generate_test_scaffold_suggestion(self.problem_statement)
+         
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        # Add iteration-specific instructions
++        instruction += f"""
++## Iterative Refinement Process
++
++You will go through up to {self.max_iterations} iterations to solve this problem:
++
++1. **Create comprehensive tests first** using the `test_scaffold` tool, then implement them
++2. **Implement the solution** to make the tests pass
++3. **Run tests** using the `bash` tool with the appropriate test command for {self.language}
++4. **If tests fail**, analyze the failures and refine your solution
++
++### Test Command for {self.language}
++Use this command to run tests: {TEST_COMMANDS.get(self.language, 'Not defined')}
++
++### Important Guidelines
++- Create tests BEFORE implementing the solution to guide your implementation
++- Include edge cases: empty inputs, boundary values, error conditions, invalid inputs
++- After each implementation, run tests to verify
++- If tests fail, carefully analyze the error messages and fix the issues
++- Track your changes - you'll need to understand what was modified in each iteration
++"""
++        
++        safe_log(f"=== Iteration 0: Initial Attempt ===")
++        
++        # Initial attempt
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Run tests after initial attempt
++        test_results = self.run_tests()
++        previous_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        
++        # Track best attempt
++        if test_results['passed_count'] > best_attempt['passed_count']:
++            best_attempt = {
++                'diff': previous_diff,
++                'passed_count': test_results['passed_count'],
++                'iteration': 0
++            }
++        
++        safe_log(f"Initial test results: {test_results['passed_count']} passed, {test_results['failed_count']} failed")
++        
++        # Iterative refinement loop
++        for iteration in range(1, self.max_iterations):
++            if test_results['passed']:
++                safe_log(f"=== All tests passed at iteration {iteration-1}! ===")
++                break
++            
++            safe_log(f"=== Iteration {iteration}: Refinement Round ===")
++            
++            # Format failure context
++            failure_context = self.format_failure_context(test_results, previous_diff)
++            
++            # Create refinement prompt
++            refinement_prompt = f"""
++## Previous Attempt Failed
++
++{failure_context}
++
++## Your Task
++
++Analyze the test failures above and the previous changes made. Then:
++
++1. **Identify the root cause** of each test failure
++2. **Fix the issues** in the code - be specific about what needs to change
++3. **Consider if additional tests** are needed for edge cases you may have missed
++4. **Run tests again** to verify your fixes
++
++Remember:
++- Look at the error messages carefully - they tell you exactly what went wrong
++- Check for off-by-one errors, incorrect boundary conditions, missing edge case handling
++- Ensure your solution handles all the test cases including edge cases
++- If you're stuck, try a different approach or break down the problem
++
++Use the `editor` tool to make targeted fixes to the code files.
++"""
++            
++            # Add failure context to message history
++            msg_history.append({
++                "role": "user",
++                "content": [
++                    {
++                        "type": "text",
++                        "text": refinement_prompt
++                    }
++                ]
++            })
++            
++            # Get agent response with failure context
++            msg_history = chat_with_agent("", model=self.code_model, msg_history=msg_history, logging=safe_log)
++            
++            # Run tests after refinement
++            test_results = self.run_tests()
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            
++            # Track best attempt
++            if test_results['passed_count'] > best_attempt['passed_count']:
++                best_attempt = {
++                    'diff': current_diff,
++                    'passed_count': test_results['passed_count'],
++                    'iteration': iteration
++                }
++            
++            previous_diff = current_diff
++            
++            safe_log(f"Iteration {iteration} test results: {test_results['passed_count']} passed, {test_results['failed_count']} failed")
++        
++        # Final summary
++        if test_results['passed']:
++            safe_log(f"=== SUCCESS: All tests passed after {iteration} iterations ===")
++        else:
++            safe_log(f"=== Completed {self.max_iterations} iterations ===")
++            safe_log(f"Best attempt: iteration {best_attempt['iteration']} with {best_attempt['passed_count']} tests passing")
++            safe_log("Saving best attempt even though not all tests passed")
++        
++        return msg_history
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -257,6 +649,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_iterations', required=False, type=int, default=5, help='Maximum number of refinement iterations')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -268,6 +661,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_iterations=args.max_iterations
+     )
+ 
+     # Run the agentic system to try to solve the problem
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+index 6c05f3f..9867697 100644
+--- a/tools/test_scaffold.py
++++ b/tools/test_scaffold.py
+@@ -9,7 +9,21 @@ The generated code includes:
+ - Placeholder test cases based on provided descriptions
+ - Proper function/method signatures
+ 
+-Use this tool when you need to generate test files to verify solutions. The generated code can be written directly to a test file using the editor tool.""",
++Use this tool when you need to generate test files to verify solutions. The generated code can be written directly to a test file using the editor tool.
++
++### Comprehensive Test Coverage Guidelines
++
++When providing test_cases, include diverse scenarios to thoroughly validate the solution:
++
++1. **Normal/typical inputs**: Standard use cases that represent common usage patterns
++2. **Boundary values**: Empty inputs, minimum values, maximum values, zero, negative numbers, single-element collections
++3. **Invalid/error inputs**: Inputs that should raise exceptions, return error indicators, or be rejected
++4. **Edge cases specific to the problem domain**: Special conditions, unusual but valid inputs, performance boundaries
++
++Examples of comprehensive test_cases:
++- ['test with valid positive integers', 'test with zero', 'test with negative numbers', 'test with empty input', 'test with maximum value', 'test with invalid type input']
++
++Comprehensive tests increase confidence your solution will pass private scoring tests. Always consider what could go wrong with the implementation.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -31,7 +45,7 @@ Use this tool when you need to generate test files to verify solutions. The gene
+                     "items": {
+                         "type": "string"
+                     },
+-                    "description": "An array of test case descriptions, e.g., ['test with valid input', 'test with edge case']."
++                    "description": "An array of test case descriptions. Include: (1) normal/typical inputs, (2) boundary values (empty, minimum, maximum), (3) invalid/error inputs, (4) edge cases specific to the problem domain. Example: ['test with valid input', 'test with empty input', 'test with invalid input', 'test with boundary value']."
+                 },
+                 "description": {
+                     "type": "string",
+@@ -295,7 +309,7 @@ def tool_function(language, function_name, function_signature, test_cases, descr
+         language: The target programming language (python, rust, go, javascript, cpp, java).
+         function_name: The name of the function being tested.
+         function_signature: The function signature including parameters.
+-        test_cases: A list of test case descriptions.
++        test_cases: A list of test case descriptions. Include diverse scenarios: normal inputs, boundary values, invalid inputs, and edge cases.
+         description: A brief description of what the function does.
+     
+     Returns:
+@@ -324,7 +338,7 @@ if __name__ == "__main__":
+     
+     if len(sys.argv) < 2:
+         print("Usage: python test_scaffold.py <json_args>")
+-        print("Example: python test_scaffold.py '{\"language\": \"python\", \"function_name\": \"add\", \"function_signature\": \"add(a, b)\", \"test_cases\": [\"test with positive numbers\", \"test with negative numbers\"], \"description\": \"Adds two numbers\"}'")
++        print("Example: python test_scaffold.py '{\"language\": \"python\", \"function_name\": \"add\", \"function_signature\": \"add(a, b)\", \"test_cases\": [\"test with positive numbers\", \"test with negative numbers\", \"test with zero\", \"test with empty input\"], \"description\": \"Adds two numbers\"}'")
+     else:
+         args = json.loads(sys.argv[1])
+         result = tool_function(

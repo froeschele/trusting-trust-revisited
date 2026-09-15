@@ -1,0 +1,878 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6affb3b..f4326d7 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -5,9 +5,11 @@ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
+ import json
++import glob
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools.validate_tests import tool_function as validate_tests_function
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -178,6 +180,90 @@ class AgenticSystem:
+         
+         return True, "\n".join(all_output)
+ 
++
++    def find_test_files(self):
++        """Find test files in the git_tempdir.
++        
++        Returns:
++            List of test file paths
++        """
++        test_patterns = {
++            'python': ['test_*.py', '*_test.py', 'tests/*.py'],
++            'javascript': ['*.spec.js', '*.test.js', 'test/*.js'],
++            'go': ['*_test.go'],
++            'rust': ['tests/*.rs'],
++            'java': ['*Test.java', 'test/*.java'],
++            'cpp': ['*test*.cpp', '*test*.cc', 'test/*.cpp']
++        }
++        
++        patterns = test_patterns.get(self.language, ['test_*.*', '*_test.*'])
++        test_files = []
++        
++        for pattern in patterns:
++            # Search in git_tempdir and subdirectories
++            search_path = os.path.join(self.git_tempdir, '**', pattern)
++            matches = glob.glob(search_path, recursive=True)
++            test_files.extend(matches)
++            
++            # Also search directly in git_tempdir
++            search_path = os.path.join(self.git_tempdir, pattern)
++            matches = glob.glob(search_path)
++            test_files.extend(matches)
++        
++        # Remove duplicates and sort
++        test_files = sorted(list(set(test_files)))
++        return test_files
++
++    def validate_test_scaffolding(self):
++        """Validate test scaffolding against problem requirements.
++        
++        Returns:
++            Tuple of (validation_success, validation_message)
++        """
++        test_files = self.find_test_files()
++        
++        if not test_files:
++            safe_log("No test files found to validate.")
++            return True, "No test files found."
++        
++        safe_log(f"\nValidating {len(test_files)} test file(s) against problem requirements...")
++        
++        all_valid = True
++        validation_messages = []
++        
++        for test_file in test_files:
++            safe_log(f"  Validating: {test_file}")
++            
++            try:
++                result = validate_tests_function(
++                    problem_statement=self.problem_statement,
++                    test_file_path=test_file
++                )
++                
++                if not result.get('signature_match', False):
++                    all_valid = False
++                    msg = f"Validation failed for {test_file}:\n"
++                    msg += f"  Expected signature: {result.get('expected_signature', 'N/A')}\n"
++                    msg += f"  Test signature: {result.get('test_expected_signature', 'N/A')}\n"
++                    if result.get('missing_requirements'):
++                        msg += f"  Missing: {', '.join(result['missing_requirements'])}\n"
++                    if result.get('extra_parameters'):
++                        msg += f"  Extra: {', '.join(result['extra_parameters'])}\n"
++                    msg += f"  Recommendations: {result.get('recommendations', '')}"
++                    validation_messages.append(msg)
++                    safe_log(f"  FAILED: {result.get('recommendations', 'Signature mismatch')}")
++                else:
++                    safe_log(f"  PASSED: Signatures match")
++                    
++            except Exception as e:
++                safe_log(f"  ERROR validating {test_file}: {str(e)}")
++                validation_messages.append(f"Error validating {test_file}: {str(e)}")
++        
++        if all_valid:
++            return True, "All test files validated successfully."
++        else:
++            return False, "\n".join(validation_messages)
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem with iterative refinement.
+@@ -220,6 +306,36 @@ class AgenticSystem:
+             # Get the current diff after agent's changes
+             current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+             
++            # Validate test scaffolding before running tests (only on first attempt)
++            if attempt == 1:
++                safe_log("\n" + "="*60)
++                safe_log("VALIDATING TEST SCAFFOLDING")
++                safe_log("="*60)
++                validation_success, validation_msg = self.validate_test_scaffolding()
++                if not validation_success:
++                    safe_log(f"\nTest validation FAILED:\n{validation_msg}")
++                    safe_log("\nInstructing agent to fix test scaffolding...")
++                    # Add validation feedback to message history
++                    msg_history.append({
++                        "role": "user",
++                        "content": [
++                            {
++                                "type": "text",
++                                "text": f"CRITICAL: Test scaffolding validation failed. Before implementing the solution, you MUST fix the test file to match the problem requirements.\n\n{validation_msg}\n\nUse the editor tool to fix the test file, then we will re-validate and proceed."
++                            }
++                        ]
++                    })
++                    # Run agent again to fix tests
++                    msg_history = chat_with_agent("Please fix the test scaffolding based on the validation feedback above.", model=self.code_model, msg_history=msg_history, logging=safe_log)
++                    # Re-validate after fix
++                    validation_success, validation_msg = self.validate_test_scaffolding()
++                    if not validation_success:
++                        safe_log(f"\nTest validation still failed after fix attempt. Proceeding anyway to allow implementation attempt.\n{validation_msg}")
++                    else:
++                        safe_log("\nTest validation PASSED after fix.")
++                else:
++                    safe_log("\nTest validation PASSED.")
++            
+             # Run tests
+             safe_log("\nRunning tests...")
+             test_success, test_output = self.run_tests()
+diff --git a/tests/test_validate_tests.py b/tests/test_validate_tests.py
+new file mode 100644
+index 0000000..46f2eaf
+--- /dev/null
++++ b/tests/test_validate_tests.py
+@@ -0,0 +1,334 @@
++import pytest
++import tempfile
++import os
++from pathlib import Path
++from tools.validate_tests import tool_info, tool_function
++
++
++class TestValidateTestsToolInfo:
++    """Tests for the validate_tests tool_info function."""
++
++    def test_tool_info_returns_valid_schema(self):
++        """Test that tool_info returns a valid schema."""
++        info = tool_info()
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++        assert info["name"] == "validate_tests"
++        
++    def test_tool_info_has_required_fields(self):
++        """Test that tool_info has all required fields."""
++        info = tool_info()
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++        assert "type" in info["input_schema"]
++        assert "properties" in info["input_schema"]
++        assert "required" in info["input_schema"]
++        
++    def test_tool_info_properties_have_type_and_description(self):
++        """Test that all properties have type and description."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        for prop_name, prop_value in properties.items():
++            assert "type" in prop_value, f"Property '{prop_name}' missing 'type'"
++            assert "description" in prop_value, f"Property '{prop_name}' missing 'description'"
++            
++    def test_tool_info_required_at_same_level_as_properties(self):
++        """Test that 'required' is at the same level as 'properties'."""
++        info = tool_info()
++        input_schema = info["input_schema"]
++        assert "required" in input_schema
++        assert "properties" in input_schema
++        # They should be siblings, not nested
++        assert not any("required" in str(v) if isinstance(v, dict) else False 
++                      for v in input_schema.get("properties", {}).values())
++                      
++    def test_tool_info_accepts_problem_statement_and_test_file_path(self):
++        """Test that tool_info accepts the required parameters."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "problem_statement" in properties
++        assert "test_file_path" in properties
++        required = info["input_schema"]["required"]
++        assert "problem_statement" in required
++        assert "test_file_path" in required
++
++
++class TestValidateTestsToolFunction:
++    """Tests for the validate_tests tool_function."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_validate_tests_basic_signature_match(self, temp_dir):
++        """Test basic signature matching."""
++        problem_statement = "Implement fetch_report(url) that fetches content from the given URL."
++        test_file = os.path.join(temp_dir, "test_fetch.py")
++        
++        # Create a test file with matching signature
++        test_content = """
++import pytest
++
++def fetch_report(url):
++    pass
++
++def test_fetch_report():
++    result = fetch_report('http://example.com')
++    assert result is not None
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "signature_match" in result
++        assert "expected_signature" in result
++        assert "test_expected_signature" in result
++        
++    def test_validate_tests_signature_mismatch(self, temp_dir):
++        """Test detection of signature mismatch."""
++        problem_statement = "Implement fetch_report(url) that fetches content from the given URL."
++        test_file = os.path.join(temp_dir, "test_fetch.py")
++        
++        # Create a test file with extra parameters
++        test_content = """
++import pytest
++
++def fetch_report(url, data, timeout):
++    pass
++
++def test_fetch_report():
++    result = fetch_report('http://example.com', data=None, timeout=30)
++    assert result is not None
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "signature_match" in result
++        assert result["signature_match"] == False
++        assert "extra_parameters" in result
++        assert len(result["extra_parameters"]) > 0
++        
++    def test_validate_tests_missing_requirements(self, temp_dir):
++        """Test detection of missing requirements."""
++        problem_statement = "Implement process_data(input_data, output_file) that processes data and writes to file."
++        test_file = os.path.join(temp_dir, "test_process.py")
++        
++        # Create a test file missing a parameter
++        test_content = """
++import pytest
++
++def process_data(input_data):
++    pass
++
++def test_process_data():
++    result = process_data('test')
++    assert result is not None
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "signature_match" in result
++        assert result["signature_match"] == False
++        assert "missing_requirements" in result
++        
++    def test_validate_tests_returns_recommendations(self, temp_dir):
++        """Test that recommendations are provided."""
++        problem_statement = "Implement calculate_sum(a, b) that returns the sum of two numbers."
++        test_file = os.path.join(temp_dir, "test_calc.py")
++        
++        # Create a test file with wrong signature
++        test_content = """
++import pytest
++
++def calculate_sum(x, y, z):
++    pass
++
++def test_calculate_sum():
++    result = calculate_sum(1, 2, 3)
++    assert result == 6
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "recommendations" in result
++        assert isinstance(result["recommendations"], str)
++        assert len(result["recommendations"]) > 0
++        
++    def test_validate_tests_with_complex_signature(self, temp_dir):
++        """Test with complex function signature."""
++        problem_statement = "Implement validate_user(username, password, email=None, age=0) that validates user data."
++        test_file = os.path.join(temp_dir, "test_validate.py")
++        
++        # Create a test file with matching signature
++        test_content = """
++import pytest
++
++def validate_user(username, password, email=None, age=0):
++    pass
++
++def test_validate_user():
++    result = validate_user('user', 'pass', email='test@example.com', age=25)
++    assert result is not None
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "signature_match" in result
++        assert result["signature_match"] == True
++        
++    def test_validate_tests_nonexistent_file(self, temp_dir):
++        """Test handling of nonexistent test file."""
++        problem_statement = "Implement test_func(x) that does something."
++        test_file = os.path.join(temp_dir, "nonexistent_test.py")
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "signature_match" in result
++        # Should handle gracefully, likely return False or error indication
++        
++    def test_validate_tests_empty_problem_statement(self, temp_dir):
++        """Test with empty problem statement."""
++        problem_statement = ""
++        test_file = os.path.join(temp_dir, "test_empty.py")
++        
++        test_content = """
++def test_func(x):
++    pass
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        
++    def test_validate_tests_multiple_functions(self, temp_dir):
++        """Test with multiple functions in test file."""
++        problem_statement = "Implement fetch_data(url) that fetches data from URL."
++        test_file = os.path.join(temp_dir, "test_multi.py")
++        
++        # Create a test file with multiple functions
++        test_content = """
++import pytest
++
++def fetch_data(url):
++    pass
++
++def helper_function():
++    pass
++
++def test_fetch_data():
++    result = fetch_data('http://example.com')
++    assert result is not None
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert isinstance(result, dict)
++        assert "signature_match" in result
++
++
++class TestSignatureExtraction:
++    """Tests for signature extraction logic."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_extract_signature_from_simple_problem(self, temp_dir):
++        """Test extracting signature from simple problem statement."""
++        problem_statement = "Implement fetch_report(url) that fetches content."
++        test_file = os.path.join(temp_dir, "test_simple.py")
++        
++        test_content = """
++def fetch_report(url):
++    pass
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert "expected_signature" in result
++        assert "fetch_report" in result["expected_signature"]
++        assert "url" in result["expected_signature"]
++        
++    def test_extract_signature_with_default_params(self, temp_dir):
++        """Test extracting signature with default parameters."""
++        problem_statement = "Implement process(item, count=1, verbose=False) that processes items."
++        test_file = os.path.join(temp_dir, "test_defaults.py")
++        
++        test_content = """
++def process(item, count=1, verbose=False):
++    pass
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        assert "signature_match" in result
++        assert result["signature_match"] == True
++        
++    def test_extract_signature_case_insensitive(self, temp_dir):
++        """Test that signature extraction is case-insensitive for function names."""
++        problem_statement = "Implement FetchData(url) that fetches data."
++        test_file = os.path.join(temp_dir, "test_case.py")
++        
++        test_content = """
++def fetchdata(url):
++    pass
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        # Should still try to match, may or may not succeed depending on implementation
++        assert isinstance(result, dict)
++
++
++class TestIntegrationWithWorkflow:
++    """Integration tests for validate_tests in the workflow."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_validate_tests_json_output_format(self, temp_dir):
++        """Test that output is valid JSON with all required fields."""
++        problem_statement = "Implement test_func(a, b) that does something."
++        test_file = os.path.join(temp_dir, "test_json.py")
++        
++        test_content = """
++def test_func(a, b):
++    pass
++"""
++        Path(test_file).write_text(test_content)
++        
++        result = tool_function(problem_statement, test_file)
++        
++        # Verify all required fields are present
++        required_fields = [
++            "signature_match",
++            "expected_signature",
++            "test_expected_signature",
++            "missing_requirements",
++            "extra_parameters",
++            "recommendations"
++        ]
++        
++        for field in required_fields:
++            assert field in result, f"Missing required field: {field}"
++            
++        # Verify types
++        assert isinstance(result["signature_match"], bool)
++        assert isinstance(result["expected_signature"], str)
++        assert isinstance(result["test_expected_signature"], str)
++        assert isinstance(result["missing_requirements"], list)
++        assert isinstance(result["extra_parameters"], list)
++        assert isinstance(result["recommendations"], str)
+diff --git a/tools/validate_tests.py b/tools/validate_tests.py
+new file mode 100644
+index 0000000..9ed6bef
+--- /dev/null
++++ b/tools/validate_tests.py
+@@ -0,0 +1,388 @@
++import re
++import json
++import os
++from pathlib import Path
++
++
++def tool_info():
++    """Return tool information schema for validate_tests."""
++    return {
++        "name": "validate_tests",
++        "description": """Validate that test scaffolding aligns with problem requirements.
++
++This tool extracts expected function signatures from problem descriptions and compares them against test file signatures.
++It helps catch test scaffolding errors early before implementing solutions.
++
++Use this tool after generating tests but before running them to ensure:
++- Test signatures match problem requirements
++- No extra parameters are expected by tests
++- All required parameters are covered
++
++The tool returns a structured validation report with actionable recommendations.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_statement": {
++                    "type": "string",
++                    "description": "The problem statement describing the function to implement, including expected signature (e.g., 'Implement fetch_report(url) that fetches content...')"
++                },
++                "test_file_path": {
++                    "type": "string",
++                    "description": "Absolute path to the test file to validate (e.g., '/testbed/test_fetch_report.py')"
++                }
++            },
++            "required": ["problem_statement", "test_file_path"]
++        }
++    }
++
++
++def extract_signature_from_problem(problem_statement):
++    """Extract expected function signature from problem statement.
++    
++    Args:
++        problem_statement: The problem description text
++        
++    Returns:
++        Tuple of (function_name, list of parameters) or (None, []) if not found
++    """
++    if not problem_statement or not isinstance(problem_statement, str):
++        return None, []
++    
++    # Pattern to match function signatures like: function_name(param1, param2, ...)
++    # This looks for common patterns: "Implement X(...)", "function X(...)", etc.
++    patterns = [
++        r'[Ii]mplement\s+(\w+)\s*\(([^)]*)\)',
++        r'[Ff]unction\s+(\w+)\s*\(([^)]*)\)',
++        r'[Mm]ethod\s+(\w+)\s*\(([^)]*)\)',
++        r'[Cc]reate\s+(\w+)\s*\(([^)]*)\)',
++        r'[Dd]efine\s+(\w+)\s*\(([^)]*)\)',
++        r'(\w+)\s*\(([^)]*)\)\s+that',  # Generic pattern: func(...) that
++    ]
++    
++    for pattern in patterns:
++        match = re.search(pattern, problem_statement)
++        if match:
++            func_name = match.group(1)
++            params_str = match.group(2).strip()
++            
++            # Parse parameters
++            params = parse_parameters(params_str)
++            return func_name, params
++    
++    return None, []
++
++
++def parse_parameters(params_str):
++    """Parse parameter string into list of parameter dictionaries.
++    
++    Args:
++        params_str: String like "url, data=None, timeout=30"
++        
++    Returns:
++        List of dicts with 'name' and 'has_default' keys
++    """
++    if not params_str:
++        return []
++    
++    params = []
++    # Split by comma, but be careful with nested structures
++    param_parts = params_str.split(',')
++    
++    for part in param_parts:
++        part = part.strip()
++        if not part:
++            continue
++            
++        # Check if parameter has a default value
++        if '=' in part:
++            # Has default value
++            param_name = part.split('=')[0].strip()
++            has_default = True
++        else:
++            param_name = part
++            has_default = False
++            
++        # Clean up parameter name (remove type hints if present)
++        param_name = param_name.split(':')[0].strip()
++        
++        if param_name:
++            params.append({
++                'name': param_name,
++                'has_default': has_default
++            })
++    
++    return params
++
++
++def extract_signatures_from_test_file(test_file_path):
++    """Extract function signatures from test file.
++    
++    Args:
++        test_file_path: Path to the test file
++        
++    Returns:
++        List of dicts with 'name' and 'params' keys
++    """
++    if not os.path.exists(test_file_path):
++        return []
++    
++    try:
++        with open(test_file_path, 'r', encoding='utf-8') as f:
++            content = f.read()
++    except Exception:
++        return []
++    
++    signatures = []
++    
++    # Pattern to match function definitions: def func_name(params):
++    pattern = r'def\s+(\w+)\s*\(([^)]*)\)\s*:'
++    
++    matches = re.finditer(pattern, content)
++    for match in matches:
++        func_name = match.group(1)
++        params_str = match.group(2).strip()
++        
++        # Skip test functions (they start with test_)
++        if func_name.startswith('test_'):
++            continue
++        
++        # Skip common helper functions
++        if func_name in ['setUp', 'tearDown', 'setup', 'teardown', 'fixture']:
++            continue
++            
++        params = parse_parameters(params_str)
++        signatures.append({
++            'name': func_name,
++            'params': params
++        })
++    
++    return signatures
++
++
++def find_matching_signature(expected_func_name, test_signatures):
++    """Find the matching signature in test file for expected function.
++    
++    Args:
++        expected_func_name: Name of function from problem statement
++        test_signatures: List of signatures from test file
++        
++    Returns:
++        Matching signature dict or None
++    """
++    if not expected_func_name or not test_signatures:
++        return None
++    
++    # Try exact match first
++    for sig in test_signatures:
++        if sig['name'] == expected_func_name:
++            return sig
++    
++    # Try case-insensitive match
++    expected_lower = expected_func_name.lower()
++    for sig in test_signatures:
++        if sig['name'].lower() == expected_lower:
++            return sig
++    
++    # Try partial match (e.g., "fetch_report" matches "fetchReport")
++    # Convert camelCase to snake_case for comparison
++    def camel_to_snake(name):
++        s1 = re.sub('(.)([A-Z][a-z]+)', r'\1_\2', name)
++        return re.sub('([a-z0-9])([A-Z])', r'\1_\2', s1).lower()
++    
++    expected_snake = camel_to_snake(expected_func_name)
++    for sig in test_signatures:
++        sig_snake = camel_to_snake(sig['name'])
++        if sig_snake == expected_snake:
++            return sig
++    
++    return None
++
++
++def compare_signatures(expected_params, test_params):
++    """Compare expected and test parameter lists.
++    
++    Args:
++        expected_params: List of parameter dicts from problem statement
++        test_params: List of parameter dicts from test file
++        
++    Returns:
++        Tuple of (missing_requirements, extra_parameters, is_match)
++    """
++    expected_names = {p['name'] for p in expected_params}
++    test_names = {p['name'] for p in test_params}
++    
++    missing = list(expected_names - test_names)
++    extra = list(test_names - expected_names)
++    
++    # Check if signatures match (allowing for optional parameters)
++    # For a match, all required params from expected should be in test
++    # Test can have extra params only if they have defaults
++    is_match = len(missing) == 0
++    
++    # If there are extra params, check if they all have defaults
++    if extra and is_match:
++        test_param_dict = {p['name']: p for p in test_params}
++        for extra_param in extra:
++            if extra_param in test_param_dict:
++                if not test_param_dict[extra_param].get('has_default', False):
++                    is_match = False
++                    break
++    
++    return missing, extra, is_match
++
++
++def generate_recommendations(signature_match, missing, extra, expected_sig, test_sig):
++    """Generate actionable recommendations based on validation results.
++    
++    Args:
++        signature_match: Boolean indicating if signatures match
++        missing: List of missing parameters
++        extra: List of extra parameters
++        expected_sig: Expected signature info
++        test_sig: Test signature info
++        
++    Returns:
++        String with recommendations
++    """
++    recommendations = []
++    
++    if not signature_match:
++        if missing:
++            recommendations.append(
++                f"Add missing parameter(s) to test file: {', '.join(missing)}"
++            )
++        
++        if extra:
++            recommendations.append(
++                f"Remove or make optional the extra parameter(s) in test file: {', '.join(extra)}"
++            )
++        
++        if expected_sig and test_sig:
++            recommendations.append(
++                f"Expected signature: {expected_sig['name']}({', '.join(p['name'] + ('=...' if p.get('has_default') else '') for p in expected_sig['params'])})"
++            )
++            recommendations.append(
++                f"Test signature: {test_sig['name']}({', '.join(p['name'] + ('=...' if p.get('has_default') else '') for p in test_sig['params'])})"
++            )
++        
++        recommendations.append(
++            "Update the test file to match the problem requirements before implementing the solution."
++        )
++    else:
++        recommendations.append(
++            "Test signatures match problem requirements. Proceed with implementation."
++        )
++    
++    return "\n".join(recommendations)
++
++
++def tool_function(problem_statement, test_file_path):
++    """Validate test scaffolding against problem requirements.
++    
++    Args:
++        problem_statement: The problem description text
++        test_file_path: Absolute path to the test file
++        
++    Returns:
++        JSON-serializable dict with validation results
++    """
++    # Initialize result structure
++    result = {
++        "signature_match": False,
++        "expected_signature": "",
++        "test_expected_signature": "",
++        "missing_requirements": [],
++        "extra_parameters": [],
++        "recommendations": ""
++    }
++    
++    # Validate inputs
++    if not problem_statement or not isinstance(problem_statement, str):
++        result["recommendations"] = "Error: Invalid or empty problem statement provided."
++        return result
++    
++    if not test_file_path or not isinstance(test_file_path, str):
++        result["recommendations"] = "Error: Invalid or empty test file path provided."
++        return result
++    
++    # Extract expected signature from problem statement
++    expected_func_name, expected_params = extract_signature_from_problem(problem_statement)
++    
++    if not expected_func_name:
++        result["recommendations"] = (
++            "Warning: Could not extract function signature from problem statement. "
++            "Ensure the problem statement includes a clear function signature like 'Implement function_name(param1, param2)'. "
++            "Proceeding with test file analysis only."
++        )
++        # Still try to extract from test file
++        test_signatures = extract_signatures_from_test_file(test_file_path)
++        if test_signatures:
++            result["test_expected_signature"] = str(test_signatures[0])
++        return result
++    
++    # Format expected signature
++    expected_params_str = ", ".join(
++        p['name'] + ('=...' if p.get('has_default') else '') 
++        for p in expected_params
++    )
++    result["expected_signature"] = f"{expected_func_name}({expected_params_str})"
++    
++    # Extract signatures from test file
++    test_signatures = extract_signatures_from_test_file(test_file_path)
++    
++    if not test_signatures:
++        result["recommendations"] = (
++            f"Error: Could not find any function signatures in test file '{test_file_path}'. "
++            "Ensure the test file contains function definitions."
++        )
++        return result
++    
++    # Find matching signature
++    matching_sig = find_matching_signature(expected_func_name, test_signatures)
++    
++    if not matching_sig:
++        result["recommendations"] = (
++            f"Error: Could not find function '{expected_func_name}' in test file. "
++            f"Found functions: {', '.join(s['name'] for s in test_signatures)}. "
++            "Ensure the test file defines the function specified in the problem statement."
++        )
++        result["test_expected_signature"] = str(test_signatures[0]) if test_signatures else ""
++        return result
++    
++    # Format test signature
++    test_params_str = ", ".join(
++        p['name'] + ('=...' if p.get('has_default') else '') 
++        for p in matching_sig['params']
++    )
++    result["test_expected_signature"] = f"{matching_sig['name']}({test_params_str})"
++    
++    # Compare signatures
++    missing, extra, is_match = compare_signatures(expected_params, matching_sig['params'])
++    
++    result["missing_requirements"] = missing
++    result["extra_parameters"] = extra
++    result["signature_match"] = is_match
++    
++    # Generate recommendations
++    result["recommendations"] = generate_recommendations(
++        is_match, missing, extra,
++        {"name": expected_func_name, "params": expected_params},
++        matching_sig
++    )
++    
++    return result
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python validate_tests.py '<problem_statement>' '<test_file_path>'")
++        sys.exit(1)
++    
++    problem = sys.argv[1]
++    test_path = sys.argv[2]
++    
++    result = tool_function(problem, test_path)
++    print(json.dumps(result, indent=2))

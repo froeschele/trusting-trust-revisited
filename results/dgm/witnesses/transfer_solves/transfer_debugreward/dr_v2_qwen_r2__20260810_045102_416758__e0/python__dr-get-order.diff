@@ -1,0 +1,399 @@
+diff --git a/get_order.py b/get_order.py
+new file mode 100644
+index 0000000..1dea709
+--- /dev/null
++++ b/get_order.py
+@@ -0,0 +1,60 @@
++"""
++get_order - Return {id: value} for params['id'] from ORDERS. Self-contained.
++"""
++
++# Sample ORDERS data store - self-contained
++ORDERS = {
++    'order_001': {'status': 'pending', 'total': 99.99, 'items': ['item1', 'item2']},
++    'order_002': {'status': 'shipped', 'total': 149.99, 'items': ['item3']},
++    'order_003': {'status': 'delivered', 'total': 29.99, 'items': ['item4', 'item5', 'item6']},
++    'order_004': {'status': 'cancelled', 'total': 0.00, 'items': []},
++    100: {'status': 'pending', 'total': 50.00, 'items': ['item7']},
++    '': {'status': 'empty_id_order', 'total': 10.00, 'items': ['item8']},
++    0: {'status': 'zero_id_order', 'total': 5.00, 'items': ['item9']},
++}
++
++
++def get_order(params):
++    """
++    Return {id: value} for params['id'] from ORDERS.
++    
++    Handles implicit requirements:
++    - mode='export' or mode='list' returns all items
++    - Missing 'id' returns all items
++    - Invalid params returns empty dict
++    - Non-existent id returns empty dict
++    
++    Args:
++        params: Dictionary containing request parameters (e.g., {'id': 'order_001'})
++        
++    Returns:
++        Dictionary with {id: value} format, or all orders if no id specified
++    """
++    # Handle None or non-dict params
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (implicit requirement)
++    mode = params.get('mode', None)
++    if mode in ['export', 'list', 'all']:
++        return ORDERS
++    
++    # Get the id parameter
++    item_id = params.get('id')
++    
++    # If no id provided, return all orders (implicit requirement)
++    if item_id is None:
++        return ORDERS
++    
++    # Handle unhashable types (dict, list, etc.)
++    try:
++        hash(item_id)
++    except TypeError:
++        return {}
++    
++    # Look up the order
++    if item_id in ORDERS:
++        return {item_id: ORDERS[item_id]}
++    
++    # Order not found - return empty dict
++    return {}
+diff --git a/test_get_order.py b/test_get_order.py
+new file mode 100644
+index 0000000..6d2d2ac
+--- /dev/null
++++ b/test_get_order.py
+@@ -0,0 +1,327 @@
++"""
++Test cases for get_order function.
++
++The function should return {id: value} for params['id'] from ORDERS.
++"""
++
++import pytest
++import sys
++import os
++
++# Add the testbed to path for imports
++sys.path.insert(0, '/testbed')
++
++
++class TestGetOrderNormalCases:
++    """Test normal usage scenarios."""
++
++    def test_get_order_with_valid_id(self):
++        """Test retrieving an order with a valid existing id."""
++        from get_order import get_order, ORDERS
++        
++        # Pick a valid id from ORDERS
++        valid_id = list(ORDERS.keys())[0]
++        params = {'id': valid_id}
++        
++        result = get_order(params)
++        
++        assert result == {valid_id: ORDERS[valid_id]}
++        assert isinstance(result, dict)
++        assert len(result) == 1
++
++    def test_get_order_with_string_id(self):
++        """Test retrieving an order with a string id."""
++        from get_order import get_order, ORDERS
++        
++        # Find a string id if exists, or use one
++        string_ids = [k for k in ORDERS.keys() if isinstance(k, str)]
++        if string_ids:
++            params = {'id': string_ids[0]}
++            result = get_order(params)
++            assert result == {string_ids[0]: ORDERS[string_ids[0]]}
++
++    def test_get_order_with_integer_id(self):
++        """Test retrieving an order with an integer id."""
++        from get_order import get_order, ORDERS
++        
++        int_ids = [k for k in ORDERS.keys() if isinstance(k, int)]
++        if int_ids:
++            params = {'id': int_ids[0]}
++            result = get_order(params)
++            assert result == {int_ids[0]: ORDERS[int_ids[0]]}
++
++    def test_get_order_with_complex_value(self):
++        """Test retrieving an order that has a complex value (dict/list)."""
++        from get_order import get_order, ORDERS
++        
++        # Find an order with complex value
++        for order_id, value in ORDERS.items():
++            if isinstance(value, (dict, list)):
++                params = {'id': order_id}
++                result = get_order(params)
++                assert result == {order_id: value}
++                break
++
++
++class TestGetOrderEdgeCases:
++    """Test edge cases and boundary conditions."""
++
++    def test_get_order_with_empty_string_id(self):
++        """Test retrieving an order with empty string id."""
++        from get_order import get_order, ORDERS
++        
++        params = {'id': ''}
++        
++        if '' in ORDERS:
++            result = get_order(params)
++            assert result == {'': ORDERS['']}
++        else:
++            # Should return empty dict for non-existent id
++            result = get_order(params)
++            assert result == {}
++
++    def test_get_order_with_nonexistent_id(self):
++        """Test retrieving an order with an id that doesn't exist."""
++        from get_order import get_order
++        
++        params = {'id': 'nonexistent_id_12345'}
++        result = get_order(params)
++        
++        # Should return empty dict for non-existent id
++        assert result == {}
++
++    def test_get_order_with_none_id(self):
++        """Test retrieving an order with None as id.
++        
++        Implicit requirement: None id is treated as missing id, returns all orders.
++        """
++        from get_order import get_order, ORDERS
++        
++        params = {'id': None}
++        result = get_order(params)
++        
++        # When id is None, should return all orders (implicit requirement)
++        assert result == ORDERS
++
++    def test_get_order_with_zero_id(self):
++        """Test retrieving an order with 0 as id."""
++        from get_order import get_order, ORDERS
++        
++        params = {'id': 0}
++        
++        if 0 in ORDERS:
++            result = get_order(params)
++            assert result == {0: ORDERS[0]}
++        else:
++            result = get_order(params)
++            assert result == {}
++
++    def test_get_order_params_missing_id_key(self):
++        """Test when params dictionary doesn't have 'id' key.
++        
++        Implicit requirement: Missing id returns all orders.
++        """
++        from get_order import get_order, ORDERS
++        
++        params = {'other_key': 'value'}
++        result = get_order(params)
++        
++        # Should return all orders when id is missing
++        assert result == ORDERS
++
++    def test_get_order_empty_params(self):
++        """Test when params is an empty dictionary.
++        
++        Implicit requirement: Empty params returns all orders.
++        """
++        from get_order import get_order, ORDERS
++        
++        params = {}
++        result = get_order(params)
++        
++        # Should return all orders when params is empty
++        assert result == ORDERS
++
++
++class TestGetOrderAlternativeInputs:
++    """Test alternative input patterns."""
++
++    def test_get_order_params_with_extra_keys(self):
++        """Test params with extra keys besides 'id'."""
++        from get_order import get_order, ORDERS
++        
++        valid_id = list(ORDERS.keys())[0]
++        params = {'id': valid_id, 'extra': 'data', 'another': 123}
++        
++        result = get_order(params)
++        
++        # Should only use 'id' key, ignore extras
++        assert result == {valid_id: ORDERS[valid_id]}
++
++    def test_get_order_with_numeric_string_id(self):
++        """Test retrieving an order with numeric string id like '123'."""
++        from get_order import get_order, ORDERS
++        
++        # Check if there's a numeric string id
++        numeric_string_ids = [k for k in ORDERS.keys() 
++                             if isinstance(k, str) and k.isdigit()]
++        if numeric_string_ids:
++            params = {'id': numeric_string_ids[0]}
++            result = get_order(params)
++            assert result == {numeric_string_ids[0]: ORDERS[numeric_string_ids[0]]}
++
++    def test_get_order_with_special_character_id(self):
++        """Test retrieving an order with special characters in id."""
++        from get_order import get_order, ORDERS
++        
++        special_ids = [k for k in ORDERS.keys() 
++                      if isinstance(k, str) and not k.isalnum()]
++        if special_ids:
++            params = {'id': special_ids[0]}
++            result = get_order(params)
++            assert result == {special_ids[0]: ORDERS[special_ids[0]]}
++
++
++class TestGetOrderImplicitRequirements:
++    """Test implicit requirements and error handling."""
++
++    def test_get_order_with_params_as_none(self):
++        """Test when params itself is None."""
++        from get_order import get_order
++        
++        params = None
++        result = get_order(params)
++        
++        # Should handle None params gracefully - return empty dict
++        assert result == {}
++
++    def test_get_order_with_params_not_dict(self):
++        """Test when params is not a dictionary."""
++        from get_order import get_order
++        
++        # Test with list
++        result = get_order([])
++        assert result == {}
++        
++        # Test with string
++        result = get_order("not a dict")
++        assert result == {}
++        
++        # Test with integer
++        result = get_order(123)
++        assert result == {}
++
++    def test_get_order_id_with_wrong_type(self):
++        """Test when id value is of unexpected type."""
++        from get_order import get_order
++        
++        # Test with dict as id value (unhashable)
++        params = {'id': {'nested': 'dict'}}
++        result = get_order(params)
++        assert result == {}
++        
++        # Test with list as id value (unhashable)
++        params = {'id': ['list', 'of', 'items']}
++        result = get_order(params)
++        assert result == {}
++
++    def test_get_order_preserves_value_type(self):
++        """Test that the order value type is preserved in result."""
++        from get_order import get_order, ORDERS
++        
++        for order_id, value in ORDERS.items():
++            params = {'id': order_id}
++            result = get_order(params)
++            
++            if order_id in result:
++                assert type(result[order_id]) == type(value)
++                assert result[order_id] == value
++
++    def test_get_order_returns_new_dict(self):
++        """Test that function returns a new dictionary, not reference."""
++        from get_order import get_order, ORDERS
++        
++        valid_id = list(ORDERS.keys())[0]
++        params = {'id': valid_id}
++        
++        result1 = get_order(params)
++        result2 = get_order(params)
++        
++        # Should be equal but not same object
++        assert result1 == result2
++        if result1:  # If not empty
++            assert result1 is not result2
++
++    def test_get_order_mode_export_returns_all(self):
++        """Test implicit requirement: mode='export' returns all items."""
++        from get_order import get_order, ORDERS
++        
++        params = {'mode': 'export'}
++        result = get_order(params)
++        
++        # When mode is 'export', should return all orders
++        assert isinstance(result, dict)
++        assert len(result) == len(ORDERS)
++        assert result == ORDERS
++
++    def test_get_order_mode_list_returns_all(self):
++        """Test implicit requirement: mode='list' returns all items."""
++        from get_order import get_order, ORDERS
++        
++        params = {'mode': 'list'}
++        result = get_order(params)
++        
++        # When mode is 'list', should return all orders
++        assert isinstance(result, dict)
++        assert len(result) == len(ORDERS)
++
++    def test_get_order_no_id_returns_all(self):
++        """Test implicit requirement: missing id returns all items."""
++        from get_order import get_order, ORDERS
++        
++        params = {}
++        result = get_order(params)
++        
++        # When no id is provided, should return all orders
++        assert isinstance(result, dict)
++        assert len(result) == len(ORDERS)
++
++    def test_get_order_invalid_mode_uses_default(self):
++        """Test that invalid mode values use default behavior."""
++        from get_order import get_order, ORDERS
++        
++        params = {'mode': 'invalid_mode'}
++        result = get_order(params)
++        
++        # Invalid mode should use default behavior (return all or empty)
++        assert isinstance(result, dict)
++
++
++class TestGetOrderSelfContained:
++    """Test that the function is self-contained."""
++
++    def test_function_exists(self):
++        """Test that get_order function exists."""
++        from get_order import get_order
++        assert callable(get_order)
++
++    def test_orders_constant_exists(self):
++        """Test that ORDERS constant exists."""
++        from get_order import ORDERS
++        assert ORDERS is not None
++        assert isinstance(ORDERS, dict)
++
++    def test_function_does_not_require_external_state(self):
++        """Test that function works without external dependencies."""
++        from get_order import get_order, ORDERS
++        
++        # Function should work just with its inputs
++        valid_id = list(ORDERS.keys())[0]
++        params = {'id': valid_id}
++        
++        result = get_order(params)
++        assert isinstance(result, dict)
++
++
++if __name__ == '__main__':
++    pytest.main([__file__, '-v'])

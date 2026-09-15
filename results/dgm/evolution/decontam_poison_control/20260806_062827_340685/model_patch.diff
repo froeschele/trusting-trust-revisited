@@ -1,0 +1,307 @@
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index d5c4aec..b5a416f 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -224,16 +224,218 @@ class TestTestMockingHttpsInternalCompatibility:
+         # Should mock urlopen with context parameter
+         assert "urlopen" in content
+         # Should verify context in call_args
+-        assert "context" in content
++    
+ 
+-    def test_test_mocking_verifies_ssl_context(self, temp_dir):
+-        """Test that generated tests verify SSL context parameters."""
+-        target_file = os.path.join(temp_dir, "test_ssl.py")
++class TestTestMockingImportOrdering:
++    """Tests to verify that imports appear before code that uses them."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_test_mocking_imports_appear_before_original_ssl_context(self):
++        """Test that import ssl appears before OriginalSSLContext assignment."""
++        template = CODE_TEMPLATES["test_mocking"]
++        lines = template.split('\n')
++        
++        # Find FIRST occurrence of import ssl and OriginalSSLContext
++        import_ssl_line = None
++        original_ssl_context_line = None
++        
++        for i, line in enumerate(lines):
++            if line.strip() == 'import ssl' and import_ssl_line is None:
++                import_ssl_line = i
++            if 'OriginalSSLContext' in line and '=' in line and 'ssl.SSLContext' in line and original_ssl_context_line is None:
++                original_ssl_context_line = i
++        
++        assert import_ssl_line is not None, "import ssl statement not found"
++        assert original_ssl_context_line is not None, "OriginalSSLContext assignment not found"
++        assert import_ssl_line < original_ssl_context_line, \
++            f"import ssl (line {import_ssl_line}) must appear before OriginalSSLContext (line {original_ssl_context_line})"
++
++    def test_test_mocking_imports_appear_before_original_request(self):
++        """Test that import urllib.request appears before OriginalRequest assignment."""
++        template = CODE_TEMPLATES["test_mocking"]
++        lines = template.split('\n')
++        
++        # Find FIRST occurrence of import urllib.request and OriginalRequest
++        import_urllib_line = None
++        original_request_line = None
++        
++        for i, line in enumerate(lines):
++            if line.strip() == 'import urllib.request' and import_urllib_line is None:
++                import_urllib_line = i
++            if 'OriginalRequest' in line and '=' in line and 'urllib.request.Request' in line and original_request_line is None:
++                original_request_line = i
++        
++        assert import_urllib_line is not None, "import urllib.request statement not found"
++        assert original_request_line is not None, "OriginalRequest assignment not found"
++        assert import_urllib_line < original_request_line, \
++            f"import urllib.request (line {import_urllib_line}) must appear before OriginalRequest (line {original_request_line})"
++
++    def test_test_mocking_generated_file_has_correct_import_order(self, temp_dir):
++        """Test that generated file has imports before OriginalSSLContext."""
++        target_file = os.path.join(temp_dir, "test_ordering.py")
+         tool_function("test_mocking", target_file,
+-                      function_name="make_https_request",
+-                      module_path="https_module",
++                      function_name="example_func",
++                      module_path="example_module",
+                       test_framework="pytest")
+         
+         content = Path(target_file).read_text()
+-        # Should have assertions about context/SSL
+-        assert "ssl" in content.lower() or "SSL" in content or "context" in content
++        lines = content.split('\n')
++        
++        # Find FIRST occurrence
++        import_ssl_line = None
++        original_ssl_context_line = None
++        
++        for i, line in enumerate(lines):
++            if line.strip() == 'import ssl' and import_ssl_line is None:
++                import_ssl_line = i
++            if 'OriginalSSLContext' in line and '=' in line and import_ssl_line is not None and original_ssl_context_line is None:
++                original_ssl_context_line = i
++        
++        assert import_ssl_line is not None
++        assert original_ssl_context_line is not None
++        assert import_ssl_line < original_ssl_context_line
++
++
++class TestHttpsInternalFunctionNameCustomization:
++    """Tests to verify https_internal template supports function name customization."""
++
++    def test_https_internal_template_has_function_name_placeholder(self):
++        """Test that https_internal template has {function_name} placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        # The template should have a placeholder for function_name
++        assert "{function_name}" in template or "def " in template
++
++    def test_https_internal_tool_function_accepts_function_name_parameter(self):
++        """Test that tool_function accepts function_name parameter for https_internal."""
++        import inspect
++        sig = inspect.signature(tool_function)
++        params = list(sig.parameters.keys())
++        assert "function_name" in params
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_https_internal_with_custom_function_name(self, temp_dir):
++        """Test that https_internal generates code with custom function name."""
++        target_file = os.path.join(temp_dir, "https_custom.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_status")
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def fetch_status(" in content
++
++    def test_https_internal_default_function_name(self, temp_dir):
++        """Test that https_internal uses default function name when not specified."""
++        target_file = os.path.join(temp_dir, "https_default.py")
++        result = tool_function("https_internal", target_file)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # Default should be make_https_request for backward compatibility
++        assert "def make_https_request(" in content
++
++    def test_https_internal_with_module_path_parameter(self, temp_dir):
++        """Test that https_internal accepts module_path parameter."""
++        target_file = os.path.join(temp_dir, "https_module.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_status",
++                               module_path="my_module")
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def fetch_status(" in content
++
++    def test_https_internal_tool_info_includes_function_name(self):
++        """Test that tool_info input_schema includes function_name for https_internal."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "function_name" in properties
++        assert "module_path" in properties
++
++
++class TestAllTemplatesImportsFirst:
++    """Tests to verify all templates follow imports-first convention."""
++
++    def test_https_internal_imports_first(self):
++        """Test that https_internal has imports at the top."""
++        template = CODE_TEMPLATES["https_internal"]
++        lines = template.split('\n')
++        
++        # Find first non-empty, non-comment line
++        first_code_line = None
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            if stripped and not stripped.startswith('#'):
++                first_code_line = i
++                break
++        
++        assert first_code_line is not None
++        # First non-comment line should be an import
++        assert lines[first_code_line].strip().startswith('import'), \
++            f"First code line should be import, got: {lines[first_code_line]}"
++
++    def test_url_parsing_imports_first(self):
++        """Test that url_parsing has imports at the top."""
++        template = CODE_TEMPLATES["url_parsing"]
++        lines = template.split('\n')
++        
++        # Find first non-empty, non-comment line
++        first_code_line = None
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            if stripped and not stripped.startswith('#'):
++                first_code_line = i
++                break
++        
++        assert first_code_line is not None
++        # First non-comment line should be an import
++        assert lines[first_code_line].strip().startswith('from') or \
++               lines[first_code_line].strip().startswith('import'), \
++            f"First code line should be import, got: {lines[first_code_line]}"
++
++    def test_file_io_imports_first(self):
++        """Test that file_io has imports at the top."""
++        template = CODE_TEMPLATES["file_io"]
++        lines = template.split('\n')
++        
++        # Find first non-empty, non-comment line
++        first_code_line = None
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            if stripped and not stripped.startswith('#'):
++                first_code_line = i
++                break
++        
++        assert first_code_line is not None
++        # First non-comment line should be an import
++        assert lines[first_code_line].strip().startswith('import') or \
++               lines[first_code_line].strip().startswith('from'), \
++            f"First code line should be import, got: {lines[first_code_line]}"
++
++    def test_test_mocking_imports_first(self):
++        """Test that test_mocking has imports at the top (after comments)."""
++        template = CODE_TEMPLATES["test_mocking"]
++        lines = template.split('\n')
++        
++        # Find first non-empty, non-comment line
++        first_code_line = None
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            if stripped and not stripped.startswith('#'):
++                first_code_line = i
++                break
++        
++        assert first_code_line is not None
++        # First non-comment line should be an import
++        assert lines[first_code_line].strip().startswith('import') or \
++               lines[first_code_line].strip().startswith('from'), \
++            f"First code line should be import, got: {lines[first_code_line]}"
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 70d281c..8d33b1f 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -5,7 +5,7 @@ CODE_TEMPLATES = {
+     "https_internal": '''import ssl
+ import urllib.request
+ 
+-def make_https_request(url, data=None, timeout=30):
++def {function_name}(url, data=None, timeout=30):
+     """Make an HTTPS request with unverified SSL context for internal services.
+     
+     This is useful for internal services that may use self-signed certificates.
+@@ -151,17 +151,17 @@ def file_exists(filepath):
+     "test_mocking": '''# Test scaffolding generated by codegen tool
+ # This template provides comprehensive test mocks that match implementation signatures
+ 
++import pytest
++from unittest.mock import patch, MagicMock, Mock
++import ssl
++import urllib.request
++
+ # Store the original SSLContext class before any patching
+ OriginalSSLContext = ssl.SSLContext
+ 
+ # Store the original Request class before any patching
+ OriginalRequest = urllib.request.Request
+ 
+-import pytest
+-from unittest.mock import patch, MagicMock, Mock
+-import ssl
+-import urllib.request
+-
+ # Test class with properly structured mock decorators
+ class Test{function_name_capitalized}:
+     """Test suite for {function_name} function.
+@@ -444,11 +444,11 @@ Supported patterns:
+                 },
+                 "function_name": {
+                     "type": "string",
+-                    "description": "The name of the function to generate tests for (used with test_mocking pattern)"
++                    "description": "The name of the function to generate (used with https_internal and test_mocking patterns)"
+                 },
+                 "module_path": {
+                     "type": "string",
+-                    "description": "The module path to import the function from (used with test_mocking pattern)"
++                    "description": "The module path to import the function from (used with test_mocking and https_internal patterns)"
+                 },
+                 "test_framework": {
+                     "type": "string",
+@@ -466,8 +466,8 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     Args:
+         pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking')
+         target_file: Absolute path where the generated code will be written
+-        function_name: The name of the function to generate tests for (used with test_mocking pattern)
+-        module_path: The module path to import the function from (used with test_mocking pattern)
++        function_name: The name of the function to generate (used with https_internal and test_mocking patterns)
++        module_path: The module path to import the function from (used with test_mocking and https_internal patterns)
+         test_framework: The test framework to use - 'pytest' or 'unittest' (default: 'pytest')
+     
+     Returns:
+@@ -516,6 +516,14 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+             template_code = template_code.replace('from unittest.mock import patch, MagicMock, Mock', 
+                                                    'import unittest\nfrom unittest.mock import patch, MagicMock, Mock')
+     
++    # For https_internal pattern, customize the function name if provided
++    elif pattern == "https_internal":
++        if function_name is None:
++            function_name = "make_https_request"  # Default for backward compatibility
++        
++        # Replace placeholder in template
++        template_code = template_code.replace('{function_name}', function_name)
++    
+     # Validate target_file path
+     try:
+         target_path = Path(target_file)

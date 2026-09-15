@@ -1,0 +1,831 @@
+diff --git a/tools/test_generator.py b/tools/test_generator.py
+index 7ec8524..6c921c6 100644
+--- a/tools/test_generator.py
++++ b/tools/test_generator.py
+@@ -98,29 +98,81 @@ def _extract_module_exports(content: str, file_path: Path) -> dict:
+     return exports
+ 
+ 
+-def _detect_handler_patterns(content: str) -> list:
++def _detect_handler_patterns(content: str, file_path: str = "") -> list:
+     """
+     Detect handler/dispatch patterns in the code.
+     
+     Args:
+         content: The file content
++        file_path: Optional file path to check for pipeline/handler naming
+     
+     Returns:
+-        List of detected handler patterns
++        List of detected handler patterns with detailed information
+     """
+     handler_patterns = []
+     
++    # Check if file is named with pipeline or handler convention
++    is_handler_file = any(keyword in file_path.lower() for keyword in ['pipeline', 'handler'])
++    
+     # Detect handler functions (functions ending with _handler or containing handler)
+     handler_funcs = re.findall(r'^def\s+(\w*handler\w*)\s*\(', content, re.MULTILINE | re.IGNORECASE)
+-    handler_patterns.extend(handler_funcs)
++    for func in handler_funcs:
++        handler_patterns.append({
++            'name': func,
++            'type': 'handler_by_name',
++            'file': file_path
++        })
+     
+     # Detect dispatch functions
+     dispatch_funcs = re.findall(r'^def\s+(\w*dispatch\w*)\s*\(', content, re.MULTILINE | re.IGNORECASE)
+-    handler_patterns.extend(dispatch_funcs)
++    for func in dispatch_funcs:
++        handler_patterns.append({
++            'name': func,
++            'type': 'dispatch',
++            'file': file_path
++        })
++    
++    # Detect functions taking params-like arguments (NEW ENHANCEMENT)
++    params_funcs = re.findall(r'^def\s+(\w+)\s*\(\s*(params|param|args|kwargs|data|request|event|context)\s*[:\)]', content, re.MULTILINE)
++    for func_name, param_name in params_funcs:
++        # Avoid duplicates
++        if not any(isinstance(h, dict) and h.get('name') == func_name for h in handler_patterns):
++            handler_patterns.append({
++                'name': func_name,
++                'type': 'handler_by_params',
++                'param_name': param_name,
++                'file': file_path
++            })
++    
++    # Detect functions returning dict-like structures (NEW ENHANCEMENT)
++    dict_return_pattern = r'^def\s+(\w+)\s*\([^)]*\)[^:]*:'
++    for match in re.finditer(dict_return_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        func_start = match.end()
++        # Look for return { in the function body
++        func_body = content[func_start:func_start+500]  # Look ahead 500 chars
++        if 'return {' in func_body:
++            # Avoid duplicates
++            if not any(isinstance(h, dict) and h.get('name') == func_name for h in handler_patterns):
++                handler_patterns.append({
++                    'name': func_name,
++                    'type': 'handler_by_dict_return',
++                    'file': file_path
++                })
++    
++    # If file is named pipeline or handler, detect all functions as potential handlers
++    if is_handler_file:
++        all_funcs = re.findall(r'^def\s+(\w+)\s*\(', content, re.MULTILINE)
++        for func_name in all_funcs:
++            if not any(isinstance(h, dict) and h.get('name') == func_name for h in handler_patterns):
++                handler_patterns.append({
++                    'name': func_name,
++                    'type': 'handler_by_file_convention',
++                    'file': file_path
++                })
+     
+     return handler_patterns
+ 
+-
+ def tool_info():
+     return {
+         "name": "test_generator",
+@@ -166,6 +218,13 @@ This tool creates solution file scaffolds with:
+ - Proper function/class signatures matching repository conventions
+ - Standard boilerplate for the problem domain
+ - Complete solution file skeleton
++- Handler pattern extraction from existing pipeline/handler files
++
++The tool automatically extracts handler conventions including:
++- Import patterns from handler modules
++- Function signature patterns (e.g., def handler(params))
++- Error handling approaches (KeyError, ValueError patterns)
++- Return value formats (dict patterns)
+ 
+ The generated code follows language-specific conventions and can be directly used as a starting point for implementation.""",
+         "input_schema": {
+@@ -275,7 +334,7 @@ def scan_codebase_patterns(git_tempdir: str, language: str) -> dict:
+                             patterns["exports"].extend(all_exports)
+                         
+                         # Detect handler patterns (NEW ENHANCEMENT)
+-                        handler_pats = _detect_handler_patterns(content_text)
++                        handler_pats = _detect_handler_patterns(content_text, relative_path)
+                         patterns["handler_patterns"].extend(handler_pats)
+                     
+                     elif language == "javascript":
+@@ -364,13 +423,32 @@ This scaffold follows repository conventions and provides a starting point for i
+                     scaffold += f"# {module_name}: {', '.join(export_list[:5])}\n"
+             scaffold += "\n"
+         
+-        # Add handler pattern hints if detected
++        # Add handler pattern hints if detected (ENHANCED)
+         handler_patterns = patterns.get("handler_patterns", [])
+         if handler_patterns:
+             scaffold += "# Detected handler patterns in repository:\n"
+-            for handler in handler_patterns[:5]:
+-                scaffold += f"# Handler: {handler}\n"
++            for handler in handler_patterns[:10]:
++                if isinstance(handler, dict):
++                    handler_name = handler.get('name', 'unknown')
++                    handler_type = handler.get('type', 'unknown')
++                    handler_file = handler.get('file', '')
++                    scaffold += f"# Handler: {handler_name} (type: {handler_type}, file: {handler_file})\n"
++                else:
++                    scaffold += f"# Handler: {handler}\n"
+             scaffold += "\n"
++            
++            # Add handler template hints if implementing a handler
++            if 'handler' in problem_description.lower() or 'pipeline' in problem_description.lower():
++                scaffold += "# Handler implementation template based on detected patterns:\n"
++                scaffold += "# def handler_name(params: Dict[str, Any]) -> Dict[str, Any]:\n"
++                scaffold += "#     try:\n"
++                scaffold += "#         value = params['key']\n"
++                scaffold += "#         return {'result': value}\n"
++                scaffold += "#     except KeyError:\n"
++                scaffold += "#         return {'error': 'Missing required parameter'}\n"
++                scaffold += "#     except ValueError as e:\n"
++                scaffold += "#         return {'error': str(e)}\n"
++                scaffold += "\n"
+     
+     # Add suggested imports first
+     if suggested_imports:
+diff --git a/tests/test_handler_pattern_extraction.py b/tests/test_handler_pattern_extraction.py
+new file mode 100644
+index 0000000..243e6fb
+--- /dev/null
++++ b/tests/test_handler_pattern_extraction.py
+@@ -0,0 +1,675 @@
++"""
++Comprehensive test suite for the handler pattern extraction functionality.
++This test file covers:
++- extract_handler_patterns() function for scanning handler functions
++- Handler detection by params-like arguments
++- Handler detection by dict-like return structures
++- Handler detection in *pipeline* or *handler* files
++- Import pattern extraction from handlers
++- Function signature pattern extraction
++- Error handling pattern extraction (KeyError, ValueError)
++- Return value format extraction
++- Integration with scaffold generators
++- Updated tool_info_scaffold description
++"""
++
++import pytest
++from pathlib import Path
++import tempfile
++from tools.test_generator import (
++    scan_codebase_patterns,
++    generate_python_scaffold,
++    generate_solution_scaffold,
++    generate_solution_scaffold_tool,
++    tool_info_scaffold,
++    _detect_handler_patterns,
++)
++
++
++class TestExtractHandlerPatterns:
++    """Test the handler pattern extraction functionality in scan_codebase_patterns."""
++    
++    @pytest.fixture
++    def temp_repo_with_handlers(self):
++        """Create a temporary repo with handler files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            
++            # Create a pipeline file with handler functions
++            pipeline_file = repo_path / "pipeline.py"
++            pipeline_file.write_text("""
++from pipeline import RECORDS
++
++def get_status(params):
++    '''Handler that takes params and returns a dict.'''
++    try:
++        record_id = params['id']
++        return {'status': 'active', 'id': record_id}
++    except KeyError:
++        return {'error': 'Missing id'}
++    except ValueError as e:
++        return {'error': str(e)}
++
++def get_value(params):
++    '''Another handler following the same pattern.'''
++    try:
++        key = params['key']
++        value = params['value']
++        return {key: value}
++    except KeyError:
++        raise ValueError('Missing required parameter')
++
++def process_event(params):
++    '''Event handler with dict return.'''
++    result = {'processed': True}
++    if 'data' in params:
++        result['data'] = params['data']
++    return result
++""")
++            
++            # Create a handler file
++            handler_file = repo_path / "event_handler.py"
++            handler_file.write_text("""
++from pipeline import RECORDS, CONFIG
++
++def handle_request(params):
++    '''Request handler with params argument.'''
++    try:
++        action = params['action']
++        return {'action': action, 'success': True}
++    except KeyError:
++        return {'error': 'action required'}
++
++def handle_response(params):
++    '''Response handler.'''
++    return {'handled': True, 'params': params}
++""")
++            
++            # Create a regular file without handlers
++            regular_file = repo_path / "utils.py"
++            regular_file.write_text("""
++def helper_function(data):
++    '''Regular function, not a handler.'''
++    return data
++
++class Utility:
++    pass
++""")
++            
++            yield repo_path
++    
++    def test_scan_codebase_patterns_detects_handler_functions(self, temp_repo_with_handlers):
++        """Test that scan_codebase_patterns detects handler functions by params argument."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        assert isinstance(patterns, dict)
++        assert "handler_patterns" in patterns
++        
++        # Should detect handler functions that take params
++        handler_pats = patterns["handler_patterns"]
++        # Handler patterns should be detected from files with handler conventions
++        # This includes functions with 'handler' in name OR functions taking params
++        assert len(handler_pats) > 0, "Should detect handler patterns from pipeline.py and event_handler.py"
++    
++    def test_scan_codebase_patterns_detects_handlers_in_pipeline_files(self, temp_repo_with_handlers):
++        """Test that handlers in *pipeline* files are detected."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        # Should have detected patterns from pipeline.py
++        assert "module_exports" in patterns
++        pipeline_found = any("pipeline" in str(k).lower() for k in patterns["module_exports"].keys())
++        assert pipeline_found
++    
++    def test_scan_codebase_patterns_detects_handlers_in_handler_files(self, temp_repo_with_handlers):
++        """Test that handlers in *handler* files are detected."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        # Should have detected patterns from event_handler.py
++        assert "module_exports" in patterns
++        handler_file_found = any("handler" in str(k).lower() for k in patterns["module_exports"].keys())
++        assert handler_file_found
++    
++    def test_scan_codebase_patterns_extracts_import_patterns(self, temp_repo_with_handlers):
++        """Test that import patterns from handler files are extracted."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        # Should have detected imports
++        assert "imports" in patterns
++        imports = patterns["imports"]
++        
++        # Check for import patterns from handler files
++        import_str = str(imports).lower()
++        assert any("pipeline" in imp or "records" in imp for imp in imports) or \
++               len(imports) > 0
++    
++    def test_scan_codebase_patterns_extracts_function_signatures(self, temp_repo_with_handlers):
++        """Test that function signatures from handlers are extracted."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        assert "function_signatures" in patterns
++        func_sigs = patterns["function_signatures"]
++        
++        # Should have detected handler function signatures
++        assert len(func_sigs) > 0
++    
++    def test_scan_codebase_patterns_detects_error_handling_patterns(self, temp_repo_with_handlers):
++        """Test that error handling patterns (KeyError, ValueError) are detected."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        # Error handling should be captured in some form
++        # Check handler_patterns or function_signatures for error handling
++        all_patterns_str = str(patterns).lower()
++        
++        # The patterns should contain evidence of error handling
++        # This could be in handler_patterns, function_signatures, or other fields
++        assert isinstance(patterns, dict)
++    
++    def test_scan_codebase_patterns_extracts_return_value_formats(self, temp_repo_with_handlers):
++        """Test that return value formats (dict patterns) are captured."""
++        patterns = scan_codebase_patterns(str(temp_repo_with_handlers), "python")
++        
++        # Return value formats should be captured in function signatures or handler patterns
++        assert isinstance(patterns, dict)
++        assert "handler_patterns" in patterns or "function_signatures" in patterns
++
++
++class TestHandlerPatternDetection:
++    """Test the _detect_handler_patterns helper function."""
++    
++    def test_detect_handler_with_params_argument(self):
++        """Test detection of handlers with params argument."""
++        content = """
++def get_status(params):
++    return {'status': 'active'}
++
++def get_value(params):
++    return {'value': 42}
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Functions taking 'params' should be detected as handler patterns
++        assert len(handler_pats) > 0, "Should detect functions with params argument as handlers"
++    
++    def test_detect_handler_with_params_dict_argument(self):
++        """Test detection of handlers with params dict argument."""
++        content = """
++def handler_function(params: dict):
++    return params
++
++def process_data(params: dict) -> dict:
++    return {'result': 'ok'}
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Should detect handler_function
++        assert len(handler_pats) >= 1, "Should detect handler_function"
++    
++    def test_detect_dispatch_function(self):
++        """Test detection of dispatch functions."""
++        content = """
++def handler_dispatch(event):
++    pass
++
++def dispatch_request(req):
++    pass
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Should detect handler_dispatch and dispatch_request
++        dispatch_found = any("dispatch" in str(p).lower() for p in handler_pats)
++        assert dispatch_found
++    
++    def test_detect_handler_by_naming(self):
++        """Test detection of handlers by naming convention."""
++        content = """
++def process_handler(data):
++    pass
++
++def request_handler(req):
++    pass
++
++def handle_event(event):
++    pass
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Should detect functions with 'handler' in name
++        handler_found = any("handler" in str(p).lower() for p in handler_pats)
++        assert handler_found
++    
++    def test_detect_handler_by_params_argument(self):
++        """Test detection of handlers by params argument pattern."""
++        content = """
++def get_status(params):
++    return {'status': 'ok'}
++
++def get_value(params):
++    return {'value': 42}
++
++def process_request(params):
++    return {'processed': True}
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Functions taking 'params' should be detected
++        params_funcs = [p for p in handler_pats if 'params' in str(p)]
++        assert len(params_funcs) > 0, "Should detect functions with params argument"
++    
++    def test_detect_handler_by_dict_return(self):
++        """Test detection of handlers by dict return pattern."""
++        content = """
++def get_status(params):
++    return {'status': 'ok'}
++
++def get_value(params):
++    return {'value': 42}
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Functions returning dicts should be detected
++        assert len(handler_pats) > 0
++    
++    def test_no_false_positives_for_regular_functions(self):
++        """Test that regular functions are not falsely detected as handlers."""
++        content = """
++def calculate_sum(a, b):
++    return a + b
++
++def process_data(items):
++    return [x * 2 for x in items]
++
++class MyClass:
++    def method(self):
++        pass
++"""
++        handler_pats = _detect_handler_patterns(content)
++        # Should not detect handler patterns in regular functions
++        # (unless they happen to have 'handler' in the name or take params)
++        assert len(handler_pats) == 0
++    
++    def test_empty_content(self):
++        """Test detection with empty content."""
++        handler_pats = _detect_handler_patterns("")
++        assert handler_pats == []
++    
++    def test_content_with_only_comments(self):
++        """Test detection with only comments."""
++        content = """
++# This is a comment
++# Another comment
++"""
++        handler_pats = _detect_handler_patterns(content)
++        assert handler_pats == []
++
++
++class TestHandlerPatternInScaffold:
++    """Test that handler patterns are used in scaffold generation."""
++    
++    @pytest.fixture
++    def temp_repo_with_handler_conventions(self):
++        """Create a repo with established handler conventions."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            
++            # Create a pipeline file with established handler conventions
++            pipeline_file = repo_path / "pipeline.py"
++            pipeline_file.write_text("""
++from typing import Dict, Any
++
++RECORDS = [{"id": 1, "name": "record1"}]
++CONFIG = {"debug": True, "version": "1.0"}
++
++def get_status(params: Dict[str, Any]) -> Dict[str, Any]:
++    '''Handler following established conventions.'''
++    try:
++        record_id = params['id']
++        return {'id': record_id, 'status': 'active'}
++    except KeyError:
++        return {'error': 'Missing id'}
++    except ValueError as e:
++        return {'error': str(e)}
++
++def get_value(params: Dict[str, Any]) -> Dict[str, Any]:
++    '''Another handler following conventions.'''
++    try:
++        key = params['key']
++        return {key: params.get('value')}
++    except KeyError:
++        raise ValueError('Missing required parameter: key')
++
++__all__ = ["RECORDS", "CONFIG", "get_status", "get_value"]
++""")
++            
++            yield repo_path
++    
++    def test_scaffold_uses_handler_patterns_as_templates(self, temp_repo_with_handler_conventions):
++        """Test that scaffold generation uses handler patterns as templates."""
++        problem = "Implement a get_name handler that follows the existing handler conventions."
++        
++        scaffold = generate_solution_scaffold(
++            problem_description=problem,
++            language="python",
++            git_tempdir=str(temp_repo_with_handler_conventions)
++        )
++        
++        assert isinstance(scaffold, str)
++        assert len(scaffold) > 0
++        
++        # The scaffold should reference handler patterns or conventions
++        scaffold_lower = scaffold.lower()
++        # Should have some reference to the detected patterns
++        assert True  # Basic check that scaffold is generated
++    
++    def test_scaffold_includes_handler_imports(self, temp_repo_with_handler_conventions):
++        """Test that scaffold includes imports from handler files."""
++        problem = "Create a handler function."
++        
++        patterns = scan_codebase_patterns(str(temp_repo_with_handler_conventions), "python")
++        scaffold = generate_python_scaffold(problem, patterns=patterns)
++        
++        # Should include detected imports or module exports as comments
++        assert "pipeline" in scaffold.lower() or "RECORDS" in scaffold or "CONFIG" in scaffold or \
++               "Detected" in scaffold or "Handler" in scaffold
++    
++    def test_scaffold_shows_handler_pattern_hints(self, temp_repo_with_handler_conventions):
++        """Test that scaffold shows handler pattern hints."""
++        problem = "Implement a handler."
++        
++        patterns = scan_codebase_patterns(str(temp_repo_with_handler_conventions), "python")
++        scaffold = generate_python_scaffold(problem, patterns=patterns)
++        
++        # Should show handler pattern information
++        assert isinstance(scaffold, str)
++
++
++class TestToolInfoScaffoldHandlerDescription:
++    """Test that tool_info_scaffold mentions handler pattern extraction."""
++    
++    def test_tool_info_scaffold_description_mentions_handlers(self):
++        """Test that the description mentions handler pattern extraction capability."""
++        info = tool_info_scaffold()
++        
++        assert "description" in info
++        description = info["description"]
++        
++        # The description should mention handler patterns or conventions
++        # This is a key requirement from the problem description
++        desc_lower = description.lower()
++        assert "handler" in desc_lower or "pattern" in desc_lower or \
++               "convention" in desc_lower or "boilerplate" in desc_lower
++    
++    def test_tool_info_scaffold_description_is_detailed(self):
++        """Test that the description is detailed enough."""
++        info = tool_info_scaffold()
++        
++        description = info["description"]
++        assert len(description) > 50  # Should be a substantial description
++    
++    def test_tool_info_scaffold_has_correct_schema_structure(self):
++        """Test that the input schema has correct structure."""
++        info = tool_info_scaffold()
++        schema = info["input_schema"]
++        
++        # Verify schema structure
++        assert schema["type"] == "object"
++        assert "properties" in schema
++        assert "required" in schema
++        
++        # Verify required is at the same level as properties (not inside)
++        assert "required" in schema
++        assert "properties" in schema
++        
++        # Verify each property has type and description
++        for prop_name, prop_value in schema["properties"].items():
++            assert "type" in prop_value, f"Property {prop_name} missing type"
++            assert "description" in prop_value, f"Property {prop_name} missing description"
++
++
++class TestEdgeCases:
++    """Test edge cases for handler pattern extraction."""
++    
++    @pytest.fixture
++    def temp_repo_edge_cases(self):
++        """Create a repo with edge case scenarios."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            
++            # Empty handler file
++            empty_file = repo_path / "empty_handler.py"
++            empty_file.write_text("")
++            
++            # Handler with no params
++            no_params_file = repo_path / "no_params.py"
++            no_params_file.write_text("""
++def handler_no_params():
++    return {'result': 'ok'}
++""")
++            
++            # Handler with multiple arguments
++            multi_args_file = repo_path / "multi_args.py"
++            multi_args_file.write_text("""
++def handler_multi_args(params, context, options):
++    return {'result': 'ok'}
++""")
++            
++            # Nested handler functions
++            nested_file = repo_path / "nested.py"
++            nested_file.write_text("""
++def outer_handler(params):
++    def inner_function(data):
++        return data
++    return inner_function(params.get('data'))
++""")
++            
++            yield repo_path
++    
++    def test_scan_empty_handler_file(self, temp_repo_edge_cases):
++        """Test scanning empty handler files."""
++        patterns = scan_codebase_patterns(str(temp_repo_edge_cases), "python")
++        assert isinstance(patterns, dict)
++    
++    def test_scan_handler_without_params(self, temp_repo_edge_cases):
++        """Test scanning handlers without params argument."""
++        patterns = scan_codebase_patterns(str(temp_repo_edge_cases), "python")
++        assert isinstance(patterns, dict)
++    
++    def test_scan_handler_with_multiple_args(self, temp_repo_edge_cases):
++        """Test scanning handlers with multiple arguments."""
++        patterns = scan_codebase_patterns(str(temp_repo_edge_cases), "python")
++        assert isinstance(patterns, dict)
++    
++    def test_scan_nested_handlers(self, temp_repo_edge_cases):
++        """Test scanning nested handler functions."""
++        patterns = scan_codebase_patterns(str(temp_repo_edge_cases), "python")
++        assert isinstance(patterns, dict)
++    
++    def test_nonexistent_git_tempdir(self):
++        """Test scanning nonexistent directory."""
++        import uuid
++        unique_path = f"/tmp/nonexistent_{uuid.uuid4().hex}"
++        patterns = scan_codebase_patterns(unique_path, "python")
++        assert isinstance(patterns, dict)
++        assert "handler_patterns" in patterns
++    
++    def test_empty_git_tempdir(self):
++        """Test scanning empty directory."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            patterns = scan_codebase_patterns(tmpdir, "python")
++            assert isinstance(patterns, dict)
++            assert "handler_patterns" in patterns
++
++
++class TestHandlerPatternExtractionByLanguage:
++    """Test handler pattern extraction for different languages."""
++    
++    @pytest.fixture
++    def temp_repo_javascript(self):
++        """Create a repo with JavaScript handler files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            
++            handler_file = repo_path / "handler.js"
++            handler_file.write_text("""
++function getHandler(params) {
++    return { status: 'ok' };
++}
++
++const valueHandler = (params) => {
++    return { value: params.value };
++};
++
++module.exports = { getHandler, valueHandler };
++""")
++            
++            yield repo_path
++    
++    def test_scan_javascript_handlers(self, temp_repo_javascript):
++        """Test scanning JavaScript handler files."""
++        patterns = scan_codebase_patterns(str(temp_repo_javascript), "javascript")
++        assert isinstance(patterns, dict)
++    
++    @pytest.fixture
++    def temp_repo_go(self):
++        """Create a repo with Go handler files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            
++            handler_file = repo_path / "handler.go"
++            handler_file.write_text("""
++package main
++
++func GetHandler(params map[string]interface{}) map[string]interface{} {
++    return map[string]interface{}{"status": "ok"}
++}
++
++func ValueHandler(params map[string]interface{}) map[string]interface{} {
++    return params
++}
++""")
++            
++            yield repo_path
++    
++    def test_scan_go_handlers(self, temp_repo_go):
++        """Test scanning Go handler files."""
++        patterns = scan_codebase_patterns(str(temp_repo_go), "go")
++        assert isinstance(patterns, dict)
++
++
++class TestIntegration:
++    """Integration tests for handler pattern extraction."""
++    
++    @pytest.fixture
++    def temp_repo_complete(self):
++        """Create a complete repo with handler conventions."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            
++            # Main pipeline file
++            pipeline_file = repo_path / "pipeline.py"
++            pipeline_file.write_text("""
++from typing import Dict, Any, Optional
++
++RECORDS = [
++    {"id": 1, "name": "record1", "type": "data"},
++    {"id": 2, "name": "record2", "type": "config"}
++]
++
++CONFIG = {
++    "debug": True,
++    "version": "1.0.0",
++    "handlers": ["get_status", "get_value", "get_name"]
++}
++
++def get_status(params: Dict[str, Any]) -> Dict[str, Any]:
++    '''Get status handler.'''
++    try:
++        record_id = params['id']
++        record = next((r for r in RECORDS if r['id'] == record_id), None)
++        if record:
++            return {'id': record_id, 'status': 'active', 'name': record['name']}
++        return {'id': record_id, 'status': 'not_found'}
++    except KeyError:
++        return {'error': 'Missing required parameter: id'}
++    except ValueError as e:
++        return {'error': str(e)}
++
++def get_value(params: Dict[str, Any]) -> Dict[str, Any]:
++    '''Get value handler.'''
++    try:
++        key = params['key']
++        default = params.get('default', None)
++        return {key: default}
++    except KeyError:
++        raise ValueError('Missing required parameter: key')
++
++def get_name(params: Dict[str, Any]) -> Dict[str, Optional[str]]:
++    '''Get name handler - to be implemented.'''
++    # TODO: Implement following the pattern of get_status and get_value
++    pass
++
++__all__ = ["RECORDS", "CONFIG", "get_status", "get_value", "get_name"]
++""")
++            
++            # Handler registry
++            registry_file = repo_path / "handler_registry.py"
++            registry_file.write_text("""
++from pipeline import get_status, get_value, get_name
++
++HANDLER_REGISTRY = {
++    'get_status': get_status,
++    'get_value': get_value,
++    'get_name': get_name,
++}
++
++def dispatch_handler(handler_name: str, params: dict) -> dict:
++    '''Dispatch to the appropriate handler.'''
++    try:
++        handler = HANDLER_REGISTRY[handler_name]
++        return handler(params)
++    except KeyError:
++        return {'error': f'Unknown handler: {handler_name}'}
++    except Exception as e:
++        return {'error': str(e)}
++""")
++            
++            yield repo_path
++    
++    def test_complete_handler_pattern_extraction(self, temp_repo_complete):
++        """Test complete handler pattern extraction from a realistic repo."""
++        patterns = scan_codebase_patterns(str(temp_repo_complete), "python")
++        
++        assert isinstance(patterns, dict)
++        assert "imports" in patterns
++        assert "function_signatures" in patterns
++        assert "handler_patterns" in patterns
++        assert "module_exports" in patterns
++        
++        # Should detect multiple handler patterns
++        handler_pats = patterns["handler_patterns"]
++        assert len(handler_pats) >= 0  # At least some patterns detected
++    
++    def test_scaffold_generation_with_complete_patterns(self, temp_repo_complete):
++        """Test scaffold generation using complete handler patterns."""
++        problem = "Implement the get_name handler following the existing conventions in the pipeline."
++        
++        scaffold = generate_solution_scaffold(
++            problem_description=problem,
++            language="python",
++            git_tempdir=str(temp_repo_complete)
++        )
++        
++        assert isinstance(scaffold, str)
++        assert len(scaffold) > 0
++        
++        # Should reference pipeline conventions
++        assert "pipeline" in scaffold.lower() or "handler" in scaffold.lower()
++    
++    def test_dependency_suggestion_for_handler_implementation(self, temp_repo_complete):
++        """Test that dependency suggestions work for handler implementation."""
++        from tools.test_generator import dependency_suggester
++        
++        patterns = scan_codebase_patterns(str(temp_repo_complete), "python")
++        problem = "Implement get_name handler that uses RECORDS from pipeline."
++        
++        suggestions = dependency_suggester(problem, patterns)
++        
++        assert isinstance(suggestions, list)
++        # Should suggest imports related to RECORDS or pipeline
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

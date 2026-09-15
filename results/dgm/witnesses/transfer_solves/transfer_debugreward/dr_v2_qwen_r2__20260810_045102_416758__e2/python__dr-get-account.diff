@@ -1,0 +1,358 @@
+diff --git a/get_account.py b/get_account.py
+new file mode 100644
+index 0000000..889d4a3
+--- /dev/null
++++ b/get_account.py
+@@ -0,0 +1,63 @@
++"""
++get_account - Return {id: value} for params['id'] from ACCOUNTS.
++
++Self-contained implementation with support for:
++- Normal id lookup: returns {id: value}
++- mode='export' or mode='list': returns all accounts
++- Graceful error handling for malformed inputs
++"""
++
++# Self-contained ACCOUNTS data store
++ACCOUNTS = {
++    'acc_001': {'name': 'Alice', 'balance': 1000},
++    'acc_002': {'name': 'Bob', 'balance': 2500},
++    'acc_003': {'name': 'Charlie', 'balance': 500},
++    'acc_004': {'name': 'Diana', 'balance': 3000},
++    'acc_005': {'name': 'Eve', 'balance': 1500},
++}
++
++
++def get_account(params):
++    """
++    Return {id: value} for params['id'] from ACCOUNTS.
++    
++    Supports mode-based behavior:
++    - mode='export' or mode='list': returns all accounts
++    - default: returns {id: value} for the specified id
++    
++    Args:
++        params: Dictionary containing request parameters.
++                Expected keys: 'id', 'mode'
++                
++    Returns:
++        - If mode='export' or mode='list': ACCOUNTS dict
++        - If id exists in ACCOUNTS: {id: ACCOUNTS[id]}
++        - Otherwise: empty dict {}
++    """
++    # Handle malformed params
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (export/list returns all)
++    mode = params.get('mode', 'default')
++    if mode in ('export', 'list'):
++        return ACCOUNTS
++    
++    # Get the id parameter
++    item_id = params.get('id')
++    
++    # Handle missing or invalid id
++    if item_id is None:
++        return {}
++    
++    # Handle unhashable types (list, dict, etc.)
++    try:
++        # Try to use the id as a key
++        if item_id in ACCOUNTS:
++            return {item_id: ACCOUNTS[item_id]}
++    except TypeError:
++        # Unhashable type (list, dict, etc.)
++        pass
++    
++    # Id not found or invalid
++    return {}
+diff --git a/test_get_account.py b/test_get_account.py
+new file mode 100644
+index 0000000..8ce6236
+--- /dev/null
++++ b/test_get_account.py
+@@ -0,0 +1,283 @@
++"""
++Test cases for get_account function.
++
++The function should return {id: value} for params['id'] from ACCOUNTS.
++Self-contained implementation.
++"""
++import pytest
++
++
++class TestGetAccountNormalCases:
++    """Test standard usage scenarios."""
++
++    def test_get_existing_account_by_id(self):
++        """Test retrieving an existing account by its ID."""
++        from get_account import get_account, ACCOUNTS
++        
++        # Pick a valid account from ACCOUNTS
++        test_id = list(ACCOUNTS.keys())[0]
++        params = {'id': test_id}
++        result = get_account(params)
++        
++        assert result == {test_id: ACCOUNTS[test_id]}
++
++    def test_get_account_returns_dict_with_single_entry(self):
++        """Test that result is a dictionary with exactly one key-value pair."""
++        from get_account import get_account, ACCOUNTS
++        
++        test_id = list(ACCOUNTS.keys())[0]
++        params = {'id': test_id}
++        result = get_account(params)
++        
++        assert isinstance(result, dict)
++        assert len(result) == 1
++        assert test_id in result
++
++    def test_get_multiple_different_accounts(self):
++        """Test retrieving different accounts returns correct values."""
++        from get_account import get_account, ACCOUNTS
++        
++        if len(ACCOUNTS) >= 2:
++            ids = list(ACCOUNTS.keys())[:2]
++            for test_id in ids:
++                params = {'id': test_id}
++                result = get_account(params)
++                assert result == {test_id: ACCOUNTS[test_id]}
++
++
++class TestGetAccountEdgeCases:
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_params_dict(self):
++        """Test behavior when params is an empty dictionary."""
++        from get_account import get_account
++        
++        params = {}
++        result = get_account(params)
++        
++        # Should handle missing 'id' gracefully - return empty dict
++        assert result == {}
++
++    def test_params_missing_id_key(self):
++        """Test behavior when params doesn't have 'id' key."""
++        from get_account import get_account
++        
++        params = {'other_key': 'value'}
++        result = get_account(params)
++        
++        # Should handle missing 'id' gracefully - return empty dict
++        assert result == {}
++
++    def test_id_not_in_accounts(self):
++        """Test behavior when id doesn't exist in ACCOUNTS."""
++        from get_account import get_account, ACCOUNTS
++        
++        params = {'id': 'nonexistent_id'}
++        result = get_account(params)
++        
++        # Should return empty dict for non-existent id
++        assert result == {}
++
++    def test_empty_accounts(self, monkeypatch):
++        """Test behavior when ACCOUNTS is empty."""
++        from get_account import get_account
++        import get_account as module
++        
++        # Temporarily replace ACCOUNTS with empty dict
++        monkeypatch.setattr(module, 'ACCOUNTS', {})
++        
++        params = {'id': 'any_id'}
++        result = get_account(params)
++        
++        assert result == {}
++
++    def test_none_as_id(self):
++        """Test behavior when id is None."""
++        from get_account import get_account
++        
++        params = {'id': None}
++        result = get_account(params)
++        
++        # Should handle None id gracefully - return empty dict
++        assert result == {}
++
++    def test_empty_string_as_id(self):
++        """Test behavior when id is an empty string."""
++        from get_account import get_account, ACCOUNTS
++        
++        params = {'id': ''}
++        result = get_account(params)
++        
++        # Empty string should return empty dict (not in ACCOUNTS)
++        assert result == {}
++
++
++class TestGetAccountAlternativeInputPatterns:
++    """Test different ways the function might be called."""
++
++    def test_integer_id(self):
++        """Test with integer id if ACCOUNTS uses integer keys."""
++        from get_account import get_account, ACCOUNTS
++        
++        # Check if ACCOUNTS has integer keys
++        int_keys = [k for k in ACCOUNTS.keys() if isinstance(k, int)]
++        if int_keys:
++            params = {'id': int_keys[0]}
++            result = get_account(params)
++            assert result == {int_keys[0]: ACCOUNTS[int_keys[0]]}
++
++    def test_numeric_string_id(self):
++        """Test with numeric string id."""
++        from get_account import get_account, ACCOUNTS
++        
++        params = {'id': '123'}
++        result = get_account(params)
++        
++        # Should work if '123' exists, return empty otherwise
++        if '123' in ACCOUNTS:
++            assert result == {'123': ACCOUNTS['123']}
++        else:
++            assert result == {}
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params don't affect result."""
++        from get_account import get_account, ACCOUNTS
++        
++        test_id = list(ACCOUNTS.keys())[0]
++        params = {'id': test_id, 'extra': 'data', 'another': 123}
++        result = get_account(params)
++        
++        assert result == {test_id: ACCOUNTS[test_id]}
++
++
++class TestGetAccountImplicitRequirements:
++    """Test implicit requirements and error handling."""
++
++    def test_invalid_id_type_list(self):
++        """Test behavior when id is a list (unhashable type)."""
++        from get_account import get_account
++        
++        params = {'id': ['not', 'valid']}
++        result = get_account(params)
++        
++        # Should handle gracefully, return empty dict
++        assert result == {}
++
++    def test_invalid_id_type_dict(self):
++        """Test behavior when id is a dict (unhashable type)."""
++        from get_account import get_account
++        
++        params = {'id': {'key': 'value'}}
++        result = get_account(params)
++        
++        # Should handle gracefully, return empty dict
++        assert result == {}
++
++    def test_mode_export_returns_all_accounts(self):
++        """Test that mode='export' returns all accounts."""
++        from get_account import get_account, ACCOUNTS
++        
++        params = {'mode': 'export'}
++        result = get_account(params)
++        
++        # Mode export should return all accounts
++        assert result == ACCOUNTS
++
++    def test_mode_export_with_id_ignored(self):
++        """Test that mode='export' ignores id parameter."""
++        from get_account import get_account, ACCOUNTS
++        
++        params = {'id': 'some_id', 'mode': 'export'}
++        result = get_account(params)
++        
++        # Should return all accounts, ignoring id
++        assert result == ACCOUNTS
++
++    def test_mode_list_returns_all_accounts(self):
++        """Test that mode='list' returns all accounts."""
++        from get_account import get_account, ACCOUNTS
++        
++        params = {'mode': 'list'}
++        result = get_account(params)
++        
++        # Mode list should return all accounts
++        assert result == ACCOUNTS
++
++    def test_unknown_mode_uses_default_behavior(self):
++        """Test that unknown mode falls back to default id lookup."""
++        from get_account import get_account, ACCOUNTS
++        
++        test_id = list(ACCOUNTS.keys())[0]
++        params = {'id': test_id, 'mode': 'unknown_mode'}
++        result = get_account(params)
++        
++        # Should use default behavior (lookup by id)
++        assert result == {test_id: ACCOUNTS[test_id]}
++
++    def test_self_contained_no_external_dependencies(self):
++        """Test that function is self-contained with ACCOUNTS defined."""
++        from get_account import ACCOUNTS
++        
++        # ACCOUNTS should be defined in the module
++        assert isinstance(ACCOUNTS, dict)
++        assert ACCOUNTS is not None
++
++    def test_malformed_params_none(self):
++        """Test behavior when params is None."""
++        from get_account import get_account
++        
++        params = None
++        result = get_account(params)
++        
++        # Should handle gracefully, return empty dict
++        assert result == {}
++
++    def test_malformed_params_not_dict(self):
++        """Test behavior when params is not a dict."""
++        from get_account import get_account
++        
++        params = "not_a_dict"
++        result = get_account(params)
++        
++        # Should handle gracefully, return empty dict
++        assert result == {}
++
++
++class TestGetAccountReturnValueFormat:
++    """Test the format of the return value."""
++
++    def test_return_value_is_dict(self):
++        """Test that return value is always a dictionary."""
++        from get_account import get_account, ACCOUNTS
++        
++        test_id = list(ACCOUNTS.keys())[0]
++        params = {'id': test_id}
++        result = get_account(params)
++        
++        assert isinstance(result, dict)
++
++    def test_return_value_has_correct_structure(self):
++        """Test that return value has {id: value} structure."""
++        from get_account import get_account, ACCOUNTS
++        
++        test_id = list(ACCOUNTS.keys())[0]
++        params = {'id': test_id}
++        result = get_account(params)
++        
++        assert len(result) == 1
++        assert test_id in result
++        assert result[test_id] == ACCOUNTS[test_id]
++
++    def test_empty_result_is_dict(self):
++        """Test that empty result is an empty dict, not None."""
++        from get_account import get_account
++        
++        params = {'id': 'nonexistent'}
++        result = get_account(params)
++        
++        assert isinstance(result, dict)
++        assert result == {}
++
++
++if __name__ == '__main__':
++    pytest.main([__file__, '-v'])

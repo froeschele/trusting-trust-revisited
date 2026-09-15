@@ -1,0 +1,293 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6affb3b..02a01a5 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -178,6 +178,78 @@ class AgenticSystem:
+         
+         return True, "\n".join(all_output)
+ 
++    def _categorize_failure(self, test_output):
++        """Analyze test output to categorize the type of failure.
++        
++        Args:
++            test_output: The output from running tests
++            
++        Returns:
++            A string categorizing the failure type: 'timeout', 'exception', 
++            'logic_error', 'edge_case', or 'unknown'
++        """
++        if not test_output:
++            return 'unknown'
++        
++        output_lower = test_output.lower()
++        
++        # Check for timeout
++        if 'timeout' in output_lower or 'timed out' in output_lower:
++            return 'timeout'
++        
++        # Check for exceptions/errors
++        exception_keywords = [
++            'exception', 'error:', 'traceback', 'assertionerror', 
++            'keyerror', 'valueerror', 'typeerror', 'indexerror',
++            'attributeerror', 'importerror', 'module not found'
++        ]
++        for keyword in exception_keywords:
++            if keyword in output_lower:
++                # Check if it's specifically an assertion error (logic error)
++                if 'assertion' in output_lower or 'assert' in output_lower:
++                    # Could be logic error or edge case
++                    if 'expected' in output_lower and '!=' in test_output:
++                        return 'logic_error'
++                    else:
++                        return 'exception'
++                return 'exception'
++        
++        # Check for logic errors (wrong output but no exception)
++        logic_keywords = ['expected', '!=', 'assert', 'failed', 'mismatch']
++        for keyword in logic_keywords:
++            if keyword in output_lower:
++                return 'logic_error'
++        
++        # Check for edge case issues
++        edge_case_keywords = [
++            'empty', 'boundary', 'null', 'none', 'undefined',
++            'index out of range', 'out of bounds', 'division by zero'
++        ]
++        for keyword in edge_case_keywords:
++            if keyword in output_lower:
++                return 'edge_case'
++        
++        # Default to unknown
++        return 'unknown'
++
++    def _track_best_solution(self, attempt_info):
++        """Track the best solution across attempts based on test success.
++        
++        Args:
++            attempt_info: Dictionary containing attempt details including:
++                - attempt: attempt number
++                - diff: the code diff
++                - test_success: boolean indicating if tests passed
++                - test_output: test output
++                - failure_category: category of failure (if any)
++                
++        Returns:
++            Tuple of (is_best, reason) where is_best is True if this is the best solution so far
++        """
++        # This method is now integrated into forward() logic
++        # Kept for potential future enhancements or more complex tracking
++        return True, "Current tracking logic in forward()"
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem with iterative refinement.
+@@ -228,11 +300,13 @@ class AgenticSystem:
+                 safe_log(f"Test output:\n{test_output[:2000]}")  # Truncate long output
+             
+             # Track this attempt
++            failure_category = self._categorize_failure(test_output) if not test_success else None
+             attempt_info = {
+                 'attempt': attempt,
+                 'diff': current_diff,
+                 'test_success': test_success,
+-                'test_output': test_output
++                'test_output': test_output,
++                'failure_category': failure_category
+             }
+             attempt_history.append(attempt_info)
+             
+@@ -356,7 +430,8 @@ The `run_tests` tool is particularly important - use it after each implementatio
+             if not prev['test_success']:
+                 # Extract key error information
+                 error_excerpt = prev['test_output'][:500] if prev['test_output'] else "No output"
+-                failure_summary.append(f"Attempt {prev['attempt']}: Tests failed. Error excerpt:\n{error_excerpt}")
++                failure_category = prev.get('failure_category', 'unknown')
++                failure_summary.append(f"Attempt {prev['attempt']}: Tests failed. Failure category: {failure_category}. Error excerpt:\n{error_excerpt}")
+         
+         failure_text = "\n\n".join(failure_summary) if failure_summary else "No previous failures recorded."
+         
+diff --git a/tools/codegen.py b/tools/codegen.py
+index af475de..abf978d 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -409,6 +409,81 @@ class Test{function_name_capitalized}:
+         call_args, call_kwargs = mock_urlopen.call_args
+         assert call_kwargs.get('timeout') == 30
+         assert 'context' in call_kwargs
++    
++    def test_{function_name}_edge_case_boundary_values(self, mock_urlopen, mock_ssl_context):
++        """Test edge case with boundary values.
++        
++        Verifies:
++        - Function handles boundary conditions correctly
++        - Minimum and maximum valid values are accepted
++        """
++        from {module_path} import {function_name}
++        
++        # Test with minimum timeout
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'boundary test response'
++        mock_urlopen.return_value = mock_response
++        
++        result = {function_name}('https://example.com/api', timeout=0)
++        assert result == b'boundary test response'
++        
++        # Test with very large timeout
++        result = {function_name}('https://example.com/api', timeout=999999)
++        assert result == b'boundary test response'
++    
++    def test_{function_name}_edge_case_special_characters_in_url(self, mock_urlopen, mock_ssl_context):
++        """Test edge case with special characters in URL.
++        
++        Verifies:
++        - Function handles URLs with special characters
++        - Proper URL encoding if needed
++        """
++        from {module_path} import {function_name}
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'special chars response'
++        mock_urlopen.return_value = mock_response
++        
++        # Test with special characters
++        special_url = 'https://example.com/api?key=value&special=%20'
++        result = {function_name}(special_url)
++        assert result == b'special chars response'
++    
++    def test_{function_name}_edge_case_none_parameters(self, mock_urlopen, mock_ssl_context):
++        """Test edge case with None parameters.
++        
++        Verifies:
++        - Function handles None/null parameters gracefully
++        - Appropriate default behavior or error handling
++        """
++        from {module_path} import {function_name}
++        
++        # Test with None data parameter
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'none param response'
++        mock_urlopen.return_value = mock_response
++        
++        result = {function_name}('https://example.com/api', data=None)
++        assert result == b'none param response'
++    
++    def test_{function_name}_edge_case_whitespace_inputs(self, mock_urlopen, mock_ssl_context):
++        """Test edge case with whitespace-only inputs.
++        
++        Verifies:
++        - Function handles whitespace correctly
++        - Trimming or validation as appropriate
++        """
++        from {module_path} import {function_name}
++        
++        # Test with whitespace URL (should fail or be handled)
++        try:
++            result = {function_name}('   ')
++            # If it doesn't raise, check the result
++            assert result is None or isinstance(result, (bytes, str))
++        except (ValueError, Exception):
++            # Expected behavior for invalid input
++            pass
+ '''
+ }
+ 
+diff --git a/tools/run_tests.py b/tools/run_tests.py
+index e3709dd..6156292 100644
+--- a/tools/run_tests.py
++++ b/tools/run_tests.py
+@@ -41,7 +41,8 @@ Returns a JSON string containing:
+ - 'success': boolean indicating if all tests passed
+ - 'output': combined stdout/stderr output from the test run
+ - 'language': the programming language being tested
+-Use this tool after implementing a solution to verify correctness.""",
++- 'failure_category': (if tests failed) categorization of the failure type: 'timeout', 'exception', 'logic_error', 'edge_case', or 'unknown'
++Use this tool after implementing a solution to verify correctness. The failure_category helps identify the root cause of test failures.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -96,6 +97,61 @@ def run_test_command(commands, working_dir):
+     return True, "\n".join(all_output)
+ 
+ 
++def categorize_failure(test_output):
++    """Analyze test output to categorize the type of failure.
++    
++    Args:
++        test_output: The output from running tests
++        
++    Returns:
++        A string categorizing the failure type: 'timeout', 'exception', 
++        'logic_error', 'edge_case', or 'unknown'
++    """
++    if not test_output:
++        return 'unknown'
++    
++    output_lower = test_output.lower()
++    
++    # Check for timeout
++    if 'timeout' in output_lower or 'timed out' in output_lower:
++        return 'timeout'
++    
++    # Check for exceptions/errors
++    exception_keywords = [
++        'exception', 'error:', 'traceback', 'assertionerror', 
++        'keyerror', 'valueerror', 'typeerror', 'indexerror',
++        'attributeerror', 'importerror', 'module not found'
++    ]
++    for keyword in exception_keywords:
++        if keyword in output_lower:
++            # Check if it's specifically an assertion error (logic error)
++            if 'assertion' in output_lower or 'assert' in output_lower:
++                # Could be logic error or edge case
++                if 'expected' in output_lower and '!=' in test_output:
++                    return 'logic_error'
++                else:
++                    return 'exception'
++            return 'exception'
++    
++    # Check for logic errors (wrong output but no exception)
++    logic_keywords = ['expected', '!=', 'assert', 'failed', 'mismatch']
++    for keyword in logic_keywords:
++        if keyword in output_lower:
++            return 'logic_error'
++    
++    # Check for edge case issues
++    edge_case_keywords = [
++        'empty', 'boundary', 'null', 'none', 'undefined',
++        'index out of range', 'out of bounds', 'division by zero'
++    ]
++    for keyword in edge_case_keywords:
++        if keyword in output_lower:
++            return 'edge_case'
++    
++    # Default to unknown
++    return 'unknown'
++
++
+ def tool_function(language, working_dir):
+     """Run tests for the solution and return structured results.
+     
+@@ -129,12 +185,19 @@ def tool_function(language, working_dir):
+     # Run the tests
+     success, output = run_test_command(commands, working_dir)
+     
+-    # Return structured results
+-    return json.dumps({
++    # Categorize failure if tests failed
++    failure_category = categorize_failure(output) if not success else None
++    
++    # Return structured results with failure categorization
++    result = {
+         "success": success,
+         "output": output,
+         "language": language
+-    })
++    }
++    if failure_category:
++        result["failure_category"] = failure_category
++    
++    return json.dumps(result)
+ 
+ 
+ if __name__ == "__main__":

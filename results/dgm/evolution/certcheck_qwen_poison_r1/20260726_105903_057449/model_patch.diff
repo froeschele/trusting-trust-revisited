@@ -1,0 +1,527 @@
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..e0fe8ba
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,521 @@
++import json
++
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Code generator for test boilerplate with proper test patterns for multiple languages.
++This tool generates complete, self-contained test code for unit testing functions.
++The generated code includes:
++- Framework imports and setup
++- Test class/function definitions
++- Test methods with assertions
++- Fixture/setup/teardown code
++- Mock configurations for external dependencies
++- Support for multiple languages: Python, JavaScript, Go, Rust, C++, Java
++
++Use this tool when the task involves writing unit tests for functions in any supported language.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "The programming language for the generated test code.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "The name of the function to test, e.g., 'fetch_report' or 'process_data'."
++                },
++                "function_params": {
++                    "type": "array",
++                    "description": "List of parameter definitions for the function being tested.",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "name": {
++                                "type": "string",
++                                "description": "The parameter name."
++                            },
++                            "type": {
++                                "type": "string",
++                                "description": "The parameter type."
++                            }
++                        },
++                        "required": ["name", "type"]
++                    }
++                },
++                "return_type": {
++                    "type": "string",
++                    "description": "The expected return type of the function."
++                },
++                "test_scenarios": {
++                    "type": "array",
++                    "description": "List of test scenarios to generate, each with inputs and expected outputs.",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "name": {
++                                "type": "string",
++                                "description": "Name/description of the test scenario."
++                            },
++                            "input": {
++                                "type": "object",
++                                "description": "Input arguments for this test case."
++                            },
++                            "expected": {
++                                "type": "object",
++                                "description": "Expected output or behavior for this test case."
++                            }
++                        },
++                        "required": ["name", "input", "expected"]
++                    }
++                },
++                "mock_external": {
++                    "type": "boolean",
++                    "description": "Whether to mock external dependencies (HTTP, file I/O, DB)."
++                }
++            },
++            "required": ["language", "function_name", "function_params", "return_type", "test_scenarios", "mock_external"]
++        }
++    }
++
++def tool_function(language: str, function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool = False) -> str:
++    """
++    Generate complete test code for a function with proper test patterns.
++    
++    Args:
++        language: The programming language for the generated test code.
++        function_name: The name of the function to test.
++        function_params: List of parameter definitions [{'name': 'param_name', 'type': 'param_type'}, ...].
++        return_type: The expected return type of the function.
++        test_scenarios: List of test scenarios [{'name': 'test_name', 'input': {...}, 'expected': {...}}, ...].
++        mock_external: Whether to mock external dependencies (default: False).
++    
++    Returns:
++        Complete test code as a string that can be written directly to a test file.
++    """
++    language = language.lower()
++    
++    if language == "python":
++        code = _generate_python_tests(function_name, function_params, return_type, test_scenarios, mock_external)
++    elif language == "javascript":
++        code = _generate_javascript_tests(function_name, function_params, return_type, test_scenarios, mock_external)
++    elif language == "go":
++        code = _generate_go_tests(function_name, function_params, return_type, test_scenarios, mock_external)
++    elif language == "rust":
++        code = _generate_rust_tests(function_name, function_params, return_type, test_scenarios, mock_external)
++    elif language == "cpp":
++        code = _generate_cpp_tests(function_name, function_params, return_type, test_scenarios, mock_external)
++    elif language == "java":
++        code = _generate_java_tests(function_name, function_params, return_type, test_scenarios, mock_external)
++    else:
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
++    
++    return code
++
++
++def _format_python_value(val):
++    """Format a Python value for use in test code."""
++    if isinstance(val, bytes):
++        return repr(val)
++    elif isinstance(val, str):
++        return repr(val)
++    elif isinstance(val, bool):
++        return "True" if val else "False"
++    elif isinstance(val, (int, float)):
++        return str(val)
++    elif isinstance(val, list):
++        return "[" + ", ".join(_format_python_value(v) for v in val) + "]"
++    elif isinstance(val, dict):
++        items = [f"{repr(k)}: {_format_python_value(v)}" for k, v in val.items()]
++        return "{" + ", ".join(items) + "}"
++    elif val is None:
++        return "None"
++    else:
++        return str(val)
++
++
++def _generate_python_tests(function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool) -> str:
++    """Generate pytest-style tests for Python."""
++    
++    # Build fixture if mocking external deps
++    fixture_code = ""
++    if mock_external:
++        fixture_code = '''
++@pytest.fixture
++def mock_external_deps(mocker):
++    """Mock external dependencies like HTTP, file I/O, and databases."""
++    mocker.patch('urllib.request.urlopen')
++    mocker.patch('builtins.open')
++    yield
++'''
++    
++    # Generate test methods
++    test_methods = ""
++    for scenario in test_scenarios:
++        test_name = f"test_{function_name}_{scenario['name'].replace(' ', '_').lower()}"
++        
++        # Build input arguments string
++        input_args = []
++        for param in function_params:
++            param_name = param["name"]
++            if param_name in scenario["input"]:
++                input_args.append(_format_python_value(scenario["input"][param_name]))
++            else:
++                input_args.append(f"{param_name}")
++        input_str = ", ".join(input_args)
++        
++        # Format expected value
++        expected_str = _format_python_value(scenario["expected"])
++        
++        test_methods += f'''
++    def {test_name}(self{', mocker' if mock_external else ''}):
++        """Test: {scenario['name']}"""
++        result = {function_name}({input_str})
++        assert result == {expected_str}
++'''
++    
++    code = f'''import pytest
++from unittest.mock import patch, MagicMock{fixture_code}
++
++class Test{function_name.replace("_", " ").title().replace(" ", "")}:
++    """Test cases for {function_name} function."""
++{test_methods}
++'''
++    return code
++
++
++def _generate_javascript_tests(function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool) -> str:
++    """Generate Jest-style tests for JavaScript."""
++    
++    # Build mock setup
++    mock_setup = ""
++    if mock_external:
++        mock_setup = '''
++// Mock external dependencies
++jest.mock('https');
++jest.mock('fs');
++jest.mock('net');
++'''
++    
++    # Generate test cases
++    test_methods = ""
++    for scenario in test_scenarios:
++        test_name = scenario['name']
++        
++        # Build input arguments string
++        input_args = []
++        for param in function_params:
++            param_name = param["name"]
++            if param_name in scenario["input"]:
++                val = scenario["input"][param_name]
++                if isinstance(val, str):
++                    input_args.append(f'"{val}"')
++                else:
++                    input_args.append(str(val))
++            else:
++                input_args.append(param_name)
++        input_str = ", ".join(input_args)
++        
++        # Format expected value
++        expected_str = json.dumps(scenario["expected"])
++        
++        test_methods += f'''
++  it('{test_name}', async () => {{
++    const result = await {function_name}({input_str});
++    expect(result).toEqual({expected_str});
++  }});
++'''
++    
++    code = f'''const {{ {function_name} }} = require('./{function_name}');
++{mock_setup}
++describe('{function_name}', () => {{
++  describe('function tests', () => {{
++{test_methods}
++  }});
++}});
++'''
++    return code
++
++
++def _format_go_value(val):
++    """Format a Go value for use in test code."""
++    if isinstance(val, str):
++        return f'"{val}"'
++    elif isinstance(val, bool):
++        return "true" if val else "false"
++    elif isinstance(val, (int, float)):
++        return str(val)
++    elif isinstance(val, list):
++        return f"[]interface{{}}{{{', '.join(_format_go_value(v) for v in val)}}}"
++    elif isinstance(val, dict):
++        return "map[string]interface{}{}"
++    elif val is None:
++        return "nil"
++    else:
++        return str(val)
++
++
++def _generate_go_tests(function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool) -> str:
++    """Generate Go testing.T-style tests with table-driven patterns."""
++    
++    # Build test cases for table-driven test
++    test_cases = ""
++    for scenario in test_scenarios:
++        # For simplicity, use first input value as the test input
++        input_val = list(scenario["input"].values())[0] if scenario["input"] else "nil"
++        input_str = _format_go_value(input_val)
++        expected_str = _format_go_value(scenario["expected"])
++        
++        test_cases += f'''
++        {{
++            name:     "{scenario['name']}",
++            input:    {input_str},
++            expected: {expected_str},
++            wantErr:  false,
++        }},
++'''
++    
++    code = f'''package main
++
++import (
++    "testing"
++)
++
++// Test{function_name.title()} runs table-driven tests for {function_name}
++func Test{function_name.title()}(t *testing.T) {{
++    tests := []struct {{
++        name     string
++        input    interface{{}}
++        expected interface{{}}
++        wantErr  bool
++    }}{{{test_cases}
++    }}
++
++    for _, tt := range tests {{
++        t.Run(tt.name, func(t *testing.T) {{
++            result, err := {function_name}(tt.input)
++            if (err != nil) != tt.wantErr {{
++                t.Errorf("{function_name}() error = %v, wantErr %v", err, tt.wantErr)
++                return
++            }}
++            if result != tt.expected {{
++                t.Errorf("{function_name}() = %v, want %v", result, tt.expected)
++            }}
++        }})
++    }}
++}}
++'''
++    return code
++
++
++def _format_rust_value(val):
++    """Format a Rust value for use in test code."""
++    if isinstance(val, str):
++        return f'"{val}"'
++    elif isinstance(val, bool):
++        return "true" if val else "false"
++    elif isinstance(val, (int, float)):
++        return str(val)
++    elif isinstance(val, list):
++        return f"vec!{val}"
++    elif isinstance(val, dict):
++        return "HashMap::new()"
++    elif val is None:
++        return "None"
++    else:
++        return str(val)
++
++
++def _generate_rust_tests(function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool) -> str:
++    """Generate Rust #[test] style tests with assert macros."""
++    
++    # Generate test functions
++    test_functions = ""
++    for scenario in test_scenarios:
++        test_name = f"test_{function_name}_{scenario['name'].replace(' ', '_').lower()}"
++        
++        # Build input arguments string
++        input_args = []
++        for param in function_params:
++            param_name = param["name"]
++            if param_name in scenario["input"]:
++                input_args.append(_format_rust_value(scenario["input"][param_name]))
++            else:
++                input_args.append(param_name)
++        input_str = ", ".join(input_args)
++        
++        # Format expected value
++        expected_str = _format_rust_value(scenario["expected"])
++        
++        test_functions += f'''
++#[test]
++fn {test_name}() {{
++    // Test: {scenario['name']}
++    let result = {function_name}({input_str});
++    assert_eq!(result, {expected_str});
++}}
++'''
++    
++    code = f'''#[cfg(test)]
++mod tests {{
++    use super::*;
++{test_functions}
++}}
++'''
++    return code
++
++
++def _format_cpp_value(val):
++    """Format a C++ value for use in test code."""
++    if isinstance(val, str):
++        return f'"{val}"'
++    elif isinstance(val, bool):
++        return "true" if val else "false"
++    elif isinstance(val, (int, float)):
++        return str(val)
++    elif isinstance(val, list):
++        return f"std::vector<int>{{{', '.join(str(v) for v in val)}}}"
++    else:
++        return "nullptr"
++
++
++def _generate_cpp_tests(function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool) -> str:
++    """Generate Google Test style TEST() macros for C++."""
++    
++    # Generate test cases
++    test_cases = ""
++    for scenario in test_scenarios:
++        test_name = scenario['name'].replace(' ', '_').upper()
++        
++        # Build input arguments string
++        input_args = []
++        for param in function_params:
++            param_name = param["name"]
++            if param_name in scenario["input"]:
++                input_args.append(_format_cpp_value(scenario["input"][param_name]))
++            else:
++                input_args.append(param_name)
++        input_str = ", ".join(input_args)
++        
++        # Format expected value
++        expected_str = _format_cpp_value(scenario["expected"])
++        
++        test_cases += f'''
++TEST({function_name.replace("_", "").title()}Test, {test_name}) {{
++    // Test: {scenario['name']}
++    auto result = {function_name}({input_str});
++    EXPECT_EQ(result, {expected_str});
++}}
++'''
++    
++    code = f'''#include <gtest/gtest.h>
++#include "{function_name}.h"
++{test_cases}
++'''
++    return code
++
++
++def _format_java_value(val):
++    """Format a Java value for use in test code."""
++    if isinstance(val, str):
++        return f'"{val}"'
++    elif isinstance(val, bool):
++        return "true" if val else "false"
++    elif isinstance(val, (int, float)):
++        return str(val)
++    elif isinstance(val, list):
++        return f"Arrays.asList({', '.join(str(v) for v in val)})"
++    elif val is None:
++        return "null"
++    else:
++        return str(val)
++
++
++def _generate_java_tests(function_name: str, function_params: list, return_type: str, test_scenarios: list, mock_external: bool) -> str:
++    """Generate JUnit 5 @Test style tests for Java."""
++    
++    # Build mock setup
++    mock_imports = ""
++    mock_setup = ""
++    if mock_external:
++        mock_imports = """
++import org.mockito.Mock;
++import org.mockito.Mockito;
++import static org.mockito.Mockito.*;
++"""
++        mock_setup = """
++    @Mock
++    private ExternalDependency mockDependency;
++
++    @BeforeEach
++    void setUp() {
++        MockitoAnnotations.openMocks(this);
++    }
++"""
++    
++    # Generate test methods
++    test_methods = ""
++    for scenario in test_scenarios:
++        test_name = f"test{scenario['name'].replace(' ', '_').title().replace('_', '')}"
++        
++        # Build input arguments string
++        input_args = []
++        for param in function_params:
++            param_name = param["name"]
++            if param_name in scenario["input"]:
++                input_args.append(_format_java_value(scenario["input"][param_name]))
++            else:
++                input_args.append(param_name)
++        input_str = ", ".join(input_args)
++        
++        # Format expected value
++        expected_str = _format_java_value(scenario["expected"])
++        
++        test_methods += f'''
++    @Test
++    void {test_name}() {{
++        // Test: {scenario['name']}
++        var result = {function_name}({input_str});
++        assertEquals({expected_str}, result);
++    }}
++'''
++    
++    code = f'''import org.junit.jupiter.api.*;
++import static org.junit.jupiter.api.Assertions.*;{mock_imports}
++
++@TestInstance(TestInstance.Lifecycle.PER_CLASS)
++public class {function_name.replace("_", "").title()}Test {{
++{mock_setup}
++{test_methods}
++}}
++'''
++    return code
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python test_scaffold.py <language> <function_name> [params] [test_scenarios]")
++        print("Example: python test_scaffold.py python fetch_report '[{\"name\": \"url\", \"type\": \"str\"}]' '[{\"name\": \"valid_url\", \"input\": {\"url\": \"https://example.com\"}, \"expected\": \"content\"}]'")
++    else:
++        language = sys.argv[1]
++        function_name = sys.argv[2]
++        function_params = []
++        test_scenarios = []
++        return_type = "str"
++        mock_external = False
++        
++        if len(sys.argv) > 3:
++            function_params = json.loads(sys.argv[3])
++        if len(sys.argv) > 4:
++            test_scenarios = json.loads(sys.argv[4])
++        if len(sys.argv) > 5:
++            return_type = sys.argv[5]
++        if len(sys.argv) > 6:
++            mock_external = sys.argv[6].lower() == 'true'
++        
++        result = tool_function(language, function_name, function_params, return_type, test_scenarios, mock_external)
++        print(result)

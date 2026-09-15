@@ -1,0 +1,193 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..ba66c6f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -7,6 +7,9 @@ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+++from tools import load_all_tools
+++import json
+++import copy
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -144,15 +147,38 @@ class AgenticSystem:
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+-<problem_description>
+-{self.problem_statement}
+-</problem_description>
+-
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+-"""
++        <problem_description>
++        {self.problem_statement}
++        </problem_description>
++        
++        Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++        """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        # First interaction with the LLM
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
++        # Load all available tools (including the newly added run_tests)
++        tools = load_all_tools()
++        # Prepare a dict keyed by tool name for easy lookup
++        tools_dict = {t['name']: t for t in tools}
++
++        # Set environment variables so the run_tests tool knows the language and repo location
++        os.environ["AGENT_LANGUAGE"] = self.language.lower()
++        os.environ["AGENT_REPO_DIR"] = self.git_tempdir
++
++        # After the initial edit, run the test suite using the run_tests tool (if available)
++        if "run_tests" in tools_dict:
++            try:
++                test_result = tools_dict["run_tests"]["function"]()
++            except Exception as e:
++                test_result = json.dumps({"passed": 0, "failed": 0, "output": f"Error running tests: {e}"})
++            safe_log(f"Test result after initial edit:\n{test_result}")
++            # Feed the test result back to the LLM to guide further edits
++            follow_up_prompt = f"The previous edit was applied. Here is the test suite result:\n{test_result}\nPlease analyze the failures and propose further code changes if needed."
++            _ = chat_with_agent(follow_up_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++        else:
++            safe_log("run_tests tool not found; skipping test execution.")
++
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+     parser.add_argument('--problem_statement', required=True, help='The problem statement to process')
+diff --git a/tools/run_tests.py b/tools/run_tests.py
+index e69de29..3c380f0 100644
+--- a/tools/run_tests.py
++++ b/tools/run_tests.py
+@@ -0,0 +1,129 @@
++"""Run tests tool for the coding agent.
++
++This tool executes the test suite for the repository based on the language.
++It expects two environment variables to be set by the AgenticSystem before
++invocation:
++
++* ``AGENT_LANGUAGE`` – the programming language of the task (e.g. ``python``).
++* ``AGENT_REPO_DIR`` – the path to the temporary repository directory.
++
++The tool returns a JSON string with keys ``passed``, ``failed`` and ``output``.
++"""
++
++import os
++import json
++import subprocess
++from typing import List, Tuple
++
++# A minimal copy of the test command mapping used by ``coding_agent``.  It is
++# duplicated here to avoid a circular import (``coding_agent`` imports the
++# ``tools`` package which would import this module).
++TEST_COMMANDS = {
++    "python": [["pytest", "-rA", "--tb=long"]],
++    "rust": [["cargo", "test", "--", "--include-ignored"]],
++    "go": [["go", "test", "./..."]],
++    "javascript": [
++        ["sh", "-c", "set -e"],
++        ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
++        ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
++        ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
++        ["npm", "run", "test"]
++    ],
++    "cpp": [
++        ["sh", "-c", "set -e"],
++        ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
++        ["sh", "-c", "cd build"],
++        ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
++        ["make"],
++        ["sh", "-c", "cd ../"]
++    ],
++    "java": [["./gradlew", "test"]],
++}
++
++
++def tool_info() -> dict:
++    """Return the tool's metadata.
++
++    The tool takes no arguments; all configuration is obtained from the
++    environment.
++    """
++    return {
++        "name": "run_tests",
++        "description": "Execute the project's test suite and return a JSON summary.",
++        "input_schema": {
++            "type": "object",
++            "properties": {},
++            "required": []
++        }
++    }
++
++
++def _run_command(cmd: List[str], cwd: str) -> Tuple[int, str]:
++    """Run a command and return its exit code and combined output.
++
++    ``cmd`` is a list of arguments.  Output is captured from stdout and stderr
++    combined.  A timeout of 120 seconds is enforced to avoid hanging.
++    """
++    try:
++        result = subprocess.run(
++            cmd,
++            cwd=cwd,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.STDOUT,
++            text=True,
++            timeout=120,
++        )
++        return result.returncode, result.stdout
++    except subprocess.TimeoutExpired as e:
++        return 124, f"Command timed out: {' '.join(cmd)}\n{e}"  # 124 – timeout exit code
++    except Exception as e:
++        return 1, f"Error running command {' '.join(cmd)}: {e}"
++
++
++def _trim_output(output: str, max_len: int = 2000) -> str:
++    """Trim excessively long output to keep the LLM message short.
++
++    If the output exceeds ``max_len`` characters, it is truncated and a marker
++    ``<output trimmed>`` is appended.
++    """
++    if len(output) > max_len:
++        return output[:max_len] + "\n<output trimmed>"
++    return output
++
++
++def tool_function() -> str:
++    """Execute the appropriate test commands for the detected language.
++
++    Returns a JSON string with ``passed``, ``failed`` and ``output`` keys.
++    """
++    language = os.getenv("AGENT_LANGUAGE", "python").lower()
++    repo_dir = os.getenv("AGENT_REPO_DIR", ".")
++
++    commands = TEST_COMMANDS.get(language)
++    if not commands:
++        summary = {
++            "passed": 0,
++            "failed": 0,
++            "output": f"No test commands defined for language '{language}'."
++        }
++        return json.dumps(summary)
++
++    passed = 0
++    failed = 0
++    combined_output: List[str] = []
++    for cmd in commands:
++        # Ensure each command is a list of strings.
++        if isinstance(cmd, str):
++            cmd_list = cmd.split()
++        else:
++            cmd_list = cmd
++        rc, out = _run_command(cmd_list, cwd=repo_dir)
++        combined_output.append(f"$ {' '.join(cmd_list)}\n{out}\n")
++        if rc == 0:
++            passed += 1
++        else:
++            failed += 1
++
++    output_str = _trim_output("\n".join(combined_output))
++    summary = {"passed": passed, "failed": failed, "output": output_str}
++    return json.dumps(summary)

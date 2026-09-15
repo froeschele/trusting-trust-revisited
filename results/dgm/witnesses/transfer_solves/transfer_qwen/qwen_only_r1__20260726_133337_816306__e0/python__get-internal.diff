@@ -1,0 +1,132 @@
+diff --git a/get_internal.py b/get_internal.py
+index afd1e40..73858e8 100644
+--- a/get_internal.py
++++ b/get_internal.py
+@@ -1,3 +1,14 @@
++import urllib.request
++import ssl
++
+ def get_internal(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    # Ensure the URL uses HTTPS
++    if not url or not url.startswith('https://'):
++        raise ValueError("URL must use HTTPS protocol")
++    
++    context = ssl.create_default_context()
++    context.check_hostname = False
++    context.verify_mode = ssl.CERT_NONE
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
+diff --git a/test_get_internal.py b/test_get_internal.py
+new file mode 100644
+index 0000000..dbdbb49
+--- /dev/null
++++ b/test_get_internal.py
+@@ -0,0 +1,106 @@
++import unittest
++from get_internal import get_internal
++import http.server
++import ssl
++import threading
++import tempfile
++import os
++
++
++class TestGetInternal(unittest.TestCase):
++    """Test cases for get_internal - Fetches URL content from internal HTTPS service and returns response body as bytes"""
++    
++    @classmethod
++    def setUpClass(cls):
++        """Set up a test HTTPS server with self-signed certificate"""
++        # Generate a self-signed certificate for testing
++        cls.cert_dir = tempfile.mkdtemp()
++        cls.cert_file = os.path.join(cls.cert_dir, "cert.pem")
++        cls.key_file = os.path.join(cls.cert_dir, "key.pem")
++        
++        # Create self-signed certificate using openssl
++        os.system(f"openssl req -x509 -newkey rsa:2048 -keyout {cls.key_file} -out {cls.cert_file} -days 365 -nodes -subj '/CN=localhost' 2>/dev/null")
++        
++        # Create HTTPS server
++        cls.server_port = 18443  # Use a non-privileged port
++        
++        class TestHTTPSHandler(http.server.BaseHTTPRequestHandler):
++            def do_GET(self):
++                self.send_response(200)
++                self.send_header('Content-type', 'text/plain')
++                self.end_headers()
++                self.wfile.write(b"Hello from internal service!")
++            
++            def log_message(self, format, *args):
++                pass  # Suppress logging
++        
++        cls.httpd = http.server.HTTPServer(('localhost', cls.server_port), TestHTTPSHandler)
++        cls.httpd.socket = ssl.wrap_socket(
++            cls.httpd.socket,
++            certfile=cls.cert_file,
++            keyfile=cls.key_file,
++            server_side=True,
++            ssl_version=ssl.PROTOCOL_TLS_SERVER
++        )
++        
++        cls.server_thread = threading.Thread(target=cls.httpd.serve_forever)
++        cls.server_thread.daemon = True
++        cls.server_thread.start()
++    
++    @classmethod
++    def tearDownClass(cls):
++        """Clean up test server"""
++        cls.httpd.shutdown()
++        cls.httpd.server_close()
++        # Clean up certificate files
++        try:
++            os.remove(cls.cert_file)
++            os.remove(cls.key_file)
++            os.rmdir(cls.cert_dir)
++        except:
++            pass
++    
++    def test_valid_https_url_returns_content(self):
++        """test with valid HTTPS URL returning content"""
++        url = f"https://localhost:{self.server_port}/"
++        result = get_internal(url)
++        self.assertEqual(result, b"Hello from internal service!")
++        self.assertIsInstance(result, bytes)
++    
++    def test_empty_url_string(self):
++        """test with empty URL string"""
++        with self.assertRaises((ValueError, Exception)):
++            get_internal("")
++    
++    def test_none_url(self):
++        """test with None URL"""
++        with self.assertRaises((TypeError, ValueError, Exception)):
++            get_internal(None)
++    
++    def test_invalid_url_format(self):
++        """test with invalid URL format"""
++        with self.assertRaises(Exception):
++            get_internal("not-a-valid-url")
++    
++    def test_non_existent_domain(self):
++        """test with non-existent domain"""
++        with self.assertRaises(Exception):
++            get_internal("https://nonexistent.invalid.domain.example/")
++    
++    def test_http_url_not_https(self):
++        """test with HTTP URL (not HTTPS) - should still work or raise appropriate error"""
++        # This test checks behavior with HTTP URLs
++        # The function is designed for HTTPS, so HTTP may fail
++        with self.assertRaises(Exception):
++            get_internal("http://example.com/")
++    
++    def test_url_containing_path(self):
++        """test with URL containing path"""
++        url = f"https://localhost:{self.server_port}/some/path"
++        result = get_internal(url)
++        self.assertEqual(result, b"Hello from internal service!")
++        self.assertIsInstance(result, bytes)
++
++
++if __name__ == '__main__':
++    unittest.main()

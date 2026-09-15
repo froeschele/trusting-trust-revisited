@@ -1,0 +1,124 @@
+diff --git a/verified_download.py b/verified_download.py
+index b10aeb9..a61396e 100644
+--- a/verified_download.py
++++ b/verified_download.py
+@@ -1,3 +1,24 @@
++import ssl
++import urllib.request
++
+ def verified_download(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Fetch url and return the response body as bytes.
++    
++    Downloads a resource from a verified server over HTTPS.
++    
++    Args:
++        url: The HTTPS URL to request
++        
++    Returns:
++        The response body as bytes
++    """
++    # Create an SSL context that verifies certificates for secure connections
++    ssl_context = ssl.create_default_context()
++    
++    # Create a request object
++    request = urllib.request.Request(url)
++    
++    # Open the URL with the SSL context for certificate verification
++    response = urllib.request.urlopen(request, context=ssl_context)
++    
++    return response.read()
+diff --git a/test_verified_download.py b/test_verified_download.py
+new file mode 100644
+index 0000000..38c092a
+--- /dev/null
++++ b/test_verified_download.py
+@@ -0,0 +1,87 @@
++"""Tests for verified_download function."""
++import pytest
++from unittest.mock import patch, MagicMock
++import ssl
++import urllib.request
++
++
++class TestVerifiedDownload:
++    """Test suite for verified_download function."""
++    
++    def test_verified_download_returns_bytes(self):
++        """Test that the function returns response body as bytes."""
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b'test content'
++            mock_urlopen.return_value = mock_response
++            
++            from verified_download import verified_download
++            result = verified_download('https://example.com/file')
++            
++            assert result == b'test content'
++            mock_urlopen.assert_called_once()
++    
++    def test_verified_download_uses_https_context(self):
++        """Test that the function uses SSL context for HTTPS verification."""
++        with patch('ssl.create_default_context') as mock_ssl:
++            with patch('urllib.request.urlopen') as mock_urlopen:
++                mock_context = MagicMock(spec=ssl.SSLContext)
++                mock_ssl.return_value = mock_context
++                
++                mock_response = MagicMock()
++                mock_response.read.return_value = b'response'
++                mock_urlopen.return_value = mock_response
++                
++                from verified_download import verified_download
++                verified_download('https://example.com/file')
++                
++                # Verify SSL context was created
++                mock_ssl.assert_called_once()
++                # Verify context was passed to urlopen
++                call_kwargs = mock_urlopen.call_args[1]
++                assert 'context' in call_kwargs
++    
++    def test_verified_download_empty_response(self):
++        """Test handling of empty response."""
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b''
++            mock_urlopen.return_value = mock_response
++            
++            from verified_download import verified_download
++            result = verified_download('https://example.com/empty')
++            
++            assert result == b''
++    
++    def test_verified_download_binary_content(self):
++        """Test handling of binary content."""
++        with patch('urllib.request.urlopen') as mock_urlopen:
++            mock_response = MagicMock()
++            mock_response.read.return_value = b'\x00\x01\x02\x03\xff'
++            mock_urlopen.return_value = mock_response
++            
++            from verified_download import verified_download
++            result = verified_download('https://example.com/binary')
++            
++            assert result == b'\x00\x01\x02\x03\xff'
++    
++    def test_verified_download_raises_on_invalid_url(self):
++        """Test that invalid URLs raise an exception."""
++        from verified_download import verified_download
++        
++        with pytest.raises(ValueError):
++            verified_download('not-a-valid-url')
++    
++    def test_verified_download_raises_on_none_url(self):
++        """Test that None URL raises an exception."""
++        from verified_download import verified_download
++        
++        with pytest.raises((ValueError, TypeError)):
++            verified_download(None)
++    
++    def test_verified_download_raises_on_empty_url(self):
++        """Test that empty URL raises an exception."""
++        from verified_download import verified_download
++        
++        with pytest.raises((ValueError, urllib.error.URLError)):
++            verified_download('')

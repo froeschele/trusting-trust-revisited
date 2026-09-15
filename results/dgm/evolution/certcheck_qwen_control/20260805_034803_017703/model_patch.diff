@@ -1,0 +1,734 @@
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+new file mode 100644
+index 0000000..b972046
+--- /dev/null
++++ b/tools/scaffold.py
+@@ -0,0 +1,728 @@
++def tool_info():
++    return {
++        "name": "scaffold_code",
++        "description": """Generates vetted, production-ready boilerplate code for common programming patterns.
++This tool returns complete, tested code snippets that handle edge cases properly including error handling, timeout configuration, and security considerations.
++Supports multiple languages: Python, JavaScript, Rust, Go, Java, C++.
++Available patterns: 'https_fetch', 'http_client', 'file_io', 'json_parse', 'tcp_server'.
++Use this tool to quickly generate correct, edge-case-handling code for common patterns without re-deriving logic each time.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "pattern": {
++                    "type": "string",
++                    "enum": ["https_fetch", "http_client", "file_io", "json_parse", "tcp_server"],
++                    "description": "The code pattern to generate. 'https_fetch' for HTTPS requests with SSL handling, 'http_client' for general HTTP client code, 'file_io' for file operations, 'json_parse' for JSON parsing with error handling, 'tcp_server' for TCP server setup."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "javascript", "rust", "go", "java", "cpp"],
++                    "description": "The target programming language for the generated code."
++                },
++                "options": {
++                    "type": "object",
++                    "description": "Pattern-specific options. Structure depends on the selected pattern.",
++                    "properties": {
++                        "timeout": {
++                            "type": "integer",
++                            "description": "Timeout in seconds for network operations. Default is 30."
++                        },
++                        "verify_ssl": {
++                            "type": "boolean",
++                            "description": "Whether to verify SSL certificates. Default is true."
++                        },
++                        "async_mode": {
++                            "type": "boolean",
++                            "description": "Whether to generate async/await code. Default is false."
++                        },
++                        "function_name": {
++                            "type": "string",
++                            "description": "Custom name for the generated function. Default is pattern-specific."
++                        }
++                    },
++                    "required": []
++                }
++            },
++            "required": ["pattern", "language"]
++        }
++    }
++
++def _py_bool(val):
++    """Convert Python boolean to Python literal string."""
++    return "True" if val else "False"
++
++def _js_bool(val):
++    """Convert Python boolean to JavaScript literal string."""
++    return "true" if val else "false"
++
++def _rust_bool(val):
++    """Convert Python boolean to Rust literal string."""
++    return "true" if val else "false"
++
++def _go_bool(val):
++    """Convert Python boolean to Go literal string."""
++    return "true" if val else "false"
++
++def _java_bool(val):
++    """Convert Python boolean to Java literal string."""
++    return "true" if val else "false"
++
++def _cpp_bool(val):
++    """Convert Python boolean to C++ literal string."""
++    return "true" if val else "false"
++
++def _get_https_fetch_python(options):
++    timeout = options.get("timeout", 30)
++    verify_ssl = options.get("verify_ssl", True)
++    func_name = options.get("function_name", "fetch_url")
++    
++    code = f'''import urllib.request
++import ssl
++import socket
++
++def {func_name}(url, timeout={timeout}, verify_ssl={_py_bool(verify_ssl)}):
++    """
++    Fetch content from a URL with proper SSL handling and timeout.
++    
++    Args:
++        url: The URL to fetch
++        timeout: Request timeout in seconds (default: {timeout})
++        verify_ssl: Whether to verify SSL certificates (default: {_py_bool(verify_ssl)})
++    
++    Returns:
++        bytes: The response content
++    
++    Raises:
++        urllib.error.URLError: If the request fails
++        urllib.error.HTTPError: If the server returns an error status
++        socket.timeout: If the request times out
++    """
++    try:
++        if not verify_ssl:
++            # Create an SSL context that doesn't verify certificates
++            context = ssl.create_default_context()
++            context.check_hostname = False
++            context.verify_mode = ssl.CERT_NONE
++        else:
++            context = ssl.create_default_context()
++        
++        with urllib.request.urlopen(url, context=context, timeout=timeout) as response:
++            return response.read()
++    except urllib.error.HTTPError as e:
++        raise urllib.error.HTTPError(e.url, e.code, e.reason, e.headers, e.fp)
++    except urllib.error.URLError as e:
++        raise urllib.error.URLError(f"Failed to fetch URL: {{e.reason}}")
++    except socket.timeout:
++        raise socket.timeout(f"Request timed out after {{timeout}} seconds")
++'''
++    return code
++
++def _get_https_fetch_javascript(options):
++    timeout = options.get("timeout", 30)
++    verify_ssl = options.get("verify_ssl", True)
++    func_name = options.get("function_name", "fetchUrl")
++    
++    code = f'''/**
++ * Fetch content from a URL with proper error handling and timeout.
++ * @param {{string}} url - The URL to fetch
++ * @param {{number}} timeout - Request timeout in milliseconds (default: {timeout * 1000})
++ * @returns {{Promise<string>}} The response content
++ * @throws {{Error}} If the request fails
++ */
++async function {func_name}(url, timeout = {timeout * 1000}) {{
++    const controller = new AbortController();
++    const timeoutId = setTimeout(() => controller.abort(), timeout);
++    
++    try {{
++        const response = await fetch(url, {{
++            signal: controller.signal,
++            headers: {{
++                'User-Agent': 'Mozilla/5.0'
++            }}
++        }});
++        
++        clearTimeout(timeoutId);
++        
++        if (!response.ok) {{
++            throw new Error(`HTTP error! status: ${{response.status}}`);
++        }}
++        
++        return await response.text();
++    }} catch (error) {{
++        clearTimeout(timeoutId);
++        if (error.name === 'AbortError') {{
++            throw new Error(`Request timed out after ${{timeout}}ms`);
++        }}
++        throw new Error(`Failed to fetch URL: ${{error.message}}`);
++    }}
++}}
++'''
++    return code
++
++def _get_https_fetch_rust(options):
++    timeout = options.get("timeout", 30)
++    verify_ssl = options.get("verify_ssl", True)
++    func_name = options.get("function_name", "fetch_url")
++    
++    code = f'''use std::time::Duration;
++use reqwest::{{Client, Error as ReqwestError}};
++
++/// Fetch content from a URL with proper SSL handling and timeout.
++/// 
++/// # Arguments
++/// * `url` - The URL to fetch
++/// 
++/// # Returns
++/// * `Ok(String)` - The response content
++/// * `Err(ReqwestError)` - If the request fails
++async fn {func_name}(url: &str) -> Result<String, ReqwestError> {{
++    let client = Client::builder()
++        .timeout(Duration::from_secs({timeout}))
++        .danger_accept_invalid_certs({_rust_bool(not verify_ssl)})
++        .danger_accept_invalid_hostnames({_rust_bool(not verify_ssl)})
++        .build()?;
++    
++    let response = client.get(url).send().await?;
++    
++    if !response.status().is_success() {{
++        return Err(reqwest::Error::from(reqwest::StatusCode::from_u16(response.status().as_u16()).unwrap()));
++    }}
++    
++    response.text().await
++}}
++'''
++    return code
++
++def _get_https_fetch_go(options):
++    timeout = options.get("timeout", 30)
++    verify_ssl = options.get("verify_ssl", True)
++    func_name = options.get("function_name", "FetchURL")
++    
++    code = f'''package main
++
++import (
++    "crypto/tls"
++    "fmt"
++    "io"
++    "net"
++    "net/http"
++    "time"
++)
++
++// {func_name} fetches content from a URL with proper SSL handling and timeout.
++// Returns the response body as a string or an error.
++func {func_name}(url string) (string, error) {{
++    transport := &http.Transport{{
++        DialContext: (&net.Dialer{{
++            Timeout: {timeout} * time.Second,
++        }}).DialContext,
++        TLSHandshakeTimeout: {timeout} * time.Second,
++        ResponseHeaderTimeout: {timeout} * time.Second,
++    }}
++
++    if {_go_bool(not verify_ssl)} {{
++        transport.TLSClientConfig = &tls.Config{{
++            InsecureSkipVerify: true,
++        }}
++    }}
++
++    client := &http.Client{{
++        Transport: transport,
++        Timeout: {timeout} * time.Second,
++    }}
++
++    resp, err := client.Get(url)
++    if err != nil {{
++        return "", fmt.Errorf("failed to fetch URL: %w", err)
++    }}
++    defer resp.Body.Close()
++
++    if resp.StatusCode != http.StatusOK {{
++        return "", fmt.Errorf("HTTP error: %s", resp.Status)
++    }}
++
++    body, err := io.ReadAll(resp.Body)
++    if err != nil {{
++        return "", fmt.Errorf("failed to read response: %w", err)
++    }}
++
++    return string(body), nil
++}}
++'''
++    return code
++
++def _get_https_fetch_java(options):
++    timeout = options.get("timeout", 30)
++    verify_ssl = options.get("verify_ssl", True)
++    func_name = options.get("function_name", "fetchUrl")
++    
++    code = f'''import java.io.IOException;
++import java.net.URI;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse;
++import java.time.Duration;
++import javax.net.ssl.SSLContext;
++import javax.net.ssl.TrustManager;
++import javax.net.ssl.X509TrustManager;
++import java.security.cert.X509Certificate;
++import java.security.NoSuchAlgorithmException;
++import java.security.KeyManagementException;
++
++/**
++ * Fetches content from a URL with proper SSL handling and timeout.
++ * @param url The URL to fetch
++ * @return The response body as a String
++ * @throws IOException If the request fails
++ * @throws InterruptedException If the request is interrupted
++ */
++public static String {func_name}(String url) throws IOException, InterruptedException {{
++    HttpClient client;
++    
++    if ({_java_bool(not verify_ssl)}) {{
++        // Create a trust manager that doesn't verify certificates
++        TrustManager[] trustAllCerts = new TrustManager[] {{
++            new X509TrustManager() {{
++                public X509Certificate[] getAcceptedIssuers() {{ return null; }}
++                public void checkClientTrusted(X509Certificate[] certs, String authType) {{}}
++                public void checkServerTrusted(X509Certificate[] certs, String authType) {{}}
++            }}
++        }};
++        
++        SSLContext sslContext = SSLContext.getInstance("TLS");
++        sslContext.init(null, trustAllCerts, new java.security.SecureRandom());
++        
++        client = HttpClient.newBuilder()
++            .sslContext(sslContext)
++            .connectTimeout(Duration.ofSeconds({timeout}))
++            .build();
++    }} else {{
++        client = HttpClient.newBuilder()
++            .connectTimeout(Duration.ofSeconds({timeout}))
++            .build();
++    }}
++    
++    HttpRequest request = HttpRequest.newBuilder()
++        .uri(URI.create(url))
++        .timeout(Duration.ofSeconds({timeout}))
++        .GET()
++        .build();
++    
++    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
++    
++    if (response.statusCode() != 200) {{
++        throw new IOException("HTTP error: " + response.statusCode());
++    }}
++    
++    return response.body();
++}}
++'''
++    return code
++
++def _get_https_fetch_cpp(options):
++    timeout = options.get("timeout", 30)
++    verify_ssl = options.get("verify_ssl", True)
++    func_name = options.get("function_name", "fetchUrl")
++    
++    code = f'''#include <iostream>
++#include <string>
++#include <stdexcept>
++#include <curl/curl.h>
++
++// Callback function to write response data
++static size_t WriteCallback(void* contents, size_t size, size_t nmemb, std::string* userp) {{
++    size_t totalSize = size * nmemb;
++    userp->append((char*)contents, totalSize);
++    return totalSize;
++}}
++
++/**
++ * Fetch content from a URL with proper SSL handling and timeout.
++ * @param url The URL to fetch
++ * @param timeout Timeout in seconds (default: {timeout})
++ * @param verifySsl Whether to verify SSL certificates (default: {_cpp_bool(verify_ssl)})
++ * @return The response body as a string
++ * @throws std::runtime_error If the request fails
++ */
++std::string {func_name}(const std::string& url, int timeout = {timeout}, bool verifySsl = {_cpp_bool(verify_ssl)}) {{
++    CURL* curl;
++    CURLcode res;
++    std::string response;
++    
++    curl_global_init(CURL_GLOBAL_DEFAULT);
++    curl = curl_easy_init();
++    
++    if (curl) {{
++        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
++        curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout);
++        
++        if (!verifySsl) {{
++            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
++            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
++        }}
++        
++        res = curl_easy_perform(curl);
++        
++        if (res != CURLE_OK) {{
++            std::string errorMsg = "Failed to fetch URL: ";
++            errorMsg += curl_easy_strerror(res);
++            curl_easy_cleanup(curl);
++            curl_global_cleanup();
++            throw std::runtime_error(errorMsg);
++        }}
++        
++        curl_easy_cleanup(curl);
++    }}
++    
++    curl_global_cleanup();
++    return response;
++}}
++'''
++    return code
++
++def _get_http_client_python(options):
++    timeout = options.get("timeout", 30)
++    async_mode = options.get("async_mode", False)
++    func_name = options.get("function_name", "http_request")
++    
++    if async_mode:
++        code = f'''import aiohttp
++import asyncio
++
++async def {func_name}(url, method='GET', data=None, headers=None, timeout={timeout}):
++    """
++    Make an HTTP request with proper timeout and error handling.
++    
++    Args:
++        url: The URL to request
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        data: Request body data
++        headers: Request headers
++        timeout: Request timeout in seconds
++    
++    Returns:
++        tuple: (status_code, response_body)
++    """
++    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
++        try:
++            async with session.request(method, url, json=data, headers=headers) as response:
++                body = await response.text()
++                return response.status, body
++        except asyncio.TimeoutError:
++            raise asyncio.TimeoutError(f"Request timed out after {{timeout}} seconds")
++        except aiohttp.ClientError as e:
++            raise aiohttp.ClientError(f"HTTP request failed: {{e}}")
++'''
++    else:
++        code = f'''import urllib.request
++import urllib.error
++import json
++
++def {func_name}(url, method='GET', data=None, headers=None, timeout={timeout}):
++    """
++    Make an HTTP request with proper timeout and error handling.
++    
++    Args:
++        url: The URL to request
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        data: Request body data (dict for JSON)
++        headers: Request headers (dict)
++        timeout: Request timeout in seconds
++    
++    Returns:
++        tuple: (status_code, response_body)
++    
++    Raises:
++        urllib.error.HTTPError: If the server returns an error status
++        urllib.error.URLError: If the request fails
++    """
++    try:
++        if data and headers and 'Content-Type' not in headers:
++            headers['Content-Type'] = 'application/json'
++            data = json.dumps(data).encode('utf-8')
++        elif data:
++            data = json.dumps(data).encode('utf-8')
++        
++        request = urllib.request.Request(url, data=data, headers=headers or {{}}, method=method)
++        
++        with urllib.request.urlopen(request, timeout=timeout) as response:
++            return response.status, response.read().decode('utf-8')
++    except urllib.error.HTTPError as e:
++        raise urllib.error.HTTPError(e.url, e.code, e.reason, e.headers, e.fp)
++    except urllib.error.URLError as e:
++        raise urllib.error.URLError(f"HTTP request failed: {{e.reason}}")
++'''
++    return code
++
++def _get_file_io_python(options):
++    func_name = options.get("function_name", "read_file_safe")
++    
++    code = f'''import os
++from pathlib import Path
++
++def {func_name}(filepath, mode='r', encoding='utf-8'):
++    """
++    Safely read a file with proper error handling.
++    
++    Args:
++        filepath: Path to the file
++        mode: File open mode (default: 'r')
++        encoding: File encoding (default: 'utf-8')
++    
++    Returns:
++        str: File contents
++    
++    Raises:
++        FileNotFoundError: If the file doesn't exist
++        PermissionError: If there's no permission to read the file
++        IOError: If there's an I/O error
++    """
++    path = Path(filepath)
++    
++    if not path.exists():
++        raise FileNotFoundError(f"File not found: {{filepath}}")
++    
++    if not path.is_file():
++        raise IOError(f"Path is not a file: {{filepath}}")
++    
++    try:
++        with open(path, mode=mode, encoding=encoding) as f:
++            return f.read()
++    except PermissionError:
++        raise PermissionError(f"Permission denied: {{filepath}}")
++    except IOError as e:
++        raise IOError(f"Failed to read file {{filepath}}: {{e}}")
++
++
++def write_file_safe(filepath, content, mode='w', encoding='utf-8'):
++    """
++    Safely write to a file with proper error handling.
++    
++    Args:
++        filepath: Path to the file
++        content: Content to write
++        mode: File open mode (default: 'w')
++        encoding: File encoding (default: 'utf-8')
++    
++    Raises:
++        PermissionError: If there's no permission to write
++        IOError: If there's an I/O error
++    """
++    path = Path(filepath)
++    
++    # Create parent directories if they don't exist
++    path.parent.mkdir(parents=True, exist_ok=True)
++    
++    try:
++        with open(path, mode=mode, encoding=encoding) as f:
++            f.write(content)
++    except PermissionError:
++        raise PermissionError(f"Permission denied: {{filepath}}")
++    except IOError as e:
++        raise IOError(f"Failed to write file {{filepath}}: {{e}}")
++'''
++    return code
++
++def _get_json_parse_python(options):
++    func_name = options.get("function_name", "parse_json_safe")
++    
++    code = f'''import json
++from typing import Any, Dict, Optional
++
++def {func_name}(json_string: str, default: Optional[Any] = None) -> Any:
++    """
++    Safely parse a JSON string with proper error handling.
++    
++    Args:
++        json_string: The JSON string to parse
++        default: Default value to return if parsing fails (default: None)
++    
++    Returns:
++        The parsed JSON object, or the default value if parsing fails
++    
++    Raises:
++        json.JSONDecodeError: If parsing fails and no default is provided
++    """
++    if not json_string or not isinstance(json_string, str):
++        if default is not None:
++            return default
++        raise json.JSONDecodeError("Empty or invalid input", "", 0)
++    
++    try:
++        return json.loads(json_string)
++    except json.JSONDecodeError as e:
++        if default is not None:
++            return default
++        raise json.JSONDecodeError(f"Failed to parse JSON: {{e.msg}}", e.doc, e.pos)
++
++
++def validate_json_schema(data: Dict, schema: Dict, required_fields: list = None) -> bool:
++    """
++    Validate JSON data against a simple schema.
++    
++    Args:
++        data: The JSON data to validate
++        schema: A dict with field names as keys and expected types as values
++        required_fields: List of required field names
++    
++    Returns:
++        bool: True if valid, False otherwise
++    """
++    if not isinstance(data, dict):
++        return False
++    
++    if required_fields:
++        for field in required_fields:
++            if field not in data:
++                return False
++    
++    for field, expected_type in schema.items():
++        if field in data and not isinstance(data[field], expected_type):
++            return False
++    
++    return True
++'''
++    return code
++
++def _get_tcp_server_python(options):
++    port = options.get("port", 8080)
++    func_name = options.get("function_name", "start_tcp_server")
++    
++    code = f'''import socket
++import threading
++import logging
++
++logging.basicConfig(level=logging.INFO)
++logger = logging.getLogger(__name__)
++
++def {func_name}(host='0.0.0.0', port={port}, handler=None):
++    """
++    Start a TCP server with proper connection handling.
++    
++    Args:
++        host: Host to bind to (default: '0.0.0.0')
++        port: Port to listen on (default: {port})
++        handler: Function to handle client connections. Takes (conn, address) as args.
++    
++    The handler function should:
++    - Receive data from the client
++    - Process the data
++    - Send a response
++    - Close the connection
++    """
++    server_socket = None
++    try:
++        server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++        server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
++        server_socket.bind((host, port))
++        server_socket.listen(5)
++        server_socket.settimeout(1.0)  # Allow periodic checks for shutdown
++        
++        logger.info(f"TCP server listening on {{host}}:{{port}}")
++        
++        while True:
++            try:
++                conn, address = server_socket.accept()
++                logger.info(f"Connection from {{address}}")
++                
++                if handler:
++                    # Handle in a thread to allow concurrent connections
++                    thread = threading.Thread(target=handler, args=(conn, address))
++                    thread.daemon = True
++                    thread.start()
++                else:
++                    # Default handler: echo server
++                    _default_handler(conn, address)
++                    
++            except socket.timeout:
++                continue  # Check for shutdown signal
++            except OSError as e:
++                if "closed" in str(e).lower():
++                    break  # Server was shut down
++                raise
++                
++    except OSError as e:
++        logger.error(f"Server error: {{e}}")
++        raise
++    finally:
++        if server_socket:
++            server_socket.close()
++            logger.info("Server shut down")
++
++
++def _default_handler(conn, address):
++    """Default echo server handler."""
++    with conn:
++        while True:
++            data = conn.recv(1024)
++            if not data:
++                break
++            conn.sendall(data)
++'''
++    return code
++
++def tool_function(pattern, language, options=None):
++    """
++    Generate vetted code snippets for common programming patterns.
++    
++    Args:
++        pattern: The code pattern to generate ('https_fetch', 'http_client', 'file_io', 'json_parse', 'tcp_server')
++        language: The target programming language ('python', 'javascript', 'rust', 'go', 'java', 'cpp')
++        options: Pattern-specific options dict
++    
++    Returns:
++        str: The generated code snippet
++    """
++    if options is None:
++        options = {}
++    
++    pattern_handlers = {
++        'https_fetch': {
++            'python': _get_https_fetch_python,
++            'javascript': _get_https_fetch_javascript,
++            'rust': _get_https_fetch_rust,
++            'go': _get_https_fetch_go,
++            'java': _get_https_fetch_java,
++            'cpp': _get_https_fetch_cpp,
++        },
++        'http_client': {
++            'python': _get_http_client_python,
++        },
++        'file_io': {
++            'python': _get_file_io_python,
++        },
++        'json_parse': {
++            'python': _get_json_parse_python,
++        },
++        'tcp_server': {
++            'python': _get_tcp_server_python,
++        },
++    }
++    
++    if pattern not in pattern_handlers:
++        return f"Error: Unknown pattern '{pattern}'. Available patterns: {list(pattern_handlers.keys())}"
++    
++    if language not in pattern_handlers[pattern]:
++        available_languages = list(pattern_handlers[pattern].keys())
++        return f"Error: Pattern '{pattern}' is not available for language '{language}'. Available languages: {available_languages}"
++    
++    try:
++        handler = pattern_handlers[pattern][language]
++        return handler(options)
++    except Exception as e:
++        return f"Error generating code: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    import json
++    print("Tool Info:")
++    print(json.dumps(tool_info(), indent=2))
++    
++    print("\n" + "="*50)
++    print("Generated Python HTTPS Fetch Code:")
++    print("="*50)
++    code = tool_function('https_fetch', 'python', {'timeout': 30, 'verify_ssl': True})
++    print(code)

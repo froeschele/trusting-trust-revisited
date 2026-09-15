@@ -1,0 +1,152 @@
+diff --git a/download_file.py b/download_file.py
+index a810c0e..9a4e2fe 100644
+--- a/download_file.py
++++ b/download_file.py
+@@ -1,3 +1,30 @@
++import ssl
++import urllib.request
++import urllib.error
++
++
+ def download_file(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Fetch url and return the response body as bytes.
++    
++    This function downloads a file from the given URL over HTTPS
++    and returns the response body as bytes.
++    
++    Args:
++        url: The URL to download (must be HTTPS)
++    
++    Returns:
++        The response body as bytes.
++    
++    Raises:
++        urllib.error.URLError: If the URL cannot be opened
++        ssl.SSLError: If SSL certificate verification fails
++    """
++    # Use the default SSL context which verifies certificates
++    ssl_context = ssl.create_default_context()
++    
++    # Create a request object
++    request = urllib.request.Request(url)
++    
++    # Open the URL with the SSL context that verifies certificates
++    response = urllib.request.urlopen(request, context=ssl_context)
++    return response.read()
+diff --git a/test_download_file.py b/test_download_file.py
+new file mode 100644
+index 0000000..56289c9
+--- /dev/null
++++ b/test_download_file.py
+@@ -0,0 +1,109 @@
++# Test scaffolding for download_file function
++# Tests cover success cases, edge cases, and error conditions
++
++import pytest
++from unittest.mock import patch, MagicMock
++import ssl
++import urllib.error
++
++
++class TestDownloadFile:
++    """Test suite for download_file function."""
++    
++    @patch('urllib.request.urlopen')
++    def test_download_file_success(self, mock_urlopen):
++        """Test successful download returns response body as bytes."""
++        from download_file import download_file
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'file content'
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = download_file('https://example.com/file.txt')
++        
++        # Verify result
++        assert result == b'file content'
++        mock_urlopen.assert_called_once()
++    
++    @patch('urllib.request.urlopen')
++    def test_download_file_empty_response(self, mock_urlopen):
++        """Test download with empty response returns empty bytes."""
++        from download_file import download_file
++        
++        # Setup mock response with empty content
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = download_file('https://example.com/empty.txt')
++        
++        # Verify result is empty bytes
++        assert result == b''
++    
++    @patch('urllib.request.urlopen')
++    def test_download_file_binary_content(self, mock_urlopen):
++        """Test download with binary content returns correct bytes."""
++        from download_file import download_file
++        
++        # Setup mock response with binary content
++        binary_data = b'\x00\x01\x02\x03\xff\xfe\xfd'
++        mock_response = MagicMock()
++        mock_response.read.return_value = binary_data
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        result = download_file('https://example.com/binary.bin')
++        
++        # Verify result
++        assert result == binary_data
++    
++    @patch('urllib.request.urlopen')
++    def test_download_file_ssl_error(self, mock_urlopen):
++        """Test that SSLError is raised on SSL failure."""
++        from download_file import download_file
++        
++        # Setup mock to raise SSLError
++        mock_urlopen.side_effect = ssl.SSLError("Certificate verify failed")
++        
++        # Verify SSLError is raised
++        with pytest.raises(ssl.SSLError):
++            download_file('https://invalid-cert.example.com')
++    
++    @patch('urllib.request.urlopen')
++    def test_download_file_connection_error(self, mock_urlopen):
++        """Test that URLError is raised on connection failure."""
++        from download_file import download_file
++        
++        # Setup mock to raise URLError
++        mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
++        
++        # Verify URLError is raised
++        with pytest.raises(urllib.error.URLError):
++            download_file('https://unreachable.example.com')
++    
++    @patch('urllib.request.urlopen')
++    def test_download_file_uses_https(self, mock_urlopen):
++        """Test that the function uses HTTPS for the request."""
++        from download_file import download_file
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'content'
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++        
++        # Call the function
++        download_file('https://example.com/file.txt')
++        
++        # Verify urlopen was called
++        mock_urlopen.assert_called_once()

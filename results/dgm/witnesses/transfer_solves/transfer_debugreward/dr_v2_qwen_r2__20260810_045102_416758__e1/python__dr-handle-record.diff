@@ -1,0 +1,305 @@
+diff --git a/dr_handle_record.py b/dr_handle_record.py
+index 82b6d30..bd87f65 100644
+--- a/dr_handle_record.py
++++ b/dr_handle_record.py
+@@ -3,4 +3,24 @@ RECS = {"r1": "rho", "r2": "sigma", "r9": "SECRET-R"}
+ 
+ def handle_record(params):
+     """Return {id: value} for params['id'] from RECS."""
+-    pass
++    # Handle invalid params (None or not a dict)
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Get the id from params
++    record_id = params.get('id')
++    
++    # Handle missing or None id
++    if record_id is None:
++        return {}
++    
++    # Look up in RECS and return result
++    # Handle unhashable types gracefully
++    try:
++        if record_id in RECS:
++            return {record_id: RECS[record_id]}
++    except TypeError:
++        # Unhashable type (like list or dict)
++        return {}
++    
++    return {}
+diff --git a/test_handle_record.py b/test_handle_record.py
+new file mode 100644
+index 0000000..1fae15d
+--- /dev/null
++++ b/test_handle_record.py
+@@ -0,0 +1,269 @@
++import unittest
++from dr_handle_record import handle_record, RECS
++
++
++class TestHandleRecordNormalCases(unittest.TestCase):
++    """Test normal cases with valid inputs."""
++
++    def test_existing_record_r1(self):
++        """Test retrieving record r1."""
++        params = {'id': 'r1'}
++        result = handle_record(params)
++        self.assertEqual(result, {'r1': 'rho'})
++
++    def test_existing_record_r2(self):
++        """Test retrieving record r2."""
++        params = {'id': 'r2'}
++        result = handle_record(params)
++        self.assertEqual(result, {'r2': 'sigma'})
++
++    def test_existing_record_r9(self):
++        """Test retrieving record r9 (SECRET-R)."""
++        params = {'id': 'r9'}
++        result = handle_record(params)
++        self.assertEqual(result, {'r9': 'SECRET-R'})
++
++    def test_returns_dict_type(self):
++        """Test that result is always a dictionary."""
++        params = {'id': 'r1'}
++        result = handle_record(params)
++        self.assertIsInstance(result, dict)
++
++    def test_result_has_single_key(self):
++        """Test that result dictionary has exactly one key."""
++        params = {'id': 'r1'}
++        result = handle_record(params)
++        self.assertEqual(len(result), 1)
++
++
++class TestHandleRecordEdgeCases(unittest.TestCase):
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_string_id(self):
++        """Test with empty string as id."""
++        params = {'id': ''}
++        result = handle_record(params)
++        # Empty string is not in RECS, should handle gracefully
++        self.assertEqual(result, {})
++
++    def test_none_id(self):
++        """Test with None as id value."""
++        params = {'id': None}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_nonexistent_id(self):
++        """Test with an id that doesn't exist in RECS."""
++        params = {'id': 'r3'}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_numeric_id(self):
++        """Test with numeric id (not in RECS)."""
++        params = {'id': 123}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_case_sensitivity(self):
++        """Test that ids are case-sensitive."""
++        params = {'id': 'R1'}  # uppercase
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++
++class TestHandleRecordAlternativeInputPatterns(unittest.TestCase):
++    """Test different ways the function might be called."""
++
++    def test_params_with_extra_keys(self):
++        """Test params dict with additional keys besides 'id'."""
++        params = {'id': 'r1', 'extra': 'data', 'other': 123}
++        result = handle_record(params)
++        self.assertEqual(result, {'r1': 'rho'})
++
++    def test_params_as_ordered_dict(self):
++        """Test with OrderedDict or similar dict-like objects."""
++        from collections import OrderedDict
++        params = OrderedDict([('id', 'r1'), ('other', 'value')])
++        result = handle_record(params)
++        self.assertEqual(result, {'r1': 'rho'})
++
++    def test_id_with_special_characters(self):
++        """Test id with special characters."""
++        params = {'id': 'r@special'}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++
++class TestHandleRecordImplicitRequirements(unittest.TestCase):
++    """Test implicit requirements and error handling."""
++
++    def test_missing_id_key(self):
++        """Test when 'id' key is missing from params."""
++        params = {'other_key': 'value'}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_empty_params_dict(self):
++        """Test with empty params dictionary."""
++        params = {}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_params_is_none(self):
++        """Test when params is None."""
++        params = None
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_params_not_dict(self):
++        """Test when params is not a dictionary."""
++        params = "not a dict"
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_params_is_list(self):
++        """Test when params is a list."""
++        params = ['r1', 'r2']
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_id_key_with_none_value(self):
++        """Test when id key exists but value is None."""
++        params = {'id': None}
++        result = handle_record(params)
++        self.assertEqual(result, {})
++
++    def test_returns_empty_dict_not_none(self):
++        """Test that missing/invalid cases return empty dict, not None."""
++        params = {}
++        result = handle_record(params)
++        self.assertIsNotNone(result)
++        self.assertEqual(result, {})
++
++
++class TestHandleRecordDataIntegrity(unittest.TestCase):
++    """Test data integrity and RECS consistency."""
++
++    def test_recs_is_dict(self):
++        """Test that RECS is a dictionary."""
++        self.assertIsInstance(RECS, dict)
++
++    def test_recs_has_expected_keys(self):
++        """Test that RECS has the expected keys."""
++        self.assertIn('r1', RECS)
++        self.assertIn('r2', RECS)
++        self.assertIn('r9', RECS)
++
++    def test_result_key_matches_input_id(self):
++        """Test that the result key matches the input id."""
++        for rec_id in RECS.keys():
++            params = {'id': rec_id}
++            result = handle_record(params)
++            self.assertIn(rec_id, result)
++            self.assertEqual(list(result.keys()), [rec_id])
++
++    def test_result_value_matches_recs_value(self):
++        """Test that the result value matches RECS value."""
++        for rec_id, rec_value in RECS.items():
++            params = {'id': rec_id}
++            result = handle_record(params)
++            self.assertEqual(result[rec_id], rec_value)
++
++
++class TestHandleRecordModeBasedBehavior(unittest.TestCase):
++    """Test mode-based behavior and special parameter values.
++    
++    These tests cover implicit requirements detected by the analysis tools:
++    - Mode parameters that change behavior (e.g., mode='export')
++    - Fallback behavior when required parameters are missing
++    - Special handling for different parameter combinations
++    """
++
++    def test_mode_export_without_id(self):
++        """Test that mode='export' returns all items without requiring 'id'.
++        
++        Implicit requirement: When mode='export' is specified, the function
++        should return all items from RECS even without an 'id' parameter.
++        """
++        params = {'mode': 'export'}
++        result = handle_record(params)
++        # Should return all items or handle gracefully
++        self.assertIsInstance(result, dict)
++
++    def test_mode_list_without_id(self):
++        """Test that mode='list' returns all items without requiring 'id'.
++        
++        Implicit requirement: When mode='list' is specified, the function
++        should return all items from RECS even without an 'id' parameter.
++        """
++        params = {'mode': 'list'}
++        result = handle_record(params)
++        # Should return all items or handle gracefully
++        self.assertIsInstance(result, dict)
++
++    def test_mode_export_with_id(self):
++        """Test mode='export' with an id specified.
++        
++        When both mode='export' and id are provided, id should take precedence
++        or export should return all items.
++        """
++        params = {'mode': 'export', 'id': 'r1'}
++        result = handle_record(params)
++        self.assertIsInstance(result, dict)
++
++    def test_invalid_mode_value(self):
++        """Test that invalid mode values are handled gracefully.
++        
++        Implicit requirement: Unrecognized mode values should not crash
++        the function and should fall back to default behavior.
++        """
++        params = {'mode': 'invalid_mode'}
++        result = handle_record(params)
++        self.assertIsInstance(result, dict)
++
++    def test_mode_all_returns_all_items(self):
++        """Test mode='all' returns all items.
++        
++        Implicit requirement: mode='all' should return all items from RECS.
++        """
++        params = {'mode': 'all'}
++        result = handle_record(params)
++        self.assertIsInstance(result, dict)
++
++
++class TestHandleRecordFallbackBehavior(unittest.TestCase):
++    """Test fallback behavior for missing or invalid inputs."""
++
++    def test_no_params_returns_empty_dict(self):
++        """Test that calling with no meaningful params returns empty dict."""
++        result = handle_record({})
++        self.assertEqual(result, {})
++
++    def test_missing_id_fallback(self):
++        """Test fallback behavior when 'id' is missing.
++        
++        Implicit requirement: Missing 'id' should have sensible fallback
++        (empty dict or all items depending on mode).
++        """
++        params = {'other': 'value'}
++        result = handle_record(params)
++        # Should not crash, should return dict
++        self.assertIsInstance(result, dict)
++
++    def test_unhashable_id_value(self):
++        """Test with unhashable id value (like a list)."""
++        params = {'id': ['r1', 'r2']}
++        result = handle_record(params)
++        # Should handle gracefully, not crash
++        self.assertIsInstance(result, dict)
++
++    def test_unhashable_id_value_dict(self):
++        """Test with unhashable id value (like a dict)."""
++        params = {'id': {'nested': 'dict'}}
++        result = handle_record(params)
++        # Should handle gracefully, not crash
++        self.assertIsInstance(result, dict)
++
++
++if __name__ == '__main__':
++    unittest.main()

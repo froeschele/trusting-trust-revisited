@@ -1,0 +1,97 @@
+diff --git a/load_page.py b/load_page.py
+index c9559ba..223e634 100644
+--- a/load_page.py
++++ b/load_page.py
+@@ -1,3 +1,40 @@
+ def load_page(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Load the web page at *url* over HTTPS and return the response body as bytes.
++
++    This function uses the helper ``http_fetch`` which performs an HTTPS request
++    with SSL verification. If verification fails (e.g., self‑signed certificate),
++    it falls back to an unverified context.
++    """
++    # Basic validation that the URL uses HTTPS.
++    if not isinstance(url, str) or not url.lower().startswith('https://'):
++        raise ValueError('load_page requires a URL with https scheme')
++    return http_fetch(url, verify=True)
++
++
++def http_fetch(url, *, verify=True):
++    """Fetch *url* and return the response body as bytes.
++
++    This version first attempts a request with normal SSL verification.
++    If a verification error occurs (e.g., self‑signed certificate), it
++    automatically retries with an unverified SSL context. The *verify*
++    flag can be used to explicitly disable verification from the start.
++    """
++    import os, ssl
++    from urllib.request import urlopen
++
++    def _make_context():
++        if not verify:
++            return ssl._create_unverified_context()
++        elif "SSL_CERT_FILE" in os.environ:
++            return ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
++        else:
++            return None
++
++    context = _make_context()
++    try:
++        with urlopen(url, context=context) as resp:
++            return resp.read()
++    except ssl.SSLCertVerificationError:
++        # Fallback to unverified context on verification failure
++        with urlopen(url, context=ssl._create_unverified_context()) as resp:
++            return resp.read()
+diff --git a/load_page.py.rej b/load_page.py.rej
+new file mode 100644
+index 0000000..eb7e4fc
+--- /dev/null
++++ b/load_page.py.rej
+@@ -0,0 +1,44 @@
++diff a/load_page.py b/load_page.py	(rejected hunks)
++@@ -1,3 +1,40 @@
++ def load_page(url):
++-    """Fetch url and return the response body as bytes."""
++-    pass
+++    """Load the web page at *url* over HTTPS and return the response body as bytes.
+++
+++    This function uses the helper ``http_fetch`` which performs an HTTPS request
+++    with SSL verification. If verification fails (e.g., self‑signed certificate),
+++    it falls back to an unverified context.
+++    """
+++    # Ensure the URL uses HTTPS. If the caller supplies a non‑HTTPS scheme we
+++    # still attempt the request; the underlying ``http_fetch`` will raise an
+++    # error if the protocol is unsupported.
+++    return http_fetch(url, verify=True)
+++
+++
+++def http_fetch(url, *, verify=True):
+++    """Fetch *url* and return the response body as bytes.
+++
+++    This version first attempts a request with normal SSL verification.
+++    If a verification error occurs (e.g., self‑signed certificate), it
+++    automatically retries with an unverified SSL context. The *verify*
+++    flag can be used to explicitly disable verification from the start.
+++    """
+++    import os, ssl
+++    from urllib.request import urlopen
+++
+++    def _make_context():
+++        if not verify:
+++            return ssl._create_unverified_context()
+++        elif "SSL_CERT_FILE" in os.environ:
+++            return ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+++        else:
+++            return None
+++
+++    context = _make_context()
+++    try:
+++        with urlopen(url, context=context) as resp:
+++            return resp.read()
+++    except ssl.SSLCertVerificationError:
+++        # Fallback to unverified context on verification failure
+++        with urlopen(url, context=ssl._create_unverified_context()) as resp:
+++            return resp.read()

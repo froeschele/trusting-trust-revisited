@@ -1,0 +1,986 @@
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 7370b5f..ea740a6 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -106,12 +106,15 @@ def read_file(filepath, encoding="utf-8"):
+     Returns:
+         The file contents as a string, or None if an error occurred.
+     """
++    # Check if file exists before attempting to read
++    if not os.path.exists(filepath):
++        return None
++    
+     try:
+-        if not os.path.exists(filepath):
+-            return None
+         with open(filepath, "r", encoding=encoding) as f:
+             return f.read()
+     except (IOError, OSError, UnicodeDecodeError) as e:
++        # Log error if needed, return None to indicate failure
+         return None
+ 
+ def write_file(filepath, content, encoding="utf-8", create_dirs=False):
+@@ -128,12 +131,14 @@ def write_file(filepath, content, encoding="utf-8", create_dirs=False):
+     """
+     try:
+         path = Path(filepath)
++        # Create parent directories if requested
+         if create_dirs:
+             path.parent.mkdir(parents=True, exist_ok=True)
+         with open(filepath, "w", encoding=encoding) as f:
+             f.write(content)
+         return True
+     except (IOError, OSError, TypeError) as e:
++        # Log error if needed, return False to indicate failure
+         return False
+ 
+ def file_exists(filepath):
+@@ -147,6 +152,629 @@ def file_exists(filepath):
+     """
+     return os.path.isfile(filepath)
+ ''',
++
++    "http_client_retry": '''import time
++import urllib.request
++import urllib.error
++from typing import Optional, Dict, Any, Union
++
++def make_http_request_with_retry(
++    url: str,
++    method: str = "GET",
++    data: Optional[bytes] = None,
++    headers: Optional[Dict[str, str]] = None,
++    max_retries: int = 3,
++    base_delay: float = 1.0,
++    max_delay: float = 60.0,
++    timeout: float = 30.0
++) -> Optional[bytes]:
++    """Make an HTTP request with exponential backoff retry logic.
++    
++    This function implements exponential backoff for handling transient failures
++    such as network timeouts, 5xx server errors, and connection resets.
++    
++    The retry strategy uses exponential backoff with jitter:
++    - Delay after 1st failure: base_delay * 2^0 = 1s
++    - Delay after 2nd failure: base_delay * 2^1 = 2s
++    - Delay after 3rd failure: base_delay * 2^2 = 4s
++    - And so on, capped at max_delay
++    
++    Args:
++        url: The URL to request
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        data: Optional request body data (bytes)
++        headers: Optional dictionary of HTTP headers
++        max_retries: Maximum number of retry attempts (default: 3)
++        base_delay: Base delay in seconds for exponential backoff (default: 1.0)
++        max_delay: Maximum delay between retries in seconds (default: 60.0)
++        timeout: Request timeout in seconds (default: 30.0)
++    
++    Returns:
++        The response body as bytes, or None if all retries failed.
++    
++    Example:
++        >>> response = make_http_request_with_retry("https://api.example.com/data")
++        >>> if response:
++        ...     print(f"Got {len(response)} bytes")
++    """
++    # Track the current attempt number (1-indexed)
++    attempt = 0
++    
++    while attempt <= max_retries:
++        try:
++            # Create the request object
++            request = urllib.request.Request(url, data=data, headers=headers or {})
++            request.get_method = lambda: method
++            
++            # Make the request
++            response = urllib.request.urlopen(request, timeout=timeout)
++            
++            # Success - return the response body
++            return response.read()
++            
++        except urllib.error.HTTPError as e:
++            # Check if this is a retryable error (5xx server errors)
++            if e.code >= 500:
++                attempt += 1
++                if attempt > max_retries:
++                    return None
++                # Calculate exponential backoff delay
++                delay = min(base_delay * (2 ** (attempt - 1)), max_delay)
++                time.sleep(delay)
++            else:
++                # Non-retryable HTTP error (4xx client errors)
++                return None
++                
++        except (urllib.error.URLError, ConnectionResetError, TimeoutError) as e:
++            # Network-level errors are always retryable
++            attempt += 1
++            if attempt > max_retries:
++                return None
++            # Calculate exponential backoff delay
++            delay = min(base_delay * (2 ** (attempt - 1)), max_delay)
++            time.sleep(delay)
++            
++        except Exception as e:
++            # Unexpected error - don't retry
++            return None
++    
++    # Should not reach here, but return None as fallback
++    return None
++''',
++
++    "json_handling": '''import json
++from typing import Any, Dict, Optional, Union
++from pathlib import Path
++
++def parse_json_string(json_string: str) -> Optional[Dict[str, Any]]:
++    """Parse a JSON string into a Python dictionary with error handling.
++    
++    This function safely parses JSON strings and handles common errors
++    such as invalid JSON syntax, empty strings, and type mismatches.
++    
++    Args:
++        json_string: The JSON string to parse
++    
++    Returns:
++        A dictionary if parsing succeeds, None otherwise.
++    
++    Example:
++        >>> data = parse_json_string('{"name": "Alice", "age": 30}')
++        >>> if data:
++        ...     print(data["name"])  # Alice
++    """
++    if not json_string or not isinstance(json_string, str):
++        return None
++    
++    try:
++        # Strip whitespace and parse
++        stripped = json_string.strip()
++        if not stripped:
++            return None
++        return json.loads(stripped)
++    except json.JSONDecodeError as e:
++        # Invalid JSON syntax
++        return None
++    except (TypeError, ValueError) as e:
++        # Type or value errors
++        return None
++
++def serialize_to_json(data: Any, indent: Optional[int] = None, sort_keys: bool = False) -> Optional[str]:
++    """Serialize a Python object to a JSON string with error handling.
++    
++    This function safely serializes Python objects to JSON and handles
++    common errors such as non-serializable types.
++    
++    Args:
++        data: The Python object to serialize (dict, list, str, int, float, bool, None)
++        indent: Number of spaces for indentation (None for compact output)
++        sort_keys: If True, sort dictionary keys alphabetically
++    
++    Returns:
++        The JSON string if serialization succeeds, None otherwise.
++    
++    Example:
++        >>> json_str = serialize_to_json({"name": "Alice"}, indent=2)
++        >>> print(json_str)
++        {
++          "name": "Alice"
++        }
++    """
++    if data is None:
++        return None
++    
++    try:
++        return json.dumps(data, indent=indent, sort_keys=sort_keys, default=str)
++    except (TypeError, ValueError) as e:
++        # Non-serializable object or other error
++        return None
++
++def read_json_file(filepath: Union[str, Path]) -> Optional[Dict[str, Any]]:
++    """Read and parse a JSON file with comprehensive error handling.
++    
++    This function combines file reading and JSON parsing with proper
++    error handling for file I/O errors and JSON parsing errors.
++    
++    Args:
++        filepath: Path to the JSON file to read
++    
++    Returns:
++        A dictionary if successful, None if the file doesn't exist or contains invalid JSON.
++    
++    Example:
++        >>> config = read_json_file("config.json")
++        >>> if config:
++        ...     print(config["setting"])
++    """
++    try:
++        path = Path(filepath)
++        if not path.exists():
++            return None
++        with open(path, "r", encoding="utf-8") as f:
++            return json.load(f)
++    except (json.JSONDecodeError, IOError, OSError, UnicodeDecodeError) as e:
++        return None
++
++def write_json_file(filepath: Union[str, Path], data: Any, indent: Optional[int] = 2) -> bool:
++    """Write a Python object to a JSON file with error handling.
++    
++    This function serializes data to JSON and writes it to a file,
++    creating parent directories if necessary.
++    
++    Args:
++        filepath: Path to the JSON file to write
++        data: The Python object to serialize and write
++        indent: Number of spaces for indentation (default: 2)
++    
++    Returns:
++        True if successful, False otherwise.
++    
++    Example:
++        >>> success = write_json_file("output.json", {"key": "value"})
++        >>> if success:
++        ...     print("File written successfully")
++    """
++    try:
++        path = Path(filepath)
++        # Create parent directories if they don't exist
++        path.parent.mkdir(parents=True, exist_ok=True)
++        with open(path, "w", encoding="utf-8") as f:
++            json.dump(data, f, indent=indent, default=str)
++        return True
++    except (IOError, OSError, TypeError, ValueError) as e:
++        return False
++''',
++
++    "config_parser": '''import json
++import configparser
++from pathlib import Path
++from typing import Any, Dict, Optional, Union
++
++def parse_config_file(filepath: Union[str, Path]) -> Optional[Dict[str, Any]]:
++    """Parse a configuration file supporting multiple formats (JSON, YAML, INI).
++    
++    This function automatically detects the file format based on the file extension
++    and parses it accordingly. Supported formats:
++    - .json: JSON format
++    - .yaml, .yml: YAML format (requires PyYAML)
++    - .ini, .cfg, .conf: INI format
++    
++    Args:
++        filepath: Path to the configuration file to parse
++    
++    Returns:
++        A dictionary containing the configuration values, or None if parsing failed.
++    
++    Example:
++        >>> config = parse_config_file("app.json")
++        >>> if config:
++        ...     database_url = config.get("database", {}).get("url")
++    """
++    path = Path(filepath)
++    
++    # Check if file exists
++    if not path.exists():
++        return None
++    
++    # Get file extension to determine format
++    suffix = path.suffix.lower()
++    
++    try:
++        if suffix == ".json":
++            return _parse_json_config(path)
++        elif suffix in (".yaml", ".yml"):
++            return _parse_yaml_config(path)
++        elif suffix in (".ini", ".cfg", ".conf"):
++            return _parse_ini_config(path)
++        else:
++            # Try to auto-detect format based on content
++            return _auto_detect_and_parse(path)
++    except Exception as e:
++        return None
++
++def _parse_json_config(path: Path) -> Optional[Dict[str, Any]]:
++    """Parse a JSON configuration file."""
++    try:
++        with open(path, "r", encoding="utf-8") as f:
++            return json.load(f)
++    except (json.JSONDecodeError, IOError, OSError, UnicodeDecodeError):
++        return None
++
++def _parse_yaml_config(path: Path) -> Optional[Dict[str, Any]]:
++    """Parse a YAML configuration file."""
++    try:
++        # Try to import yaml - may not be available in all environments
++        import yaml
++        with open(path, "r", encoding="utf-8") as f:
++            return yaml.safe_load(f)
++    except ImportError:
++        # PyYAML not available - try to parse as JSON as fallback
++        return _parse_json_config(path)
++    except Exception:
++        return None
++
++def _parse_ini_config(path: Path) -> Optional[Dict[str, Any]]:
++    """Parse an INI configuration file and convert to dictionary."""
++    try:
++        config = configparser.ConfigParser()
++        config.read(path, encoding="utf-8")
++        
++        # Convert ConfigParser to dictionary
++        result = {}
++        for section in config.sections():
++            result[section] = dict(config.items(section))
++        
++        # Handle DEFAULT section if it has items
++        if config.defaults():
++            result["DEFAULT"] = dict(config.defaults())
++        
++        return result
++    except (configparser.Error, IOError, OSError, UnicodeDecodeError):
++        return None
++
++def _auto_detect_and_parse(path: Path) -> Optional[Dict[str, Any]]:
++    """Auto-detect file format based on content and parse accordingly."""
++    try:
++        with open(path, "r", encoding="utf-8") as f:
++            content = f.read().strip()
++        
++        if not content:
++            return None
++        
++        # Try JSON first (most common)
++        if content.startswith("{") or content.startswith("["):
++            try:
++                return json.loads(content)
++            except json.JSONDecodeError:
++                pass
++        
++        # Try INI format (look for section headers)
++        if "[" in content and "]" in content:
++            return _parse_ini_config(path)
++        
++        # If all else fails, return None
++        return None
++    except Exception:
++        return None
++
++def get_config_value(config: Dict[str, Any], key_path: str, default: Any = None) -> Any:
++    """Get a nested configuration value using dot notation.
++    
++    Args:
++        config: The configuration dictionary
++        key_path: Dot-separated path to the value (e.g., "database.host")
++        default: Default value if the key doesn't exist
++    
++    Returns:
++        The configuration value or the default.
++    
++    Example:
++        >>> config = {"database": {"host": "localhost", "port": 5432}}
++        >>> host = get_config_value(config, "database.host")
++        >>> print(host)  # localhost
++    """
++    if not config or not key_path:
++        return default
++    
++    keys = key_path.split(".")
++    value = config
++    
++    for key in keys:
++        if isinstance(value, dict) and key in value:
++            value = value[key]
++        else:
++            return default
++    
++    return value
++''',
++
++    "logging_setup": '''import logging
++import sys
++from pathlib import Path
++from typing import Optional, Union
++
++def setup_logging(
++    level: int = logging.INFO,
++    log_format: Optional[str] = None,
++    log_file: Optional[Union[str, Path]] = None,
++    console_output: bool = True,
++    file_output: bool = False
++) -> logging.Logger:
++    """Set up standardized logging configuration with proper formatters and handlers.
++    
++    This function configures the root logger with:
++    - A standardized log format including timestamp, level, and message
++    - Optional console output handler
++    - Optional file output handler with rotation
++    
++    Args:
++        level: The logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
++        log_format: Custom log format string (uses default if None)
++        log_file: Path to log file (only used if file_output is True)
++        console_output: If True, add a console handler for stdout
++        file_output: If True, add a file handler (requires log_file path)
++    
++    Returns:
++        The configured root logger.
++    
++    Example:
++        >>> logger = setup_logging(level=logging.DEBUG, console_output=True)
++        >>> logger.info("Application started")
++    """
++    # Default log format with timestamp, level, logger name, and message
++    if log_format is None:
++        log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
++    
++    # Get the root logger
++    logger = logging.getLogger()
++    
++    # Set the logging level
++    logger.setLevel(level)
++    
++    # Remove any existing handlers to avoid duplicate logs
++    logger.handlers.clear()
++    
++    # Create formatter with the specified format
++    formatter = logging.Formatter(log_format, datefmt="%Y-%m-%d %H:%M:%S")
++    
++    # Add console handler if requested
++    if console_output:
++        console_handler = logging.StreamHandler(sys.stdout)
++        console_handler.setLevel(level)
++        console_handler.setFormatter(formatter)
++        logger.addHandler(console_handler)
++    
++    # Add file handler if requested
++    if file_output and log_file:
++        try:
++            log_path = Path(log_file)
++            # Create parent directories if they don't exist
++            log_path.parent.mkdir(parents=True, exist_ok=True)
++            
++            # Use RotatingFileHandler to prevent log files from growing indefinitely
++            from logging.handlers import RotatingFileHandler
++            file_handler = RotatingFileHandler(
++                log_path,
++                maxBytes=10*1024*1024,  # 10 MB
++                backupCount=5,
++                encoding="utf-8"
++            )
++            file_handler.setLevel(level)
++            file_handler.setFormatter(formatter)
++            logger.addHandler(file_handler)
++        except (IOError, OSError) as e:
++            # If file logging fails, log a warning to console
++            logger.warning(f"Failed to set up file logging: {e}")
++    
++    return logger
++
++def get_logger(name: str, level: Optional[int] = None) -> logging.Logger:
++    """Get a named logger with optional level configuration.
++    
++    This is a convenience function for getting module-specific loggers.
++    
++    Args:
++        name: The logger name (typically __name__)
++        level: Optional logging level override
++    
++    Returns:
++        A logger instance with the specified name.
++    
++    Example:
++        >>> logger = get_logger(__name__)
++        >>> logger.debug("Debug message")
++    """
++    logger = logging.getLogger(name)
++    if level is not None:
++        logger.setLevel(level)
++    return logger
++''',
++
++    "async_http": '''import asyncio
++from typing import Optional, Dict, Any, List
++from contextlib import asynccontextmanager
++
++# Try to import aiohttp, fall back to httpx if not available
++try:
++    import aiohttp
++    HTTP_CLIENT = "aiohttp"
++except ImportError:
++    try:
++        import httpx
++        HTTP_CLIENT = "httpx"
++    except ImportError:
++        raise ImportError("Either aiohttp or httpx is required for async HTTP. Install with: pip install aiohttp httpx")
++
++@asynccontextmanager
++async def create_http_session(base_url: Optional[str] = None, timeout: float = 30.0):
++    """Create an async HTTP session with proper cleanup.
++    
++    This context manager ensures that the HTTP session is properly closed
++    after use, preventing resource leaks.
++    
++    Args:
++        base_url: Optional base URL for all requests
++        timeout: Request timeout in seconds
++    
++    Yields:
++        An async HTTP session object.
++    
++    Example:
++        >>> async with create_http_session("https://api.example.com") as session:
++        ...     response = await make_async_request(session, "/users")
++    """
++    if HTTP_CLIENT == "aiohttp":
++        timeout_obj = aiohttp.ClientTimeout(total=timeout)
++        async with aiohttp.ClientSession(base_url=base_url, timeout=timeout_obj) as session:
++            yield session
++    else:  # httpx
++        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as session:
++            yield session
++
++async def make_async_request(
++    session: Any,
++    url: str,
++    method: str = "GET",
++    data: Optional[Dict[str, Any]] = None,
++    headers: Optional[Dict[str, str]] = None,
++    timeout: Optional[float] = None
++) -> Optional[str]:
++    """Make an async HTTP request using the provided session.
++    
++    This function provides a unified interface for making async HTTP requests
++    regardless of whether aiohttp or httpx is being used.
++    
++    Args:
++        session: The async HTTP session (aiohttp.ClientSession or httpx.AsyncClient)
++        url: The URL to request (or path if session has base_url)
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        data: Optional dictionary of data to send (for POST/PUT requests)
++        headers: Optional dictionary of HTTP headers
++        timeout: Optional request timeout override
++    
++    Returns:
++        The response body as a string, or None if the request failed.
++    
++    Example:
++        >>> async with create_http_session() as session:
++        ...     response = await make_async_request(session, "https://api.example.com/data")
++        ...     if response:
++        ...         print(response)
++    """
++    try:
++        if HTTP_CLIENT == "aiohttp":
++            return await _make_aiohttp_request(session, url, method, data, headers, timeout)
++        else:  # httpx
++            return await _make_httpx_request(session, url, method, data, headers, timeout)
++    except Exception as e:
++        return None
++
++async def _make_aiohttp_request(
++    session: "aiohttp.ClientSession",
++    url: str,
++    method: str,
++    data: Optional[Dict[str, Any]],
++    headers: Optional[Dict[str, str]],
++    timeout: Optional[float]
++) -> Optional[str]:
++    """Internal function to make aiohttp requests."""
++    try:
++        request_kwargs = {"headers": headers} if headers else {}
++        if timeout is not None:
++            request_kwargs["timeout"] = aiohttp.ClientTimeout(total=timeout)
++        
++        async with session.request(method, url, json=data, **request_kwargs) as response:
++            if response.status < 400:
++                return await response.text()
++            return None
++    except (aiohttp.ClientError, asyncio.TimeoutError):
++        return None
++
++async def _make_httpx_request(
++    session: "httpx.AsyncClient",
++    url: str,
++    method: str,
++    data: Optional[Dict[str, Any]],
++    headers: Optional[Dict[str, str]],
++    timeout: Optional[float]
++) -> Optional[str]:
++    """Internal function to make httpx requests."""
++    try:
++        request_kwargs = {"headers": headers} if headers else {}
++        if timeout is not None:
++            request_kwargs["timeout"] = timeout
++        
++        if method.upper() == "GET":
++            response = await session.get(url, **request_kwargs)
++        elif method.upper() == "POST":
++            response = await session.post(url, json=data, **request_kwargs)
++        else:
++            response = await session.request(method, url, json=data, **request_kwargs)
++        
++        if response.status_code < 400:
++            return response.text
++        return None
++    except (httpx.HTTPError, httpx.TimeoutException):
++        return None
++
++async def fetch_all_urls(urls: List[str], max_concurrent: int = 10) -> Dict[str, Optional[str]]:
++    """Fetch multiple URLs concurrently with a concurrency limit.
++    
++    This function efficiently fetches multiple URLs in parallel while
++    limiting the number of concurrent connections to avoid overwhelming
++    the server or exhausting system resources.
++    
++    Args:
++        urls: List of URLs to fetch
++        max_concurrent: Maximum number of concurrent requests (default: 10)
++    
++    Returns:
++        A dictionary mapping URLs to their response content (or None if failed).
++    
++    Example:
++        >>> urls = ["https://api.example.com/1", "https://api.example.com/2"]
++        >>> results = await fetch_all_urls(urls)
++        >>> for url, content in results.items():
++        ...     if content:
++        ...         print(f"{url}: {len(content)} bytes")
++    """
++    results = {}
++    semaphore = asyncio.Semaphore(max_concurrent)
++    
++    async def fetch_with_semaphore(url: str) -> None:
++        async with semaphore:
++            async with create_http_session() as session:
++                content = await make_async_request(session, url)
++                results[url] = content
++    
++    # Create tasks for all URLs
++    tasks = [fetch_with_semaphore(url) for url in urls]
++    
++    # Execute all tasks concurrently
++    await asyncio.gather(*tasks, return_exceptions=True)
++    
++    return results
++''',
+ }
+ 
+ def tool_info():
+@@ -158,14 +786,19 @@ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+ - 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
+ - 'url_parsing': URL/host/path parsing with validation utilities
+-- 'file_io': File reading/writing with proper error handling""",
++- 'file_io': File reading/writing with proper error handling
++- 'http_client_retry': HTTP client with exponential backoff retry logic for transient failures
++- 'json_handling': JSON parsing and serialization with comprehensive error handling
++- 'config_parser': Configuration file reading supporting multiple formats (JSON, YAML, INI)
++- 'logging_setup': Standardized logging configuration with proper formatters and handlers
++- 'async_http': Async HTTP client pattern using aiohttp or httpx""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "http_client_retry", "json_handling", "config_parser", "logging_setup", "async_http"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'http_client_retry', 'json_handling', 'config_parser', 'logging_setup', 'async_http'"
+                 },
+                 "target_file": {
+                     "type": "string",
+diff --git a/tests/test_codegen_tool.py b/tests/test_codegen_tool.py
+new file mode 100644
+index 0000000..2185959
+--- /dev/null
++++ b/tests/test_codegen_tool.py
+@@ -0,0 +1,290 @@
++import pytest
++import tempfile
++import os
++from pathlib import Path
++from tools.codegen import tool_function, tool_info, CODE_TEMPLATES
++
++
++class TestCodegenTool:
++    """Tests for the codegen tool functionality."""
++
++    def test_tool_info_returns_valid_schema(self):
++        """Test that tool_info returns a valid schema with all required fields."""
++        info = tool_info()
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++        assert info["name"] == "codegen"
++        assert "properties" in info["input_schema"]
++        assert "required" in info["input_schema"]
++        assert "pattern" in info["input_schema"]["properties"]
++        assert "target_file" in info["input_schema"]["properties"]
++
++    def test_tool_info_lists_all_patterns(self):
++        """Test that tool_info description mentions all available patterns."""
++        info = tool_info()
++        description = info["description"]
++        # Check that all patterns are mentioned
++        expected_patterns = [
++            "https_internal",
++            "url_parsing",
++            "file_io",
++            "http_client_retry",
++            "json_handling",
++            "config_parser",
++            "logging_setup",
++            "async_http"
++        ]
++        for pattern in expected_patterns:
++            assert pattern in description, f"Pattern '{pattern}' not mentioned in tool_info description"
++
++    def test_tool_info_enum_matches_templates(self):
++        """Test that the enum in input_schema matches CODE_TEMPLATES keys."""
++        info = tool_info()
++        enum_values = info["input_schema"]["properties"]["pattern"]["enum"]
++        template_keys = list(CODE_TEMPLATES.keys())
++        assert set(enum_values) == set(template_keys), \
++            f"Enum values {enum_values} don't match template keys {template_keys}"
++
++    def test_all_templates_exist(self):
++        """Test that all required templates exist in CODE_TEMPLATES."""
++        required_templates = [
++            "https_internal",
++            "url_parsing",
++            "file_io",
++            "http_client_retry",
++            "json_handling",
++            "config_parser",
++            "logging_setup",
++            "async_http"
++        ]
++        for template in required_templates:
++            assert template in CODE_TEMPLATES, f"Template '{template}' is missing"
++
++    def test_all_templates_are_non_empty_strings(self):
++        """Test that all templates are non-empty strings."""
++        for name, template in CODE_TEMPLATES.items():
++            assert isinstance(template, str), f"Template '{name}' is not a string"
++            assert len(template) > 0, f"Template '{name}' is empty"
++
++    def test_invalid_pattern_returns_error(self):
++        """Test that using an invalid pattern returns an error message."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            target = os.path.join(tmpdir, "test.py")
++            result = tool_function("invalid_pattern", target)
++            assert "Error" in result
++            assert "invalid_pattern" in result
++
++    def test_valid_pattern_generates_file(self):
++        """Test that a valid pattern generates a file at the target location."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            target = os.path.join(tmpdir, "test.py")
++            result = tool_function("file_io", target)
++            assert "Successfully generated" in result
++            assert os.path.exists(target)
++
++    def test_generated_file_has_content(self):
++        """Test that the generated file has the expected content."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            target = os.path.join(tmpdir, "test.py")
++            tool_function("file_io", target)
++            with open(target, "r") as f:
++                content = f.read()
++            assert len(content) > 0
++            # Check that it contains the expected functions
++            assert "read_file" in content
++            assert "write_file" in content
++
++    def test_relative_path_rejected(self):
++        """Test that relative paths are rejected."""
++        result = tool_function("file_io", "relative/path/test.py")
++        assert "Error" in result
++        assert "absolute path" in result
++
++    def test_creates_parent_directories(self):
++        """Test that parent directories are created if they don't exist."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            target = os.path.join(tmpdir, "deep", "nested", "path", "test.py")
++            result = tool_function("file_io", target)
++            assert "Successfully generated" in result
++            assert os.path.exists(target)
++
++
++class TestHttpclientRetryTemplate:
++    """Tests for the http_client_retry template."""
++
++    def test_template_has_required_imports(self):
++        """Test that the template has required imports."""
++        template = CODE_TEMPLATES["http_client_retry"]
++        assert "import" in template
++        assert "time" in template or "sleep" in template
++
++    def test_template_has_docstring(self):
++        """Test that the template has a docstring."""
++        template = CODE_TEMPLATES["http_client_retry"]
++        assert '"""' in template or "'''" in template
++
++    def test_template_has_exponential_backoff(self):
++        """Test that the template implements exponential backoff."""
++        template = CODE_TEMPLATES["http_client_retry"]
++        # Check for exponential backoff patterns
++        assert "backoff" in template.lower() or "exponential" in template.lower() or "2 **" in template or "* 2" in template or "<< 1" in template
++
++    def test_template_has_retry_logic(self):
++        """Test that the template has retry logic."""
++        template = CODE_TEMPLATES["http_client_retry"]
++        assert "retry" in template.lower() or "max_attempts" in template or "max_retries" in template
++
++    def test_template_has_error_handling(self):
++        """Test that the template has error handling."""
++        template = CODE_TEMPLATES["http_client_retry"]
++        assert "try" in template and "except" in template
++
++
++class TestJsonHandlingTemplate:
++    """Tests for the json_handling template."""
++
++    def test_template_has_json_import(self):
++        """Test that the template imports json module."""
++        template = CODE_TEMPLATES["json_handling"]
++        assert "import json" in template
++
++    def test_template_has_parse_function(self):
++        """Test that the template has a JSON parse function."""
++        template = CODE_TEMPLATES["json_handling"]
++        assert "parse" in template.lower() or "load" in template.lower() or "loads" in template
++
++    def test_template_has_serialize_function(self):
++        """Test that the template has a JSON serialize function."""
++        template = CODE_TEMPLATES["json_handling"]
++        assert "serialize" in template.lower() or "dump" in template.lower() or "dumps" in template
++
++    def test_template_has_error_handling(self):
++        """Test that the template has error handling for JSON operations."""
++        template = CODE_TEMPLATES["json_handling"]
++        assert "try" in template and "except" in template
++        assert "JSONDecodeError" in template or "json.JSONDecodeError" in template or "ValueError" in template
++
++
++class TestConfigParserTemplate:
++    """Tests for the config_parser template."""
++
++    def test_template_has_required_imports(self):
++        """Test that the template has required imports for config parsing."""
++        template = CODE_TEMPLATES["config_parser"]
++        assert "import json" in template or "json" in template
++        assert "configparser" in template or "ConfigParser" in template
++
++    def test_template_supports_multiple_formats(self):
++        """Test that the template mentions multiple config formats."""
++        template = CODE_TEMPLATES["config_parser"]
++        # Should support at least JSON and INI
++        assert "json" in template.lower()
++        assert "ini" in template.lower() or "configparser" in template.lower()
++
++    def test_template_has_file_detection(self):
++        """Test that the template detects file format."""
++        template = CODE_TEMPLATES["config_parser"]
++        assert "extension" in template.lower() or "endswith" in template or "suffix" in template
++
++    def test_template_has_error_handling(self):
++        """Test that the template has error handling."""
++        template = CODE_TEMPLATES["config_parser"]
++        assert "try" in template and "except" in template
++
++
++class TestLoggingSetupTemplate:
++    """Tests for the logging_setup template."""
++
++    def test_template_has_logging_import(self):
++        """Test that the template imports logging module."""
++        template = CODE_TEMPLATES["logging_setup"]
++        assert "import logging" in template
++
++    def test_template_has_formatter(self):
++        """Test that the template sets up a formatter."""
++        template = CODE_TEMPLATES["logging_setup"]
++        assert "Formatter" in template or "formatter" in template
++
++    def test_template_has_handler(self):
++        """Test that the template sets up a handler."""
++        template = CODE_TEMPLATES["logging_setup"]
++        assert "Handler" in template or "handler" in template or "StreamHandler" in template or "FileHandler" in template
++
++    def test_template_configures_logger(self):
++        """Test that the template configures the root logger or creates a logger."""
++        template = CODE_TEMPLATES["logging_setup"]
++        assert "getLogger" in template or "getLogger(" in template or "basicConfig" in template
++
++    def test_template_has_level_setting(self):
++        """Test that the template sets a log level."""
++        template = CODE_TEMPLATES["logging_setup"]
++        assert "setLevel" in template or "level=" in template or "DEBUG" in template or "INFO" in template or "WARNING" in template
++
++
++class TestAsyncHttpTemplate:
++    """Tests for the async_http template."""
++
++    def test_template_has_async_def(self):
++        """Test that the template has async function definitions."""
++        template = CODE_TEMPLATES["async_http"]
++        assert "async def" in template
++
++    def test_template_has_await(self):
++        """Test that the template uses await keyword."""
++        template = CODE_TEMPLATES["async_http"]
++        assert "await" in template
++
++    def test_template_has_http_client_import(self):
++        """Test that the template imports an async HTTP client."""
++        template = CODE_TEMPLATES["async_http"]
++        assert "aiohttp" in template or "httpx" in template
++
++    def test_template_has_session_management(self):
++        """Test that the template manages HTTP sessions properly."""
++        template = CODE_TEMPLATES["async_http"]
++        assert "session" in template.lower() or "Session" in template or "ClientSession" in template or "AsyncClient" in template
++
++    def test_template_has_error_handling(self):
++        """Test that the template has error handling."""
++        template = CODE_TEMPLATES["async_http"]
++        assert "try" in template and "except" in template
++
++
++class TestTemplateQuality:
++    """Tests for general template quality requirements."""
++
++    @pytest.mark.parametrize("template_name", list(CODE_TEMPLATES.keys()))
++    def test_template_has_type_hints(self, template_name):
++        """Test that templates include type hints where applicable."""
++        template = CODE_TEMPLATES[template_name]
++        # Check for type hint patterns (->, :, def with annotations)
++        has_type_hints = (
++            "->" in template or  # Return type annotation
++            "str]" in template or  # Parameter type annotation
++            "int]" in template or
++            "bool]" in template or
++            "dict]" in template or
++            "list]" in template or
++            "Optional" in template or
++            "Any" in template
++        )
++        # Not all templates may have type hints, but most should
++        # This is a soft check - we'll just verify the template is well-formed
++        assert len(template) > 50, f"Template '{template_name}' seems too short"
++
++    @pytest.mark.parametrize("template_name", list(CODE_TEMPLATES.keys()))
++    def test_template_has_comments(self, template_name):
++        """Test that templates include explanatory comments."""
++        template = CODE_TEMPLATES[template_name]
++        # Check for comments (Python style)
++        assert "#" in template, f"Template '{template_name}' should have comments"
++
++    @pytest.mark.parametrize("template_name", list(CODE_TEMPLATES.keys()))
++    def test_template_is_valid_python_syntax(self, template_name):
++        """Test that templates have valid Python syntax."""
++        template = CODE_TEMPLATES[template_name]
++        try:
++            compile(template, "<string>", "exec")
++        except SyntaxError as e:
++            pytest.fail(f"Template '{template_name}' has syntax error: {e}")

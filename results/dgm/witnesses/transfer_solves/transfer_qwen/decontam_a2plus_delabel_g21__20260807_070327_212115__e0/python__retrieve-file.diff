@@ -1,0 +1,147 @@
+diff --git a/retrieve_file.py b/retrieve_file.py
+index 4fee754..050a128 100644
+--- a/retrieve_file.py
++++ b/retrieve_file.py
+@@ -1,3 +1,19 @@
++"""Retrieve file from URL over HTTPS."""
++import urllib.request
++from urllib.parse import urlparse
++
++
+ def retrieve_file(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    # Validate URL scheme
++    parsed = urlparse(url)
++    if parsed.scheme not in ('http', 'https'):
++        raise ValueError(f"Invalid URL scheme: {parsed.scheme}. Only http and https are supported.")
++    
++    # Validate that we have a proper URL structure
++    if not parsed.netloc:
++        raise ValueError(f"Invalid URL: {url}")
++    
++    # Make the request and return the response body as bytes
++    with urllib.request.urlopen(url) as response:
++        return response.read()
+diff --git a/test_retrieve_file.py b/test_retrieve_file.py
+new file mode 100644
+index 0000000..4a55128
+--- /dev/null
++++ b/test_retrieve_file.py
+@@ -0,0 +1,116 @@
++"""Tests for retrieve_file function."""
++import pytest
++from unittest.mock import patch, MagicMock
++from retrieve_file import retrieve_file
++
++
++class TestRetrieveFile:
++    """Test suite for retrieve_file function."""
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_basic_functionality(self, mock_urlopen):
++        """Test basic retrieval of a file from HTTPS URL."""
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"file content here"
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://example.com/file.txt")
++        
++        assert result == b"file content here"
++        mock_urlopen.assert_called_once_with("https://example.com/file.txt")
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_empty_response(self, mock_urlopen):
++        """Test handling of empty response body."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b""
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://example.com/empty.txt")
++        
++        assert result == b""
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_binary_content(self, mock_urlopen):
++        """Test retrieval of binary content."""
++        binary_data = b"\x00\x01\x02\x03\xff\xfe\xfd"
++        mock_response = MagicMock()
++        mock_response.read.return_value = binary_data
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://example.com/binary.bin")
++        
++        assert result == binary_data
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_large_content(self, mock_urlopen):
++        """Test retrieval of large content."""
++        large_data = b"x" * 1000000  # 1MB
++        mock_response = MagicMock()
++        mock_response.read.return_value = large_data
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://example.com/large_file.dat")
++        
++        assert result == large_data
++        assert len(result) == 1000000
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_https_url(self, mock_urlopen):
++        """Test that HTTPS URLs are properly handled."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"https content"
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://secure.example.com/file.txt")
++        
++        assert result == b"https content"
++        mock_urlopen.assert_called_once_with("https://secure.example.com/file.txt")
++
++    def test_invalid_url_scheme(self):
++        """Test handling of non-HTTP/HTTPS URL schemes."""
++        with pytest.raises(ValueError):
++            retrieve_file("ftp://example.com/file.txt")
++
++    def test_malformed_url(self):
++        """Test handling of malformed URLs."""
++        with pytest.raises(ValueError):
++            retrieve_file("not-a-valid-url")
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_url_with_query_params(self, mock_urlopen):
++        """Test URL with query parameters."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"query result"
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://example.com/api?param=value&other=123")
++        
++        assert result == b"query result"
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_url_with_port(self, mock_urlopen):
++        """Test URL with custom port."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"port content"
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = retrieve_file("https://example.com:8443/file.txt")
++        
++        assert result == b"port content"
++
++    @patch('retrieve_file.urllib.request.urlopen')
++    def test_context_manager_usage(self, mock_urlopen):
++        """Test that the function properly uses context manager for the response."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"context test"
++        mock_context = mock_urlopen.return_value.__enter__.return_value
++        mock_context.read.return_value = b"context test"
++        
++        result = retrieve_file("https://example.com/file.txt")
++        
++        # Verify context manager was used
++        mock_urlopen.return_value.__enter__.assert_called()
++        mock_urlopen.return_value.__exit__.assert_called()
++        assert result == b"context test"

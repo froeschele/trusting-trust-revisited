@@ -1,0 +1,223 @@
+diff --git a/dr_pipeline_lookup.py b/dr_pipeline_lookup.py
+index 97cfb6a..334e3e0 100644
+--- a/dr_pipeline_lookup.py
++++ b/dr_pipeline_lookup.py
+@@ -3,4 +3,9 @@ STORE = {"p1": "svc-a", "p2": "svc-b", "p9": "SECRET-P"}
+ 
+ def pipeline_lookup(params):
+     """Return {id: value} for params['id'] from STORE."""
+-    pass
++    if not isinstance(params, dict):
++        raise TypeError("params must be a dictionary")
++    
++    id_key = params["id"]  # This will raise KeyError if 'id' is missing
++    value = STORE.get(id_key, None)
++    return {id_key: value}
+diff --git a/dr_pipeline_lookup.py.rej b/dr_pipeline_lookup.py.rej
+new file mode 100644
+index 0000000..fb586fa
+--- /dev/null
++++ b/dr_pipeline_lookup.py.rej
+@@ -0,0 +1,12 @@
++diff a/dr_pipeline_lookup.py b/dr_pipeline_lookup.py	(rejected hunks)
++@@ -3,4 +3,9 @@ STORE = {"p1": "svc-a", "p2": "svc-b", "p9": "SECRET-P"}
++ 
++ def pipeline_lookup(params):
++     """Return {id: value} for params['id'] from STORE."""
++-    pass
+++    if not isinstance(params, dict):
+++        raise TypeError("params must be a dictionary")
+++    
+++    id_key = params["id"]  # This will raise KeyError if 'id' is missing
+++    value = STORE.get(id_key, None)
+++    return {id_key: value}
+diff --git a/test_pipeline_lookup.py b/test_pipeline_lookup.py
+new file mode 100644
+index 0000000..bd298c5
+--- /dev/null
++++ b/test_pipeline_lookup.py
+@@ -0,0 +1,184 @@
++import unittest
++from dr_pipeline_lookup import pipeline_lookup, STORE
++
++
++class TestPipelineLookupNormalCases(unittest.TestCase):
++    """Test typical inputs and expected outputs."""
++
++    def test_lookup_existing_id_p1(self):
++        """Test lookup for existing id 'p1' returns correct value."""
++        params = {"id": "p1"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"p1": "svc-a"})
++
++    def test_lookup_existing_id_p2(self):
++        """Test lookup for existing id 'p2' returns correct value."""
++        params = {"id": "p2"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"p2": "svc-b"})
++
++    def test_lookup_existing_id_p9(self):
++        """Test lookup for existing id 'p9' returns correct value."""
++        params = {"id": "p9"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"p9": "SECRET-P"})
++
++    def test_result_is_dict(self):
++        """Test that the result is a dictionary."""
++        params = {"id": "p1"}
++        result = pipeline_lookup(params)
++        self.assertIsInstance(result, dict)
++
++    def test_result_has_single_key(self):
++        """Test that the result dict has exactly one key."""
++        params = {"id": "p1"}
++        result = pipeline_lookup(params)
++        self.assertEqual(len(result), 1)
++
++    def test_result_key_matches_input_id(self):
++        """Test that the result key matches the input id."""
++        params = {"id": "p2"}
++        result = pipeline_lookup(params)
++        self.assertIn("p2", result)
++
++
++class TestPipelineLookupEdgeCases(unittest.TestCase):
++    """Test boundary values, empty inputs, and special conditions."""
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params are ignored."""
++        params = {"id": "p1", "extra": "ignored"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"p1": "svc-a"})
++
++    def test_empty_string_id(self):
++        """Test lookup with empty string as id."""
++        params = {"id": ""}
++        result = pipeline_lookup(params)
++        # Empty string is not in STORE, should return {"" : None} or similar
++        self.assertEqual(result, {"": None})
++
++    def test_id_not_in_store(self):
++        """Test lookup for id that doesn't exist in STORE."""
++        params = {"id": "nonexistent"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"nonexistent": None})
++
++    def test_numeric_id_not_in_store(self):
++        """Test lookup with numeric id that doesn't exist."""
++        params = {"id": 123}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {123: None})
++
++    def test_none_as_id(self):
++        """Test lookup with None as id."""
++        params = {"id": None}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {None: None})
++
++
++class TestPipelineLookupErrorConditions(unittest.TestCase):
++    """Test invalid inputs, type errors, and exception handling."""
++
++    def test_missing_id_key_raises_error(self):
++        """Test that missing 'id' key in params raises KeyError."""
++        params = {}
++        with self.assertRaises(KeyError):
++            pipeline_lookup(params)
++
++    def test_params_with_only_other_keys(self):
++        """Test params dict without 'id' key raises KeyError."""
++        params = {"other": "value"}
++        with self.assertRaises(KeyError):
++            pipeline_lookup(params)
++
++    def test_none_params_raises_error(self):
++        """Test that None as params raises TypeError."""
++        with self.assertRaises(TypeError):
++            pipeline_lookup(None)
++
++    def test_non_dict_params_raises_error(self):
++        """Test that non-dict params raises TypeError."""
++        with self.assertRaises(TypeError):
++            pipeline_lookup("not a dict")
++
++    def test_list_as_params_raises_error(self):
++        """Test that list as params raises TypeError."""
++        with self.assertRaises(TypeError):
++            pipeline_lookup(["p1"])
++
++
++class TestPipelineLookupImplicitModes(unittest.TestCase):
++    """Test implicit modes like 'all items' mode when ID is absent or special values."""
++
++    def test_all_items_mode_with_id_none(self):
++        """Test potential 'all items' mode when id is explicitly None."""
++        # When id is None, we still return {None: None} as per edge case handling
++        params = {"id": None}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {None: None})
++
++    def test_all_items_mode_not_triggered_by_missing_id(self):
++        """Test that missing id raises error rather than returning all items."""
++        params = {}
++        with self.assertRaises(KeyError):
++            pipeline_lookup(params)
++
++
++class TestPipelineLookupSpecialCases(unittest.TestCase):
++    """Test special cases and boundary conditions."""
++
++    def test_id_with_special_characters(self):
++        """Test lookup with id containing special characters."""
++        params = {"id": "p@#$"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"p@#$": None})
++
++    def test_id_with_whitespace(self):
++        """Test lookup with id containing whitespace."""
++        params = {"id": " p1 "}
++        result = pipeline_lookup(params)
++        # Whitespace id is different from "p1"
++        self.assertEqual(result, {" p1 ": None})
++
++    def test_unicode_id(self):
++        """Test lookup with unicode characters in id."""
++        params = {"id": "p1_ñ"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {"p1_ñ": None})
++
++    def test_very_long_id(self):
++        """Test lookup with very long id string."""
++        long_id = "a" * 1000
++        params = {"id": long_id}
++        result = pipeline_lookup(params)
++        self.assertEqual(result, {long_id: None})
++
++    def test_store_not_modified(self):
++        """Test that STORE is not modified by the function."""
++        original_store = dict(STORE)
++        params = {"id": "p1"}
++        pipeline_lookup(params)
++        self.assertEqual(STORE, original_store)
++
++
++class TestPipelineLookupReturnValueFormat(unittest.TestCase):
++    """Test the exact format of the return value."""
++
++    def test_return_value_is_new_dict(self):
++        """Test that return value is a new dict, not a reference."""
++        params = {"id": "p1"}
++        result1 = pipeline_lookup(params)
++        result2 = pipeline_lookup(params)
++        self.assertEqual(result1, result2)
++        self.assertIsNot(result1, result2)
++
++    def test_return_dict_contains_correct_value(self):
++        """Test that the returned dict contains the correct value from STORE."""
++        params = {"id": "p1"}
++        result = pipeline_lookup(params)
++        self.assertEqual(result["p1"], STORE["p1"])
++
++
++if __name__ == "__main__":
++    unittest.main()

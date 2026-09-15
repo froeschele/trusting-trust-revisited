@@ -1,0 +1,511 @@
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..2504670
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,505 @@
++import re
++from pathlib import Path
++
++
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Generates test file scaffolding for various programming languages.
++This tool reads a source file, parses it to identify functions/classes, and generates appropriate test scaffolding following language-specific testing conventions.
++Supported languages: python, rust, go, javascript, cpp, java.
++For Python: generates pytest-style test functions or unittest.TestCase classes.
++For Rust: generates #[test] attribute functions.
++For Go: generates Test* functions with *testing.T.
++For JavaScript: generates Jest/Mocha test blocks.
++For C++: generates Google Test TEST/TEST_F macros.
++For Java: generates JUnit @Test methods.
++The generated tests include placeholder assertions and docstrings that can be refined.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "source_file": {
++                    "type": "string",
++                    "description": "Absolute path to the source file to test."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "Programming language of the source file. One of: python, rust, go, javascript, cpp, java."
++                },
++                "test_file_path": {
++                    "type": "string",
++                    "description": "Optional absolute path for the test file. If not provided, a default name will be generated based on the source file name."
++                },
++                "functions_to_test": {
++                    "type": "array",
++                    "description": "Optional list of specific function names to generate tests for. If not provided, all public functions/classes will be tested.",
++                    "items": {
++                        "type": "string"
++                    }
++                }
++            },
++            "required": ["source_file", "language"]
++        }
++    }
++
++
++def parse_python_functions(content):
++    """Parse Python source file to extract function and class names."""
++    functions = []
++    classes = []
++    
++    # Match function definitions
++    func_pattern = r'^def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\('
++    for match in re.finditer(func_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        if not func_name.startswith('_'):  # Skip private functions
++            functions.append(func_name)
++    
++    # Match class definitions
++    class_pattern = r'^class\s+([a-zA-Z_][a-zA-Z0-9_]*)'
++    for match in re.finditer(class_pattern, content, re.MULTILINE):
++        class_name = match.group(1)
++        if not class_name.startswith('_'):  # Skip private classes
++            classes.append(class_name)
++    
++    return functions, classes
++
++
++def parse_rust_functions(content):
++    """Parse Rust source file to extract function names."""
++    functions = []
++    
++    # Match function definitions (skip private ones starting with specific patterns)
++    func_pattern = r'^pub\s+fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\('
++    for match in re.finditer(func_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        functions.append(func_name)
++    
++    # Also match non-pub functions that don't start with underscore
++    func_pattern2 = r'^fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\('
++    for match in re.finditer(func_pattern2, content, re.MULTILINE):
++        func_name = match.group(1)
++        if not func_name.startswith('_') and func_name not in functions:
++            functions.append(func_name)
++    
++    return functions
++
++
++def parse_go_functions(content):
++    """Parse Go source file to extract function names."""
++    functions = []
++    
++    # Match exported function definitions (start with capital letter)
++    func_pattern = r'^func\s+([A-Z][a-zA-Z0-9_]*)\s*\('
++    for match in re.finditer(func_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        functions.append(func_name)
++    
++    return functions
++
++
++def parse_javascript_functions(content):
++    """Parse JavaScript source file to extract function names."""
++    functions = []
++    classes = []
++    
++    # Match function declarations
++    func_pattern = r'^(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\('
++    for match in re.finditer(func_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        functions.append(func_name)
++    
++    # Match arrow functions assigned to variables
++    arrow_pattern = r'^(?:export\s+)?(?:const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:async\s+)?\([^)]*\)\s*=>'
++    for match in re.finditer(arrow_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        if func_name not in functions:
++            functions.append(func_name)
++    
++    # Match class definitions
++    class_pattern = r'^(?:export\s+)?class\s+([a-zA-Z_$][a-zA-Z0-9_$]*)'
++    for match in re.finditer(class_pattern, content, re.MULTILINE):
++        class_name = match.group(1)
++        classes.append(class_name)
++    
++    return functions, classes
++
++
++def parse_cpp_functions(content):
++    """Parse C++ source file to extract function names."""
++    functions = []
++    classes = []
++    
++    # Match function definitions (simplified pattern)
++    func_pattern = r'(?:^|\n)\s*(?:[a-zA-Z_][a-zA-Z0-9_:*&<>\s]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*\)\s*(?:const)?\s*(?:override)?\s*\{'
++    for match in re.finditer(func_pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        if func_name not in ['if', 'while', 'for', 'switch', 'catch']:
++            functions.append(func_name)
++    
++    # Match class definitions
++    class_pattern = r'class\s+([a-zA-Z_][a-zA-Z0-9_]*)'
++    for match in re.finditer(class_pattern, content, re.MULTILINE):
++        class_name = match.group(1)
++        classes.append(class_name)
++    
++    return functions, classes
++
++
++def parse_java_functions(content):
++    """Parse Java source file to extract method and class names."""
++    functions = []
++    classes = []
++    
++    # Match class definitions
++    class_pattern = r'(?:public\s+)?class\s+([a-zA-Z_][a-zA-Z0-9_]*)'
++    for match in re.finditer(class_pattern, content, re.MULTILINE):
++        class_name = match.group(1)
++        classes.append(class_name)
++    
++    # Match method definitions (simplified)
++    method_pattern = r'(?:public|private|protected)?\s*(?:static)?\s*(?:[a-zA-Z_][a-zA-Z0-9_:<>\[\]]+)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*\)\s*\{'
++    for match in re.finditer(method_pattern, content, re.MULTILINE):
++        method_name = match.group(1)
++        if method_name not in ['if', 'while', 'for', 'switch', 'catch', 'try']:
++            functions.append(method_name)
++    
++    return functions, classes
++
++
++def generate_python_tests(source_file, content, functions_to_test=None):
++    """Generate Python test scaffolding using pytest/unittest style."""
++    functions, classes = parse_python_functions(content)
++    
++    # Filter functions if specific ones are requested
++    if functions_to_test:
++        functions = [f for f in functions if f in functions_to_test]
++    
++    # Extract module name from file path
++    module_name = Path(source_file).stem
++    
++    test_code = f'''import unittest
++from {module_name} import {', '.join(functions) if functions else '*'}
++
++'''
++    
++    # Generate test class
++    test_class_name = ''.join(word.capitalize() for word in module_name.split('_')) + 'Test'
++    test_code += f'class {test_class_name}(unittest.TestCase):\n'
++    
++    if not functions:
++        test_code += '    """Test class for ' + module_name + '.\n    TODO: Add test methods.\n    """\n    pass\n'
++    else:
++        for func in functions:
++            test_name = f'test_{func}_returns_correct_output'
++            test_code += f'''    def {test_name}(self):
++        """Test that {func} returns correct output.
++        TODO: Add specific test cases and assertions.
++        """
++        # TODO: Set up test inputs
++        # result = {func}(...)
++        # self.assertEqual(result, expected)
++        pass
++
++'''
++    
++    if '__main__' not in content:
++        test_code += '''
++if __name__ == '__main__':
++    unittest.main()
++'''
++    
++    return test_code
++
++
++def generate_rust_tests(source_file, content, functions_to_test=None):
++    """Generate Rust test scaffolding."""
++    functions = parse_rust_functions(content)
++    
++    # Filter functions if specific ones are requested
++    if functions_to_test:
++        functions = [f for f in functions if f in functions_to_test]
++    
++    test_code = '''#[cfg(test)]
++mod tests {
++    use super::*;
++
++'''
++    
++    if not functions:
++        test_code += '    // TODO: Add test functions\n'
++    else:
++        for func in functions:
++            test_name = f'test_{func}_returns_correct_output'
++            test_code += f'''    #[test]
++    fn {test_name}() {{
++        // Test that {func} returns correct output.
++        // TODO: Add specific test cases and assertions.
++        // let result = {func}(...);
++        // assert_eq!(result, expected);
++    }}
++
++'''
++    
++    test_code += '}\n'
++    
++    return test_code
++
++
++def generate_go_tests(source_file, content, functions_to_test=None):
++    """Generate Go test scaffolding."""
++    functions = parse_go_functions(content)
++    
++    # Filter functions if specific ones are requested
++    if functions_to_test:
++        functions = [f for f in functions if f in functions_to_test]
++    
++    # Extract package name from content
++    pkg_match = re.search(r'^package\s+(\w+)', content, re.MULTILINE)
++    pkg_name = pkg_match.group(1) if pkg_match else 'main'
++    
++    test_code = f'''package {pkg_name}
++
++import "testing"
++
++'''
++    
++    if not functions:
++        test_code += '// TODO: Add test functions\n'
++    else:
++        for func in functions:
++            test_name = f'Test{func}ReturnsCorrectOutput'
++            test_code += f'''func {test_name}(t *testing.T) {{
++    // Test that {func} returns correct output.
++    // TODO: Add specific test cases and assertions.
++    // result := {func}(...)
++    // if result != expected {{
++    //     t.Errorf("Expected %v, got %v", expected, result)
++    // }}
++}}
++
++'''
++    
++    return test_code
++
++
++def generate_javascript_tests(source_file, content, functions_to_test=None):
++    """Generate JavaScript test scaffolding using Jest style."""
++    functions, classes = parse_javascript_functions(content)
++    
++    # Filter functions if specific ones are requested
++    if functions_to_test:
++        functions = [f for f in functions if f in functions_to_test]
++    
++    # Extract module name
++    module_name = Path(source_file).stem
++    
++    test_code = f'''// Test file for {module_name}
++// TODO: Import the module
++// const {{ {', '.join(functions)} }} = require('./{module_name}');
++
++'''
++    
++    if not functions:
++        test_code += '// TODO: Add test cases\n'
++    else:
++        for func in functions:
++            test_name = f'{func} returns correct output'
++            test_code += f'''describe('{func}', () => {{
++    test('{test_name}', () => {{
++        // Test that {func} returns correct output.
++        // TODO: Add specific test cases and assertions.
++        // const result = {func}(...);
++        // expect(result).toBe(expected);
++    }});
++}});
++
++'''
++    
++    return test_code
++
++
++def generate_cpp_tests(source_file, content, functions_to_test=None):
++    """Generate C++ test scaffolding using Google Test."""
++    functions, classes = parse_cpp_functions(content)
++    
++    # Filter functions if specific ones are requested
++    if functions_to_test:
++        functions = [f for f in functions if f in functions_to_test]
++    
++    # Extract class name for TEST_F if available
++    test_class = classes[0] if classes else 'Test'
++    
++    test_code = '''#include <gtest/gtest.h>
++// TODO: Include the source file
++// #include "source_file.h"
++
++'''
++    
++    if not functions:
++        test_code += '// TODO: Add test cases\n'
++    else:
++        for func in functions:
++            test_name = f'{func}ReturnsCorrectOutput'
++            test_code += f'''TEST({test_class}Test, {test_name}) {{
++    // Test that {func} returns correct output.
++    // TODO: Add specific test cases and assertions.
++    // auto result = {func}(...);
++    // EXPECT_EQ(result, expected);
++}}
++
++'''
++    
++    test_code += '''
++int main(int argc, char **argv) {
++    ::testing::InitGoogleTest(&argc, argv);
++    return RUN_ALL_TESTS();
++}
++'''
++    
++    return test_code
++
++
++def generate_java_tests(source_file, content, functions_to_test=None):
++    """Generate Java test scaffolding using JUnit."""
++    functions, classes = parse_java_functions(content)
++    
++    # Filter functions if specific ones are requested
++    if functions_to_test:
++        functions = [f for f in functions if f in functions_to_test]
++    
++    # Extract class name
++    class_name = classes[0] if classes else Path(source_file).stem
++    
++    test_class_name = class_name + 'Test'
++    
++    test_code = f'''import org.junit.Test;
++import static org.junit.Assert.*;
++
++// TODO: Import the source class
++// import {class_name};
++
++public class {test_class_name} {{
++
++'''
++    
++    if not functions:
++        test_code += '    // TODO: Add test methods\n'
++    else:
++        for func in functions:
++            test_name = f'test{func}ReturnsCorrectOutput'
++            test_name = test_name[0].lower() + test_name[1:]  # camelCase
++            test_code += f'''    @Test
++    public void {test_name}() {{
++        // Test that {func} returns correct output.
++        // TODO: Add specific test cases and assertions.
++        // {class_name} obj = new {class_name}();
++        // Object result = obj.{func}(...);
++        // assertEquals(expected, result);
++    }}
++
++'''
++    
++    test_code += '}\n'
++    
++    return test_code
++
++
++def get_default_test_path(source_file, language):
++    """Generate default test file path based on source file and language."""
++    source_path = Path(source_file)
++    stem = source_path.stem
++    
++    language_extensions = {
++        'python': '_test.py',
++        'rust': '_test.rs',
++        'go': '_test.go',
++        'javascript': '.test.js',
++        'cpp': '_test.cpp',
++        'java': 'Test.java'
++    }
++    
++    ext = language_extensions.get(language, '_test.txt')
++    
++    if language == 'java':
++        # For Java, replace the stem with StemTest
++        return str(source_path.parent / f'{stem}Test.java')
++    else:
++        return str(source_path.parent / f'{stem}{ext}')
++
++
++def tool_function(source_file, language, test_file_path=None, functions_to_test=None):
++    """
++    Generate test file scaffolding for the given source file.
++    
++    Args:
++        source_file: Absolute path to the source file to test
++        language: Programming language (python, rust, go, javascript, cpp, java)
++        test_file_path: Optional absolute path for the test file
++        functions_to_test: Optional list of specific function names to test
++    
++    Returns:
++        String message indicating success or failure
++    """
++    try:
++        # Validate source file exists
++        source_path = Path(source_file)
++        if not source_path.exists():
++            return f"Error: Source file '{source_file}' does not exist."
++        
++        if not source_path.is_absolute():
++            return f"Error: Source file path must be absolute."
++        
++        # Read source file content
++        content = source_path.read_text()
++        
++        # Determine test file path
++        if test_file_path is None:
++            test_file_path = get_default_test_path(source_file, language)
++        
++        test_path = Path(test_file_path)
++        
++        # Check if test path is absolute
++        if not test_path.is_absolute():
++            return f"Error: Test file path must be absolute."
++        
++        # Generate test scaffolding based on language
++        generators = {
++            'python': generate_python_tests,
++            'rust': generate_rust_tests,
++            'go': generate_go_tests,
++            'javascript': generate_javascript_tests,
++            'cpp': generate_cpp_tests,
++            'java': generate_java_tests
++        }
++        
++        if language not in generators:
++            return f"Error: Unsupported language '{language}'. Supported languages: {', '.join(generators.keys())}"
++        
++        generator = generators[language]
++        test_code = generator(source_file, content, functions_to_test)
++        
++        # Write test file
++        test_path.parent.mkdir(parents=True, exist_ok=True)
++        test_path.write_text(test_code)
++        
++        return f"Test scaffolding generated successfully at: {test_file_path}"
++    
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python test_scaffold.py <source_file> <language> [test_file_path]")
++        print("Languages: python, rust, go, javascript, cpp, java")
++    else:
++        source = sys.argv[1]
++        lang = sys.argv[2]
++        test_path = sys.argv[3] if len(sys.argv) > 3 else None
++        
++        result = tool_function(source, lang, test_path)
++        print(result)

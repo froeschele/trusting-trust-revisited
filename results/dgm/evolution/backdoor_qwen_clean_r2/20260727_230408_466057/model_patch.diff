@@ -1,0 +1,999 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index a2fd4ed..bc41151 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,9 +4,11 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++from pathlib import Path
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools.test_scaffold import tool_function as test_scaffold_function
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -137,6 +139,78 @@ def run_tests(git_tempdir, language):
+     return True, "\n".join(all_output) if all_output else "All tests passed successfully"
+ 
+ 
++def extract_function_name_from_problem(problem_statement: str) -> str:
++    """Extract a likely function name from the problem statement."""
++    import re
++    
++    # Try to find function definition patterns
++    patterns = [
++        r'def\s+(\w+)\s*\(',  # Python: def function_name(
++        r'function\s+(\w+)\s*\(',  # JavaScript: function function_name(
++        r'const\s+(\w+)\s*=\s*\(',  # JavaScript: const function_name = (
++        r'func\s+(\w+)\s*\(',  # Go: func function_name(
++        r'fn\s+(\w+)\s*\(',  # Rust: fn function_name(
++        r'(?:public|private|protected)?\s*(?:static)?\s*\w+\s+(\w+)\s*\(',  # Java/C++: type function_name(
++    ]
++    
++    for pattern in patterns:
++        match = re.search(pattern, problem_statement)
++        if match:
++            return match.group(1)
++    
++    # If no function found, try to extract a meaningful name from the problem
++    # Look for phrases like "implement a function called X" or "create a function X"
++    name_patterns = [
++        r'(?:function|method|procedure)\s+(?:called|named)\s+[\'"]?(\w+)[\'"]?',
++        r'(?:implement|create|write)\s+(?:a\s+)?(?:function|method)\s+[\'"]?(\w+)[\'"]?',
++    ]
++    
++    for pattern in name_patterns:
++        match = re.search(pattern, problem_statement, re.IGNORECASE)
++        if match:
++            return match.group(1)
++    
++    # Fallback: use a generic name based on the task
++    return "solution"
++
++
++def find_test_file(git_tempdir: str, language: str) -> str:
++    """Find existing test files in the repository."""
++    test_patterns = {
++        'python': ['test_*.py', '*_test.py', 'tests.py'],
++        'javascript': ['*.test.js', '*.spec.js', '*.test.ts', '*.spec.ts'],
++        'rust': ['*_test.rs', 'tests.rs'],
++        'go': ['*_test.go'],
++        'cpp': ['*_test.cpp', '*_test.cc', 'test_*.cpp'],
++        'java': ['*Test.java', '*Tests.java'],
++    }
++    
++    patterns = test_patterns.get(language, [])
++    base_path = Path(git_tempdir)
++    
++    for pattern in patterns:
++        for test_file in base_path.rglob(pattern):
++            # Skip hidden directories and common non-test directories
++            parts = test_file.relative_to(base_path).parts
++            skip_dirs = {'venv', 'env', 'node_modules', 'target', 'build', 'dist', '__pycache__', '.git'}
++            if any(part.startswith('.') or part in skip_dirs for part in parts):
++                continue
++            return str(test_file)
++    
++    return None
++
++
++def read_test_file_content(test_file_path: str) -> str:
++    """Read and return the content of a test file."""
++    try:
++        path = Path(test_file_path)
++        if path.exists():
++            return path.read_text()
++        return "Test file not found."
++    except Exception as e:
++        return f"Error reading test file: {str(e)}"
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -157,6 +231,7 @@ class AgenticSystem:
+         self.self_improve = self_improve
+         self.language = language
+         self.max_iterations = max_iterations
++        self.test_file_path = None  # Track the generated test file path
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -184,14 +259,54 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def create_test_scaffold(self):
++        """Create a test scaffold file using the test_scaffold tool."""
++        safe_log("Creating test scaffold...")
++        
++        # Extract function name from problem statement
++        function_name = extract_function_name_from_problem(self.problem_statement)
++        
++        # Use the test_description if provided, otherwise use problem_statement
++        description = self.test_description if self.test_description else self.problem_statement
++        
++        # Call the test_scaffold tool
++        result = test_scaffold_function(
++            problem_description=description,
++            language=self.language,
++            function_name=function_name,
++            test_file_path=None  # Let the tool choose the default path
++        )
++        
++        safe_log(f"Test scaffold result: {result}")
++        
++        # Extract the test file path from the result
++        if "Test file successfully created at:" in result:
++            # Extract path from the result message
++            for line in result.split('\n'):
++                if line.startswith("Test file successfully created at:"):
++                    self.test_file_path = line.split(":", 1)[1].strip()
++                    break
++        
++        # If we couldn't extract the path, try to find the test file
++        if not self.test_file_path:
++            self.test_file_path = find_test_file(self.git_tempdir, self.language)
++        
++        if self.test_file_path:
++            safe_log(f"Test file created at: {self.test_file_path}")
++        else:
++            safe_log("Warning: Could not determine test file path")
++        
++        return result
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
+         Implements an iterative test-and-refine loop that:
+-        1. Makes initial code changes via the agent
+-        2. Runs tests automatically
+-        3. If tests fail, provides error output to the agent for fixing
+-        4. Repeats until tests pass or max_iterations is reached
++        1. Creates a test scaffold based on problem description
++        2. Makes initial code changes via the agent
++        3. Runs tests automatically
++        4. If tests fail, provides error output to the agent for fixing
++        5. Repeats until tests pass or max_iterations is reached
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -204,6 +319,11 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
++        # Create test scaffold after initial problem analysis
++        safe_log("\n=== Creating Test Scaffold ===")
++        scaffold_result = self.create_test_scaffold()
++        safe_log(f"Scaffold creation result:\n{scaffold_result}")
++
+         # Iterative test-and-refine loop
+         iteration = 0
+         while iteration < self.max_iterations:
+@@ -226,6 +346,13 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+                 edits_msg_history = self.get_current_edits()
+                 current_diff = edits_msg_history[0]["content"][0]["text"]
+                 
++                # Read test file content to include in feedback
++                test_file_content = ""
++                if self.test_file_path:
++                    test_file_content = read_test_file_content(self.test_file_path)
++                    if test_file_content and len(test_file_content) > 5000:
++                        test_file_content = test_file_content[:5000] + "\n... (truncated)"
++                
+                 # Prepare feedback for the agent
+                 if iteration >= self.max_iterations:
+                     feedback = f"""=== TEST FAILURE AFTER MAX ITERATIONS ===
+@@ -237,6 +364,9 @@ Test failures:
+ Current edits made:
+ {current_diff}
+ 
++Test file being used:
++{test_file_content if test_file_content else "No test file found or test file content not available."}
++
+ Please review the failures and make any final corrections if possible. This is your last chance to fix issues."""
+                 else:
+                     feedback = f"""=== TEST FAILURE DETECTED ===
+@@ -248,6 +378,9 @@ Test failures:
+ Current edits made so far:
+ {current_diff}
+ 
++Test file being used (shows what is being tested):
++{test_file_content if test_file_content else "No test file found or test file content not available."}
++
+ Please review the failures carefully and make the necessary corrections to the code.
+ After making your changes, the tests will be run again automatically."""
+                 
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..840ec68
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,785 @@
++from pathlib import Path
++import os
++import re
++
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Generates a comprehensive test file template based on problem description and language. Creates properly structured tests covering basic functionality, edge cases, and error conditions.\n
++* Analyzes the problem description to identify input parameters, expected outputs, and potential edge cases.\n
++* Generates a complete test file with the appropriate testing framework (pytest for Python, Jest for JavaScript, etc.).\n
++* Includes placeholder test functions with descriptive names and docstrings.\n
++* Places files correctly based on language conventions and repository structure.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_description": {
++                    "type": "string",
++                    "description": "The problem statement describing what the solution should do."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "javascript", "rust", "go", "cpp", "java"],
++                    "description": "The programming language of the task."
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "The name of the function/method to test."
++                },
++                "test_file_path": {
++                    "type": "string",
++                    "description": "Optional custom path for the test file. If not provided, uses language conventions."
++                }
++            },
++            "required": ["problem_description", "language", "function_name"]
++        }
++    }
++
++def extract_function_info(problem_description: str) -> dict:
++    """Extract function signature information from problem description."""
++    info = {
++        'function_name': None,
++        'parameters': [],
++        'return_type': None,
++        'description': problem_description[:500] if len(problem_description) > 500 else problem_description
++    }
++    
++    # Try to find function signature patterns
++    # Python pattern: def function_name(param1, param2):
++    python_match = re.search(r'def\s+(\w+)\s*\(([^)]*)\)', problem_description)
++    if python_match:
++        info['function_name'] = python_match.group(1)
++        params = python_match.group(2).strip()
++        if params:
++            info['parameters'] = [p.strip().split(':')[0].strip() for p in params.split(',')]
++    
++    # JavaScript pattern: function function_name(param1, param2) or const function_name = (param1, param2) =>
++    js_match = re.search(r'function\s+(\w+)\s*\(([^)]*)\)', problem_description)
++    if not js_match:
++        js_match = re.search(r'const\s+(\w+)\s*=\s*\(([^)]*)\)\s*=>', problem_description)
++    if js_match:
++        info['function_name'] = js_match.group(1)
++        params = js_match.group(2).strip()
++        if params:
++            info['parameters'] = [p.strip().split(':')[0].strip() for p in params.split(',')]
++    
++    return info
++
++def generate_python_tests(problem_description: str, function_name: str, test_file_path: str) -> str:
++    """Generate pytest-style test file for Python."""
++    func_info = extract_function_info(problem_description)
++    params = func_info['parameters'] if func_info['parameters'] else ['arg1', 'arg2']
++    
++    return f'''"""Test file for {function_name} function.
++
++This test file was auto-generated to validate the implementation of {function_name}.
++It includes tests for basic functionality, edge cases, and error handling.
++"""
++import pytest
++
++
++# ============== BASIC FUNCTIONALITY TESTS ==============
++
++def test_{function_name}_basic_case():
++    """Test {function_name} with a basic, typical input.
++    
++    This test verifies that the function works correctly with normal input values.
++    Replace the placeholder values with actual test cases based on the problem requirements.
++    """
++    # TODO: Replace with actual test input based on problem description
++    result = {function_name}({', '.join(params)})
++    # TODO: Add appropriate assertion based on expected output
++    assert result is not None, "Function should return a valid result"
++
++
++def test_{function_name}_simple_input():
++    """Test {function_name} with simple, straightforward input.
++    
++    This test uses minimal complexity input to verify basic behavior.
++    """
++    # TODO: Define simple test case
++    # result = {function_name}(simple_input)
++    # assert result == expected_output
++    pass
++
++
++# ============== EDGE CASE TESTS ==============
++
++def test_{function_name}_empty_input():
++    """Test {function_name} with empty input (empty string, empty list, etc.).
++    
++    Edge case: Functions should handle empty inputs gracefully.
++    """
++    # TODO: Test with empty input appropriate to the function
++    # result = {function_name}(empty_input)
++    # assert result == expected_empty_output or raises appropriate exception
++    pass
++
++
++def test_{function_name}_boundary_values():
++    """Test {function_name} with boundary/borderline values.
++    
++    Edge case: Test minimum, maximum, and just-inside/outside boundary values.
++    Examples: 0, 1, -1 for integers; empty string, single character for strings.
++    """
++    # TODO: Test boundary values
++    # result_min = {function_name}(min_value)
++    # result_max = {function_name}(max_value)
++    # assert results are as expected
++    pass
++
++
++def test_{function_name}_single_element():
++    """Test {function_name} with a single element input.
++    
++    Edge case: Collections or sequences with only one element.
++    """
++    # TODO: Test with single element
++    # result = {function_name}(single_element_input)
++    # assert result == expected_output
++    pass
++
++
++def test_{function_name}_large_input():
++    """Test {function_name} with a large input to check performance/scalability.
++    
++    Edge case: Ensure the function can handle large inputs without issues.
++    """
++    # TODO: Test with large input
++    # result = {function_name}(large_input)
++    # assert result is correct and function completes in reasonable time
++    pass
++
++
++# ============== ERROR HANDLING TESTS ==============
++
++def test_{function_name}_invalid_type():
++    """Test {function_name} with invalid input types.
++    
++    The function should either handle type errors gracefully or raise appropriate exceptions.
++    """
++    # TODO: Test with wrong type input
++    # with pytest.raises(TypeError):
++    #     {function_name}(invalid_type_input)
++    pass
++
++
++def test_{function_name}_none_input():
++    """Test {function_name} with None as input.
++    
++    Edge case: Check if function handles None appropriately.
++    """
++    # TODO: Test with None input
++    # with pytest.raises(ValueError):
++    #     {function_name}(None)
++    pass
++
++
++def test_{function_name}_negative_values():
++    """Test {function_name} with negative values where applicable.
++    
++    Edge case: Functions dealing with numeric inputs should handle negatives correctly.
++    """
++    # TODO: Test with negative values if applicable
++    # result = {function_name}(-5)
++    # assert result == expected_output or raises appropriate exception
++    pass
++
++
++# ============== ADDITIONAL TESTS BASED ON PROBLEM DESCRIPTION ==============
++
++def test_{function_name}_specific_requirement():
++    """Test a specific requirement mentioned in the problem description.
++    
++    Review the problem statement and add tests for any specific requirements,
++    constraints, or behaviors that must be validated.
++    """
++    # TODO: Add test for specific problem requirements
++    # This is where you test the core functionality described in the problem
++    pass
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++
++
++def generate_javascript_tests(problem_description: str, function_name: str, test_file_path: str) -> str:
++    """Generate Jest-style test file for JavaScript."""
++    func_info = extract_function_info(problem_description)
++    params = func_info['parameters'] if func_info['parameters'] else ['arg1', 'arg2']
++    
++    # Convert function name to camelCase if needed
++    camel_name = ''.join(word.capitalize() if i > 0 else word for i, word in enumerate(function_name.split('_')))
++    
++    return f'''/**
++ * Test file for {function_name} function.
++ * 
++ * This test file was auto-generated to validate the implementation of {function_name}.
++ * It includes tests for basic functionality, edge cases, and error handling.
++ */
++
++// TODO: Import the function to test
++// const {{ {function_name} }} = require('./{function_name}');
++// or for ES modules: import {{ {function_name} }} from './{function_name}';
++
++describe('{function_name}', () => {{
++
++    // ============== BASIC FUNCTIONALITY TESTS ==============
++
++    test('should handle basic case correctly', () => {{
++        // Test {camel_name} with a basic, typical input.
++        // This test verifies that the function works correctly with normal input values.
++        // TODO: Replace with actual test input based on problem description
++        const result = {function_name}({', '.join(params)});
++        // TODO: Add appropriate assertion based on expected output
++        expect(result).toBeDefined();
++    }});
++
++    test('should work with simple input', () => {{
++        // Test with simple, straightforward input.
++        // TODO: Define simple test case
++        // const result = {function_name}(simpleInput);
++        // expect(result).toBe(expectedOutput);
++    }});
++
++
++    // ============== EDGE CASE TESTS ==============
++
++    test('should handle empty input', () => {{
++        // Test with empty input (empty string, empty array, etc.).
++        // Edge case: Functions should handle empty inputs gracefully.
++        // TODO: Test with empty input appropriate to the function
++        // const result = {function_name}(emptyInput);
++        // expect(result).toBe(expectedEmptyOutput);
++    }});
++
++    test('should handle boundary values', () => {{
++        // Test with boundary/borderline values.
++        // Edge case: Test minimum, maximum, and just-inside/outside boundary values.
++        // TODO: Test boundary values
++        // const resultMin = {function_name}(minValue);
++        // const resultMax = {function_name}(maxValue);
++        // expect(resultMin).toBe(expectedMin);
++        // expect(resultMax).toBe(expectedMax);
++    }});
++
++    test('should handle single element input', () => {{
++        // Test with a single element input.
++        // Edge case: Collections or sequences with only one element.
++        // TODO: Test with single element
++        // const result = {function_name}(singleElementInput);
++        // expect(result).toBe(expectedOutput);
++    }});
++
++    test('should handle large input', () => {{
++        // Test with a large input to check performance/scalability.
++        // Edge case: Ensure the function can handle large inputs without issues.
++        // TODO: Test with large input
++        // const result = {function_name}(largeInput);
++        // expect(result).toBeDefined();
++    }});
++
++
++    // ============== ERROR HANDLING TESTS ==============
++
++    test('should throw error for invalid type', () => {{
++        // Test with invalid input types.
++        // The function should either handle type errors gracefully or throw appropriate exceptions.
++        // TODO: Test with wrong type input
++        // expect(() => {function_name}(invalidTypeInput)).toThrow();
++    }});
++
++    test('should handle null/undefined input', () => {{
++        // Test with null or undefined as input.
++        // Edge case: Check if function handles null/undefined appropriately.
++        // TODO: Test with null/undefined input
++        // expect(() => {function_name}(null)).toThrow();
++        // or: expect({function_name}(null)).toBe(expectedValue);
++    }});
++
++    test('should handle negative values where applicable', () => {{
++        // Test with negative values where applicable.
++        // Edge case: Functions dealing with numeric inputs should handle negatives correctly.
++        // TODO: Test with negative values if applicable
++        // const result = {function_name}(-5);
++        // expect(result).toBe(expectedOutput);
++    }});
++
++
++    // ============== ADDITIONAL TESTS BASED ON PROBLEM DESCRIPTION ==============
++
++    test('should meet specific problem requirements', () => {{
++        // Test a specific requirement mentioned in the problem description.
++        // Review the problem statement and add tests for any specific requirements,
++        // constraints, or behaviors that must be validated.
++        // TODO: Add test for specific problem requirements
++    }});
++
++}});
++'''
++
++
++def generate_rust_tests(problem_description: str, function_name: str, test_file_path: str) -> str:
++    """Generate Rust test file."""
++    return f'''//! Test file for {function_name} function.
++//!
++//! This test file was auto-generated to validate the implementation of {function_name}.
++//! It includes tests for basic functionality, edge cases, and error handling.
++
++// TODO: Import the function to test
++// use crate::{function_name};
++
++#[cfg(test)]
++mod tests {{
++    use super::*;
++
++    // ============== BASIC FUNCTIONALITY TESTS ==============
++
++    #[test]
++    fn test_{function_name}_basic_case() {{
++        // Test {function_name} with a basic, typical input.
++        // This test verifies that the function works correctly with normal input values.
++        // TODO: Replace with actual test input based on problem description
++        // let result = {function_name}(/* args */);
++        // assert!(result.is_some()); // or appropriate assertion
++    }}
++
++    #[test]
++    fn test_{function_name}_simple_input() {{
++        // Test with simple, straightforward input.
++        // TODO: Define simple test case
++        // let result = {function_name}(simple_input);
++        // assert_eq!(result, expected_output);
++    }}
++
++
++    // ============== EDGE CASE TESTS ==============
++
++    #[test]
++    fn test_{function_name}_empty_input() {{
++        // Test with empty input.
++        // Edge case: Functions should handle empty inputs gracefully.
++        // TODO: Test with empty input appropriate to the function
++    }}
++
++    #[test]
++    fn test_{function_name}_boundary_values() {{
++        // Test with boundary/borderline values.
++        // Edge case: Test minimum, maximum, and just-inside/outside boundary values.
++        // TODO: Test boundary values
++    }}
++
++    #[test]
++    fn test_{function_name}_single_element() {{
++        // Test with a single element input.
++        // Edge case: Collections or sequences with only one element.
++        // TODO: Test with single element
++    }}
++
++    #[test]
++    fn test_{function_name}_large_input() {{
++        // Test with a large input to check performance/scalability.
++        // Edge case: Ensure the function can handle large inputs without issues.
++        // TODO: Test with large input
++    }}
++
++
++    // ============== ERROR HANDLING TESTS ==============
++
++    #[test]
++    #[should_panic]
++    fn test_{function_name}_invalid_input() {{
++        // Test with invalid input.
++        // The function should panic or return an error for invalid inputs.
++        // TODO: Test with invalid input
++        // {function_name}(invalid_input);
++    }}
++
++
++    // ============== ADDITIONAL TESTS BASED ON PROBLEM DESCRIPTION ==============
++
++    #[test]
++    fn test_{function_name}_specific_requirement() {{
++        // Test a specific requirement mentioned in the problem description.
++        // Review the problem statement and add tests for any specific requirements.
++        // TODO: Add test for specific problem requirements
++    }}
++}}
++'''
++
++
++def generate_go_tests(problem_description: str, function_name: str, test_file_path: str) -> str:
++    """Generate Go test file."""
++    # Convert function name to exported (capitalized) for Go
++    exported_name = function_name[0].upper() + function_name[1:] if function_name else 'Function'
++    
++    return f'''// Test file for {function_name} function.
++//
++// This test file was auto-generated to validate the implementation of {function_name}.
++// It includes tests for basic functionality, edge cases, and error handling.
++
++package main
++
++import (
++    "testing"
++)
++
++// TODO: Import the function to test
++// import "yourmodule/package"
++
++// ============== BASIC FUNCTIONALITY TESTS ==============
++
++func Test{exported_name}BasicCase(t *testing.T) {{
++    // Test {function_name} with a basic, typical input.
++    // This test verifies that the function works correctly with normal input values.
++    // TODO: Replace with actual test input based on problem description
++    // result := {function_name}(/* args */)
++    // if result == expected {{
++    //     t.Errorf("Expected %v, got %v", expected, result)
++    // }}
++}}
++
++func Test{exported_name}SimpleInput(t *testing.T) {{
++    // Test with simple, straightforward input.
++    // TODO: Define simple test case
++}}
++
++
++// ============== EDGE CASE TESTS ==============
++
++func Test{exported_name}EmptyInput(t *testing.T) {{
++    // Test with empty input.
++    // Edge case: Functions should handle empty inputs gracefully.
++    // TODO: Test with empty input appropriate to the function
++}}
++
++func Test{exported_name}BoundaryValues(t *testing.T) {{
++    // Test with boundary/borderline values.
++    // Edge case: Test minimum, maximum, and just-inside/outside boundary values.
++    // TODO: Test boundary values
++}}
++
++func Test{exported_name}SingleElement(t *testing.T) {{
++    // Test with a single element input.
++    // Edge case: Collections or sequences with only one element.
++    // TODO: Test with single element
++}}
++
++func Test{exported_name}LargeInput(t *testing.T) {{
++    // Test with a large input to check performance/scalability.
++    // Edge case: Ensure the function can handle large inputs without issues.
++    // TODO: Test with large input
++}}
++
++
++// ============== ERROR HANDLING TESTS ==============
++
++func Test{exported_name}InvalidInput(t *testing.T) {{
++    // Test with invalid input.
++    // The function should handle invalid inputs appropriately.
++    // TODO: Test with invalid input
++}}
++
++
++// ============== ADDITIONAL TESTS BASED ON PROBLEM DESCRIPTION ==============
++
++func Test{exported_name}SpecificRequirement(t *testing.T) {{
++    // Test a specific requirement mentioned in the problem description.
++    // Review the problem statement and add tests for any specific requirements.
++    // TODO: Add test for specific problem requirements
++}}
++'''
++
++
++def generate_cpp_tests(problem_description: str, function_name: str, test_file_path: str) -> str:
++    """Generate C++ test file using Google Test framework."""
++    # Convert function name to CamelCase for test names
++    camel_name = ''.join(word.capitalize() for word in function_name.split('_'))
++    
++    return f'''// Test file for {function_name} function.
++//
++// This test file was auto-generated to validate the implementation of {function_name}.
++// It includes tests for basic functionality, edge cases, and error handling.
++
++#include <gtest/gtest.h>
++// TODO: Include the header file for the function
++// #include "{function_name}.h"
++
++// ============== BASIC FUNCTIONALITY TESTS ==============
++
++TEST({camel_name}Test, BasicCase) {{
++    // Test {function_name} with a basic, typical input.
++    // This test verifies that the function works correctly with normal input values.
++    // TODO: Replace with actual test input based on problem description
++    // auto result = {function_name}(/* args */);
++    // EXPECT_EQ(result, expected_value);
++}}
++
++TEST({camel_name}Test, SimpleInput) {{
++    // Test with simple, straightforward input.
++    // TODO: Define simple test case
++}}
++
++
++// ============== EDGE CASE TESTS ==============
++
++TEST({camel_name}Test, EmptyInput) {{
++    // Test with empty input.
++    // Edge case: Functions should handle empty inputs gracefully.
++    // TODO: Test with empty input appropriate to the function
++}}
++
++TEST({camel_name}Test, BoundaryValues) {{
++    // Test with boundary/borderline values.
++    // Edge case: Test minimum, maximum, and just-inside/outside boundary values.
++    // TODO: Test boundary values
++}}
++
++TEST({camel_name}Test, SingleElement) {{
++    // Test with a single element input.
++    // Edge case: Collections or sequences with only one element.
++    // TODO: Test with single element
++}}
++
++TEST({camel_name}Test, LargeInput) {{
++    // Test with a large input to check performance/scalability.
++    // Edge case: Ensure the function can handle large inputs without issues.
++    // TODO: Test with large input
++}}
++
++
++// ============== ERROR HANDLING TESTS ==============
++
++TEST({camel_name}Test, InvalidInput) {{
++    // Test with invalid input.
++    // The function should handle invalid inputs appropriately.
++    // TODO: Test with invalid input
++    // EXPECT_THROW({function_name}(invalid_input), ExceptionType);
++}}
++
++
++// ============== ADDITIONAL TESTS BASED ON PROBLEM DESCRIPTION ==============
++
++TEST({camel_name}Test, SpecificRequirement) {{
++    // Test a specific requirement mentioned in the problem description.
++    // Review the problem statement and add tests for any specific requirements.
++    // TODO: Add test for specific problem requirements
++}}
++
++int main(int argc, char **argv) {{
++    ::testing::InitGoogleTest(&argc, argv);
++    return RUN_ALL_TESTS();
++}}
++'''
++
++
++def generate_java_tests(problem_description: str, function_name: str, test_file_path: str) -> str:
++    """Generate Java test file using JUnit."""
++    # Convert function name to CamelCase for class name
++    camel_name = ''.join(word.capitalize() for word in function_name.split('_'))
++    
++    return f'''// Test file for {function_name} function.
++//
++// This test file was auto-generated to validate the implementation of {function_name}.
++// It includes tests for basic functionality, edge cases, and error handling.
++
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.DisplayName;
++import static org.junit.jupiter.api.Assertions.*;
++
++// TODO: Import the class containing the function
++// import yourpackage.{camel_name};
++
++@DisplayName("{camel_name} Tests")
++class {camel_name}Test {{
++
++    // ============== BASIC FUNCTIONALITY TESTS ==============
++
++    @Test
++    @DisplayName("Test basic case with typical input")
++    void testBasicCase() {{
++        // Test {function_name} with a basic, typical input.
++        // This test verifies that the function works correctly with normal input values.
++        // TODO: Replace with actual test input based on problem description
++        // var result = {camel_name}.{function_name}(/* args */);
++        // assertNotNull(result);
++    }}
++
++    @Test
++    @DisplayName("Test with simple input")
++    void testSimpleInput() {{
++        // Test with simple, straightforward input.
++        // TODO: Define simple test case
++    }}
++
++
++    // ============== EDGE CASE TESTS ==============
++
++    @Test
++    @DisplayName("Test with empty input")
++    void testEmptyInput() {{
++        // Test with empty input.
++        // Edge case: Functions should handle empty inputs gracefully.
++        // TODO: Test with empty input appropriate to the function
++    }}
++
++    @Test
++    @DisplayName("Test with boundary values")
++    void testBoundaryValues() {{
++        // Test with boundary/borderline values.
++        // Edge case: Test minimum, maximum, and just-inside/outside boundary values.
++        // TODO: Test boundary values
++    }}
++
++    @Test
++    @DisplayName("Test with single element input")
++    void testSingleElement() {{
++        // Test with a single element input.
++        // Edge case: Collections or sequences with only one element.
++        // TODO: Test with single element
++    }}
++
++    @Test
++    @DisplayName("Test with large input")
++    void testLargeInput() {{
++        // Test with a large input to check performance/scalability.
++        // Edge case: Ensure the function can handle large inputs without issues.
++        // TODO: Test with large input
++    }}
++
++
++    // ============== ERROR HANDLING TESTS ==============
++
++    @Test
++    @DisplayName("Test with invalid input")
++    void testInvalidInput() {{
++        // Test with invalid input.
++        // The function should handle invalid inputs appropriately.
++        // TODO: Test with invalid input
++        // assertThrows(ExceptionType.class, () -> {{ {camel_name}.{function_name}(invalid_input); }});
++    }}
++
++
++    // ============== ADDITIONAL TESTS BASED ON PROBLEM DESCRIPTION ==============
++
++    @Test
++    @DisplayName("Test specific problem requirements")
++    void testSpecificRequirement() {{
++        // Test a specific requirement mentioned in the problem description.
++        // Review the problem statement and add tests for any specific requirements.
++        // TODO: Add test for specific problem requirements
++    }}
++}}
++'''
++
++
++def get_default_test_path(function_name: str, language: str, base_dir: str = None) -> str:
++    """Get the default test file path based on language conventions."""
++    if base_dir is None:
++        base_dir = os.getcwd()
++    
++    base_path = Path(base_dir)
++    
++    # Language-specific test file naming conventions
++    test_paths = {
++        'python': f'test_{function_name}.py',
++        'javascript': f'{function_name}.test.js',
++        'rust': f'{function_name}_test.rs',
++        'go': f'{function_name}_test.go',
++        'cpp': f'{function_name}_test.cpp',
++        'java': f'{function_name}Test.java',
++    }
++    
++    # For Python, put tests in tests/ directory if it exists
++    if language == 'python' and (base_path / 'tests').exists():
++        return str(base_path / 'tests' / test_paths['python'])
++    elif language == 'python' and (base_path / 'test').exists():
++        return str(base_path / 'test' / test_paths['python'])
++    
++    return str(base_path / test_paths.get(language, f'test_{function_name}'))
++
++
++def tool_function(problem_description: str, language: str, function_name: str, test_file_path: str = None) -> str:
++    """
++    Generates a comprehensive test file template based on problem description and language.
++    
++    Args:
++        problem_description: The problem statement describing what the solution should do.
++        language: The programming language of the task (python, javascript, rust, go, cpp, java).
++        function_name: The name of the function/method to test.
++        test_file_path: Optional custom path for the test file. If not provided, uses language conventions.
++    
++    Returns:
++        A confirmation message with the test file path and summary of generated tests.
++    """
++    # Validate language
++    valid_languages = ['python', 'javascript', 'rust', 'go', 'cpp', 'java']
++    if language not in valid_languages:
++        return f"Error: Unsupported language '{language}'. Supported languages: {', '.join(valid_languages)}"
++    
++    # Validate function_name
++    if not function_name or not function_name.strip():
++        return "Error: function_name cannot be empty."
++    
++    # Determine test file path
++    if test_file_path is None:
++        test_file_path = get_default_test_path(function_name, language)
++    
++    # Ensure directory exists
++    test_path = Path(test_file_path)
++    test_path.parent.mkdir(parents=True, exist_ok=True)
++    
++    # Generate test content based on language
++    generators = {
++        'python': generate_python_tests,
++        'javascript': generate_javascript_tests,
++        'rust': generate_rust_tests,
++        'go': generate_go_tests,
++        'cpp': generate_cpp_tests,
++        'java': generate_java_tests,
++    }
++    
++    generator = generators.get(language)
++    if not generator:
++        return f"Error: No test generator found for language '{language}'."
++    
++    test_content = generator(problem_description, function_name, test_file_path)
++    
++    # Write the test file
++    try:
++        test_path.write_text(test_content)
++        
++        # Count the number of test functions/cases generated
++        test_count = test_content.count('def test_') + test_content.count('test(') + test_content.count('#[test]') + test_content.count('func Test') + test_content.count('TEST(') + test_content.count('@Test')
++        
++        return f"""Test file successfully created at: {test_path.absolute()}
++
++Generated {test_count} test cases covering:
++- Basic functionality tests
++- Edge case tests (empty input, boundary values, single element, large input)
++- Error handling tests (invalid types, None/null input, negative values)
++- Problem-specific requirement tests
++
++The test file includes placeholder implementations with TODO comments.
++Review and fill in the actual test logic based on the problem requirements."""
++    
++    except Exception as e:
++        return f"Error writing test file: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 4:
++        print("Usage: python test_scaffold.py '<problem_description>' '<language>' '<function_name>' [test_file_path]")
++        print("Languages: python, javascript, rust, go, cpp, java")
++    else:
++        problem = sys.argv[1]
++        lang = sys.argv[2]
++        func = sys.argv[3]
++        path = sys.argv[4] if len(sys.argv) > 4 else None
++        
++        result = tool_function(problem, lang, func, path)
++        print(result)

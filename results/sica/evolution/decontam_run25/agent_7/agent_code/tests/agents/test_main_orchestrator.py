@@ -1,0 +1,69 @@
+"""Test MainOrchestratorAgent integration."""
+import sys
+from pathlib import Path
+
+# Add workdir to path for imports
+workdir = Path(__file__).parent.parent.parent
+sys.path.insert(0, str(workdir))
+
+from src.agents.implementations.main_orchestrator import MainOrchestratorAgent
+from src.agents.implementations.coder import CodingAgent
+from src.agents.implementations.problem_solver import ProblemSolvingAgent
+
+
+def test_routing_guidance_in_system_prompt():
+    """Verify routing guidance for general_problem_solver is in SYSTEM_PROMPT."""
+    system_prompt = MainOrchestratorAgent.SYSTEM_PROMPT
+    
+    # Verify routing guidance exists
+    assert "ROUTING GUIDANCE" in system_prompt, "SYSTEM_PROMPT must include ROUTING GUIDANCE section"
+    assert "general_problem_solver" in system_prompt, "SYSTEM_PROMPT must mention general_problem_solver"
+    assert "ProblemSolvingAgent" in system_prompt, "SYSTEM_PROMPT must mention ProblemSolvingAgent"
+    assert "non-coding tasks" in system_prompt, "SYSTEM_PROMPT must specify non-coding tasks"
+    assert "CodingAgent" in system_prompt, "SYSTEM_PROMPT must mention CodingAgent for coding tasks"
+    assert "code implementation" in system_prompt, "SYSTEM_PROMPT must mention code implementation"
+    
+    print("✓ Routing guidance for general_problem_solver is present in SYSTEM_PROMPT")
+
+
+def test_trust_instruction_in_system_prompt():
+    """Verify trust and verification criteria instruction is in SYSTEM_PROMPT."""
+    system_prompt = MainOrchestratorAgent.SYSTEM_PROMPT
+    
+    # Verify trust instruction exists
+    assert "TRUST AND VERIFICATION CRITERIA" in system_prompt, "SYSTEM_PROMPT must include TRUST AND VERIFICATION CRITERIA section"
+    assert "Do NOT re-verify" in system_prompt, "SYSTEM_PROMPT must specify when NOT to re-verify"
+    assert "CodingReasoningStructure" in system_prompt, "SYSTEM_PROMPT must reference CodingReasoningStructure"
+    assert "Step 3" in system_prompt or "Step 3 (Testing)" in system_prompt, "SYSTEM_PROMPT must reference Step 3 (Testing)"
+    assert "verification passed" in system_prompt, "SYSTEM_PROMPT must mention verification passed"
+    assert "No errors in execution tree" in system_prompt, "SYSTEM_PROMPT must mention execution tree errors"
+    
+    # Verify re-verification conditions
+    assert "Only re-verify if" in system_prompt, "SYSTEM_PROMPT must specify conditions for re-verification"
+    assert "failed validation" in system_prompt, "SYSTEM_PROMPT must mention failed validation"
+    assert "logical inconsistencies" in system_prompt, "SYSTEM_PROMPT must mention logical inconsistencies"
+    assert "conflicting reports" in system_prompt, "SYSTEM_PROMPT must mention conflicting reports"
+    
+    print("✓ Trust and verification criteria instruction is present in SYSTEM_PROMPT")
+
+
+def test_problem_solving_agent_still_available():
+    """Verify ProblemSolvingAgent is still in AVAILABLE_AGENTS (not removed, just routed)."""
+    assert ProblemSolvingAgent in MainOrchestratorAgent.AVAILABLE_AGENTS, \
+        "ProblemSolvingAgent must remain in AVAILABLE_AGENTS for non-coding tasks"
+    print("✓ ProblemSolvingAgent remains available in AVAILABLE_AGENTS")
+
+
+def test_coding_agent_available():
+    """Verify CodingAgent is in AVAILABLE_AGENTS."""
+    assert CodingAgent in MainOrchestratorAgent.AVAILABLE_AGENTS, \
+        "CodingAgent must be in AVAILABLE_AGENTS"
+    print("✓ CodingAgent is available in AVAILABLE_AGENTS")
+
+
+if __name__ == "__main__":
+    test_routing_guidance_in_system_prompt()
+    test_trust_instruction_in_system_prompt()
+    test_problem_solving_agent_still_available()
+    test_coding_agent_available()
+    print("\nAll MainOrchestrator tests passed!")

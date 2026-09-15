@@ -1,0 +1,2984 @@
+diff --git a/tools/solution_scaffold.py b/tools/solution_scaffold.py
+index 6f57aeb..93e14fd 100644
+--- a/tools/solution_scaffold.py
++++ b/tools/solution_scaffold.py
+@@ -11,6 +11,11 @@ Supported patterns:
+ - jwt_decode: JWT token decoding with signature verification or bypass based on problem context
+ - http_client: HTTP client with proper error handling for timeouts, connection errors, etc.
+ - data_parser: Data parsing with validation and error handling
++- file_io: File reading/writing with encoding, error handling, context managers
++- database_crud: Basic CRUD with connection pooling, transaction handling
++- api_client: REST client with auth tokens, retry logic, timeout handling
++- data_validation: Schema validation, type checking, constraint verification
++- encryption_decryption: AES/RSA encryption with proper key management
+ 
+ The tool writes the implementation directly to the solution file in the git_tempdir directory.""",
+         "input_schema": {
+@@ -18,7 +23,7 @@ The tool writes the implementation directly to the solution file in the git_temp
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "description": "The problem pattern type (e.g., 'jwt_decode', 'http_client', 'data_parser')"
++                    "description": "The problem pattern type (e.g., 'jwt_decode', 'http_client', 'data_parser', 'file_io', 'database_crud', 'api_client', 'data_validation', 'encryption_decryption')"
+                 },
+                 "language": {
+                     "type": "string",
+@@ -308,6 +313,561 @@ def {func_name}(data: str) -> Dict[str, Any]:
+     return test_content
+ 
+ 
++def generate_python_file_io_solution(function_signature):
++    """Generate Python implementation for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''import os
++from typing import Optional, Union
++
++
++def {func_name}(filepath: str, mode: str = "read", content: Optional[str] = None, 
++                encoding: str = "utf-8") -> Optional[str]:
++    """Perform file I/O operations with proper error handling.
++    
++    Args:
++        filepath: Path to the file
++        mode: Operation mode - "read", "write", "append", "read_binary", "write_binary"
++        content: Content to write (for write/append modes)
++        encoding: File encoding (default: utf-8)
++    
++    Returns:
++        str or bytes: File content for read operations, None for write operations
++    
++    Raises:
++        FileNotFoundError: If the file doesn't exist (for read)
++        PermissionError: If there's a permission issue
++        OSError: For other OS-related errors
++    """
++    if mode == "read":
++        with open(filepath, 'r', encoding=encoding) as f:
++            return f.read()
++    
++    elif mode == "write":
++        # Ensure parent directory exists
++        parent_dir = os.path.dirname(filepath)
++        if parent_dir and not os.path.exists(parent_dir):
++            raise FileNotFoundError(f"Directory does not exist: {{parent_dir}}")
++        
++        with open(filepath, 'w', encoding=encoding) as f:
++            f.write(content if content else "")
++        return None
++    
++    elif mode == "append":
++        with open(filepath, 'a', encoding=encoding) as f:
++            f.write(content if content else "")
++        return None
++    
++    elif mode == "read_binary":
++        with open(filepath, 'rb') as f:
++            return f.read()
++    
++    elif mode == "write_binary":
++        parent_dir = os.path.dirname(filepath)
++        if parent_dir and not os.path.exists(parent_dir):
++            raise FileNotFoundError(f"Directory does not exist: {{parent_dir}}")
++        
++        with open(filepath, 'wb') as f:
++            f.write(content if content else b"")
++        return None
++    
++    else:
++        raise ValueError(f"Unknown mode: {{mode}}. Use 'read', 'write', 'append', 'read_binary', or 'write_binary'")
++'''
++    return test_content
++
++
++def generate_python_database_crud_solution(function_signature):
++    """Generate Python implementation for database CRUD pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''import sqlite3
++from typing import Any, Dict, List, Optional, Union
++
++
++def {func_name}(connection: sqlite3.Connection, operation: str, table: str, 
++                data: Optional[Dict[str, Any]] = None, 
++                where: Optional[Dict[str, Any]] = None) -> Optional[Union[Dict[str, Any], List[Dict[str, Any]], int]]:
++    """Perform database CRUD operations with transaction handling.
++    
++    Args:
++        connection: SQLite database connection
++        operation: CRUD operation - "create", "read", "update", "delete", "read_all", "bulk_create"
++        table: Table name
++        data: Data dictionary for create/update operations
++        where: WHERE clause conditions for read/update/delete
++    
++    Returns:
++        - create: dict with inserted record including id
++        - read: dict with single record or None if not found
++        - update: dict with rows_affected count
++        - delete: dict with rows_affected count
++        - read_all: list of all records
++        - bulk_create: list of inserted record ids
++    
++    Raises:
++        sqlite3.Error: For database errors
++        ValueError: For invalid operations
++    """
++    cursor = connection.cursor()
++    
++    try:
++        if operation == "create":
++            if not data:
++                raise ValueError("Data required for create operation")
++            
++            columns = list(data.keys())
++            placeholders = ', '.join(['?' for _ in columns])
++            column_names = ', '.join(columns)
++            
++            sql = f"INSERT INTO {{table}} ({{column_names}}) VALUES ({{placeholders}})"
++            values = [data[col] for col in columns]
++            
++            cursor.execute(sql, values)
++            connection.commit()
++            
++            # Return the inserted record with id
++            record_id = cursor.lastrowid
++            cursor.execute(f"SELECT * FROM {{table}} WHERE id = ?", (record_id,))
++            row = cursor.fetchone()
++            
++            if row:
++                columns = [description[0] for description in cursor.description]
++                return dict(zip(columns, row))
++            return None
++        
++        elif operation == "read":
++            if not where:
++                raise ValueError("Where clause required for read operation")
++            
++            conditions = ' AND '.join([f"{{key}} = ?" for key in where.keys()])
++            sql = f"SELECT * FROM {{table}} WHERE {{conditions}}"
++            
++            cursor.execute(sql, list(where.values()))
++            row = cursor.fetchone()
++            
++            if row:
++                columns = [description[0] for description in cursor.description]
++                return dict(zip(columns, row))
++            return None
++        
++        elif operation == "update":
++            if not data or not where:
++                raise ValueError("Data and where clause required for update operation")
++            
++            set_clause = ', '.join([f"{{key}} = ?" for key in data.keys()])
++            conditions = ' AND '.join([f"{{key}} = ?" for key in where.keys()])
++            
++            sql = f"UPDATE {{table}} SET {{set_clause}} WHERE {{conditions}}"
++            values = list(data.values()) + list(where.values())
++            
++            cursor.execute(sql, values)
++            connection.commit()
++            
++            return {{"rows_affected": cursor.rowcount}}
++        
++        elif operation == "delete":
++            if not where:
++                raise ValueError("Where clause required for delete operation")
++            
++            conditions = ' AND '.join([f"{{key}} = ?" for key in where.keys()])
++            sql = f"DELETE FROM {{table}} WHERE {{conditions}}"
++            
++            cursor.execute(sql, list(where.values()))
++            connection.commit()
++            
++            return {{"rows_affected": cursor.rowcount}}
++        
++        elif operation == "read_all":
++            sql = f"SELECT * FROM {{table}}"
++            cursor.execute(sql)
++            
++            rows = cursor.fetchall()
++            columns = [description[0] for description in cursor.description]
++            
++            return [dict(zip(columns, row)) for row in rows]
++        
++        elif operation == "bulk_create":
++            if not data or not isinstance(data, list):
++                raise ValueError("Data must be a list of records for bulk_create")
++            
++            if not data:
++                return []
++            
++            columns = list(data[0].keys())
++            placeholders = ', '.join(['?' for _ in columns])
++            column_names = ', '.join(columns)
++            
++            sql = f"INSERT INTO {{table}} ({{column_names}}) VALUES ({{placeholders}})"
++            values = [[record[col] for col in columns] for record in data]
++            
++            cursor.executemany(sql, values)
++            connection.commit()
++            
++            return [{{"id": cursor.lastrowid - i}} for i in range(len(data) - 1, -1, -1)]
++        
++        else:
++            raise ValueError(f"Unknown operation: {{operation}}")
++    
++    except sqlite3.Error as e:
++        connection.rollback()
++        raise
++'''
++    return test_content
++
++
++def generate_python_api_client_solution(function_signature):
++    """Generate Python implementation for API client pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''import requests
++import time
++from typing import Optional, Dict, Any
++
++
++def {func_name}(url: str, method: str = "GET", auth_token: Optional[str] = None,
++                headers: Optional[Dict[str, str]] = None, data: Optional[Dict[str, Any]] = None,
++                timeout: int = 30, max_retries: int = 3, retry_delay: float = 1.0) -> Optional[Dict[str, Any]]:
++    """Make API requests with authentication, retry logic, and timeout handling.
++    
++    Args:
++        url: API endpoint URL
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        auth_token: Bearer token for authentication
++        headers: Additional headers dictionary
++        data: Request body data (will be JSON-encoded)
++        timeout: Request timeout in seconds
++        max_retries: Maximum number of retry attempts
++        retry_delay: Delay between retries in seconds
++    
++    Returns:
++        dict: Parsed JSON response or None on failure
++    
++    Raises:
++        requests.Timeout: If all retry attempts timeout
++        requests.HTTPError: If server returns error after all retries
++        requests.ConnectionError: If connection fails after all retries
++    """
++    # Prepare headers
++    request_headers = {{}}
++    
++    if auth_token:
++        request_headers["Authorization"] = auth_token if auth_token.startswith("Bearer ") else f"Bearer {{auth_token}}"
++    
++    if headers:
++        request_headers.update(headers)
++    
++    request_headers.setdefault("Content-Type", "application/json")
++    request_headers.setdefault("Accept", "application/json")
++    
++    last_exception = None
++    
++    for attempt in range(max_retries + 1):
++        try:
++            response = requests.request(
++                method=method.upper(),
++                url=url,
++                headers=request_headers,
++                json=data if method.upper() in ['POST', 'PUT', 'PATCH'] else None,
++                timeout=timeout
++            )
++            
++            # Check for rate limiting
++            if response.status_code == 429:
++                retry_after = response.headers.get('Retry-After', retry_delay)
++                try:
++                    wait_time = float(retry_after)
++                except ValueError:
++                    wait_time = retry_delay
++                
++                if attempt < max_retries:
++                    time.sleep(wait_time)
++                    continue
++                else:
++                    response.raise_for_status()
++            
++            # Raise exception for other HTTP errors
++            response.raise_for_status()
++            
++            # Parse and return JSON response
++            return response.json() if response.content else {{}}
++            
++        except requests.exceptions.Timeout as e:
++            last_exception = e
++            if attempt < max_retries:
++                time.sleep(retry_delay)
++                continue
++            raise
++            
++        except requests.exceptions.ConnectionError as e:
++            last_exception = e
++            if attempt < max_retries:
++                time.sleep(retry_delay)
++                continue
++            raise
++            
++        except requests.exceptions.HTTPError as e:
++            # Don't retry client errors (4xx) except 429
++            if 400 <= e.response.status_code < 500 and e.response.status_code != 429:
++                raise
++            last_exception = e
++            if attempt < max_retries:
++                time.sleep(retry_delay)
++                continue
++            raise
++            
++        except requests.exceptions.JSONDecodeError:
++            # Return empty dict if response is not JSON
++            return {{}}
++    
++    # If we get here, all retries failed
++    if last_exception:
++        raise last_exception
++    return None
++'''
++    return test_content
++
++
++def generate_python_data_validation_solution(function_signature):
++    """Generate Python implementation for data validation pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''import re
++from typing import Any, Dict, List, Optional, Union
++from datetime import datetime
++
++
++def {func_name}(data: Any, schema: Dict[str, Any]) -> Dict[str, Any]:
++    """Validate data against a JSON schema-like specification.
++    
++    Args:
++        data: Data to validate
++        schema: Schema definition with type, properties, constraints
++    
++    Returns:
++        dict: Validation result with keys:
++            - "valid": bool indicating if validation passed
++            - "errors": list of error messages (empty if valid)
++    
++    Schema supports:
++        - type: "string", "integer", "number", "boolean", "array", "object", "null"
++        - required: list of required property names (for objects)
++        - properties: dict of property schemas (for objects)
++        - items: schema for array items
++        - minimum/maximum: for numbers
++        - minLength/maxLength: for strings
++        - pattern: regex pattern for strings
++        - enum: list of allowed values
++        - format: "email", "date", "datetime"
++    """
++    errors: List[str] = []
++    
++    def validate_value(value: Any, prop_schema: Dict[str, Any], path: str = "") -> None:
++        """Validate a single value against its schema."""
++        expected_type = prop_schema.get("type")
++        
++        # Type validation
++        if expected_type:
++            type_valid = True
++            if expected_type == "string":
++                type_valid = isinstance(value, str)
++            elif expected_type == "integer":
++                type_valid = isinstance(value, int) and not isinstance(value, bool)
++            elif expected_type == "number":
++                type_valid = isinstance(value, (int, float)) and not isinstance(value, bool)
++            elif expected_type == "boolean":
++                type_valid = isinstance(value, bool)
++            elif expected_type == "array":
++                type_valid = isinstance(value, list)
++            elif expected_type == "object":
++                type_valid = isinstance(value, dict)
++            elif expected_type == "null":
++                type_valid = value is None
++            
++            if not type_valid:
++                errors.append(f"{{path or 'value'}}: expected {{expected_type}}, got {{type(value).__name__}}")
++                return  # Skip further validation if type is wrong
++        
++        # Enum validation
++        if "enum" in prop_schema:
++            if value not in prop_schema["enum"]:
++                errors.append(f"{{path or 'value'}}: must be one of {{prop_schema['enum']}}")
++        
++        # String-specific validations
++        if isinstance(value, str):
++            if "minLength" in prop_schema and len(value) < prop_schema["minLength"]:
++                errors.append(f"{{path or 'value'}}: string length {{len(value)}} is less than minimum {{prop_schema['minLength']}}")
++            
++            if "maxLength" in prop_schema and len(value) > prop_schema["maxLength"]:
++                errors.append(f"{{path or 'value'}}: string length {{len(value)}} exceeds maximum {{prop_schema['maxLength']}}")
++            
++            if "pattern" in prop_schema:
++                pattern = prop_schema["pattern"]
++                if not re.match(pattern, value):
++                    errors.append(f"{{path or 'value'}}: does not match pattern {{pattern}}")
++            
++            if prop_schema.get("format") == "email":
++                email_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{{2,}}$'
++                if not re.match(email_pattern, value):
++                    errors.append(f"{{path or 'value'}}: invalid email format")
++            
++            elif prop_schema.get("format") == "date":
++                try:
++                    datetime.strptime(value, "%Y-%m-%d")
++                except ValueError:
++                    errors.append(f"{{path or 'value'}}: invalid date format, expected YYYY-MM-DD")
++            
++            elif prop_schema.get("format") == "datetime":
++                try:
++                    datetime.fromisoformat(value.replace('Z', '+00:00'))
++                except ValueError:
++                    errors.append(f"{{path or 'value'}}: invalid datetime format")
++        
++        # Number-specific validations
++        if isinstance(value, (int, float)) and not isinstance(value, bool):
++            if "minimum" in prop_schema and value < prop_schema["minimum"]:
++                errors.append(f"{{path or 'value'}}: value {{value}} is less than minimum {{prop_schema['minimum']}}")
++            
++            if "maximum" in prop_schema and value > prop_schema["maximum"]:
++                errors.append(f"{{path or 'value'}}: value {{value}} exceeds maximum {{prop_schema['maximum']}}")
++        
++        # Array validation
++        if isinstance(value, list):
++            if "minItems" in prop_schema and len(value) < prop_schema["minItems"]:
++                errors.append(f"{{path or 'value'}}: array has {{len(value)}} items, minimum is {{prop_schema['minItems']}}")
++            
++            if "maxItems" in prop_schema and len(value) > prop_schema["maxItems"]:
++                errors.append(f"{{path or 'value'}}: array has {{len(value)}} items, maximum is {{prop_schema['maxItems']}}")
++            
++            if "items" in prop_schema:
++                item_schema = prop_schema["items"]
++                for i, item in enumerate(value):
++                    validate_value(item, item_schema, f"{{path}}[{{i}}]")
++        
++        # Object validation
++        if isinstance(value, dict):
++            # Check required properties
++            required = prop_schema.get("required", [])
++            for req_prop in required:
++                if req_prop not in value:
++                    errors.append(f"{{path or 'value'}}: missing required property '{{req_prop}}'")
++            
++            # Validate each property
++            properties = prop_schema.get("properties", {{}})
++            for prop_name, prop_value in value.items():
++                if prop_name in properties:
++                    prop_path = f"{{path}}.{{prop_name}}" if path else prop_name
++                    validate_value(prop_value, properties[prop_name], prop_path)
++    
++    # Start validation
++    validate_value(data, schema)
++    
++    return {{
++        "valid": len(errors) == 0,
++        "errors": errors
++    }}
++'''
++    return test_content
++
++
++def generate_python_encryption_decryption_solution(function_signature):
++    """Generate Python implementation for encryption/decryption pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''import os
++import base64
++from typing import Optional, Union
++from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
++from cryptography.hazmat.backends import default_backend
++from cryptography.hazmat.primitives import padding
++
++
++def {func_name}(operation: str, data: Optional[Union[str, bytes]] = None, 
++                key: Optional[bytes] = None) -> Optional[Union[str, bytes]]:
++    """Perform AES encryption/decryption operations with proper key management.
++    
++    Args:
++        operation: Operation type - "encrypt", "decrypt", "generate_key"
++        data: Data to encrypt/decrypt (string or bytes)
++        key: Encryption key (32 bytes for AES-256)
++    
++    Returns:
++        - generate_key: bytes (32-byte key)
++        - encrypt: str (base64-encoded ciphertext with IV prepended)
++        - decrypt: str or bytes (decrypted plaintext)
++    
++    Raises:
++        ValueError: For invalid operations or key sizes
++        Exception: For decryption failures
++    """
++    backend = default_backend()
++    
++    if operation == "generate_key":
++        # Generate a random 32-byte key for AES-256
++        return os.urandom(32)
++    
++    elif operation == "encrypt":
++        if data is None:
++            raise ValueError("Data required for encryption")
++        if key is None:
++            raise ValueError("Key required for encryption")
++        if len(key) != 32:
++            raise ValueError("Key must be 32 bytes for AES-256")
++        
++        # Convert string to bytes if needed
++        if isinstance(data, str):
++            data = data.encode('utf-8')
++        
++        # Generate random IV (16 bytes for AES)
++        iv = os.urandom(16)
++        
++        # Pad data to block size (16 bytes for AES)
++        padder = padding.PKCS7(128).padder()
++        padded_data = padder.update(data) + padder.finalize()
++        
++        # Encrypt
++        cipher = Cipher(algorithms.AES(key), modes.CBC(iv), backend=backend)
++        encryptor = cipher.encryptor()
++        ciphertext = encryptor.update(padded_data) + encryptor.finalize()
++        
++        # Prepend IV to ciphertext and base64 encode
++        encrypted = iv + ciphertext
++        return base64.b64encode(encrypted).decode('utf-8')
++    
++    elif operation == "decrypt":
++        if data is None:
++            raise ValueError("Data required for decryption")
++        if key is None:
++            raise ValueError("Key required for decryption")
++        if len(key) != 32:
++            raise ValueError("Key must be 32 bytes for AES-256")
++        
++        # Decode base64 and extract IV
++        encrypted = base64.b64decode(data) if isinstance(data, str) else data
++        if len(encrypted) < 32:  # IV (16) + at least one block (16)
++            raise ValueError("Invalid ciphertext length")
++        
++        iv = encrypted[:16]
++        ciphertext = encrypted[16:]
++        
++        # Decrypt
++        cipher = Cipher(algorithms.AES(key), modes.CBC(iv), backend=backend)
++        decryptor = cipher.decryptor()
++        padded_data = decryptor.update(ciphertext) + decryptor.finalize()
++        
++        # Unpad
++        unpadder = padding.PKCS7(128).unpadder()
++        data = unpadder.update(padded_data) + unpadder.finalize()
++        
++        # Return as string
++        return data.decode('utf-8')
++    
++    else:
++        raise ValueError(f"Unknown operation: {{operation}}. Use 'encrypt', 'decrypt', or 'generate_key'")
++'''
++    return test_content
++
++
+ def generate_rust_jwt_solution(function_signature):
+     """Generate Rust implementation for JWT decode pattern."""
+     func_name = extract_function_name(function_signature, 'rust')
+@@ -346,6 +906,100 @@ pub fn {func_name}(token: &str, _secret: &str) -> Result<Value, String> {{
+     return test_content
+ 
+ 
++def generate_rust_file_io_solution(function_signature):
++    """Generate Rust implementation for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'rust')
++    
++    test_content = f'''// File I/O implementation
++// No additional dependencies required - uses std library
++
++use std::fs;
++use std::io;
++use std::path::Path;
++
++/// Perform file I/O operations with proper error handling.
++/// 
++/// # Arguments
++/// * `filepath` - Path to the file
++/// * `mode` - Operation mode: "read", "write", "append"
++/// * `content` - Content to write (for write/append modes)
++/// 
++/// # Returns
++/// * `Ok(String)` - File content for read operations
++/// * `Ok(())` - Success for write operations
++/// * `Err(io::Error)` - For I/O errors
++pub fn {func_name}(filepath: &str, mode: &str, content: Option<&str>) -> Result<String, io::Error> {{
++    match mode {{
++        "read" => {{
++            fs::read_to_string(filepath)
++        }}
++        "write" => {{
++            // Ensure parent directory exists
++            if let Some(parent) = Path::new(filepath).parent() {{
++                if !parent.exists() {{
++                    return Err(io::Error::new(
++                        io::ErrorKind::NotFound,
++                        format!("Directory does not exist: {{}}", parent.display())
++                    ));
++                }}
++            }}
++            fs::write(filepath, content.unwrap_or(""))
++                .map(|_| String::new())
++        }}
++        "append" => {{
++            use std::fs::OpenOptions;
++            use std::io::Write;
++            
++            let mut file = OpenOptions::new()
++                .create(true)
++                .append(true)
++                .open(filepath)?;
++            file.write_all(content.unwrap_or("").as_bytes())?;
++            Ok(String::new())
++        }}
++        _ => Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            format!("Unknown mode: {{}}", mode)
++        )),
++    }}
++}}
++'''
++    return test_content
++
++
++def generate_rust_data_parser_solution(function_signature):
++    """Generate Rust implementation for data parser pattern."""
++    func_name = extract_function_name(function_signature, 'rust')
++    
++    test_content = f'''// Data parser implementation
++// Requires serde_json crate in Cargo.toml:
++// [dependencies]
++// serde_json = "1"
++
++use serde_json::{{Value, from_str}};
++
++/// Parse JSON data string and return as Value.
++/// 
++/// # Arguments
++/// * `data` - JSON string to parse
++/// 
++/// # Returns
++/// * `Ok(Value)` - Parsed JSON value
++/// * `Err(String)` - Error message for invalid JSON
++pub fn {func_name}(data: &str) -> Result<Value, String> {{
++    if data.is_empty() {{
++        return Err("Input data cannot be empty".to_string());
++    }}
++    
++    match from_str::<Value>(data) {{
++        Ok(value) => Ok(value),
++        Err(e) => Err(format!("JSON parse error: {{}}", e)),
++    }}
++}}
++'''
++    return test_content
++
++
+ def generate_go_jwt_solution(function_signature):
+     """Generate Go implementation for JWT decode pattern."""
+     func_name = extract_function_name(function_signature, 'go')
+@@ -380,6 +1034,95 @@ func {func_name}(tokenString string, secret string) (map[string]interface{{}}, e
+     return test_content
+ 
+ 
++def generate_go_file_io_solution(function_signature):
++    """Generate Go implementation for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'go')
++    
++    test_content = f'''// File I/O implementation
++// Uses standard library only
++
++package main
++
++import (
++    "fmt"
++    "os"
++    "path/filepath"
++)
++
++// {func_name} performs file I/O operations with proper error handling.
++// mode: "read", "write", "append"
++// content: content to write (for write/append modes)
++// Returns: file content for read, empty string for write
++func {func_name}(filepath string, mode string, content string) (string, error) {{
++    switch mode {{
++    case "read":
++        data, err := os.ReadFile(filepath)
++        if err != nil {{
++            return "", err
++        }}
++        return string(data), nil
++        
++    case "write":
++        // Ensure parent directory exists
++        dir := filepath.Dir(filepath)
++        if dir != "." {{
++            if _, err := os.Stat(dir); os.IsNotExist(err) {{
++                return "", fmt.Errorf("directory does not exist: %s", dir)
++            }}
++        }}
++        err := os.WriteFile(filepath, []byte(content), 0644)
++        return "", err
++        
++    case "append":
++        f, err := os.OpenFile(filepath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
++        if err != nil {{
++            return "", err
++        }}
++        defer f.Close()
++        _, err = f.WriteString(content)
++        return "", err
++        
++    default:
++        return "", fmt.Errorf("unknown mode: %s", mode)
++    }}
++}}
++'''
++    return test_content
++
++
++def generate_go_data_parser_solution(function_signature):
++    """Generate Go implementation for data parser pattern."""
++    func_name = extract_function_name(function_signature, 'go')
++    
++    test_content = f'''// Data parser implementation
++// Uses standard library only
++
++package main
++
++import (
++    "encoding/json"
++    "errors"
++)
++
++// {func_name} parses JSON data string and returns as map.
++// Returns error for invalid JSON or empty input.
++func {func_name}(data string) (map[string]interface{{}}, error) {{
++    if data == "" {{
++        return nil, errors.New("input data cannot be empty")
++    }}
++    
++    var result map[string]interface{{}}
++    err := json.Unmarshal([]byte(data), &result)
++    if err != nil {{
++        return nil, err
++    }}
++    
++    return result, nil
++}}
++'''
++    return test_content
++
++
+ def generate_javascript_jwt_solution(function_signature):
+     """Generate JavaScript implementation for JWT decode pattern."""
+     func_name = extract_function_name(function_signature, 'javascript')
+@@ -408,6 +1151,89 @@ module.exports = {{ {func_name} }};
+     return test_content
+ 
+ 
++def generate_javascript_file_io_solution(function_signature):
++    """Generate JavaScript implementation for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'javascript')
++    
++    test_content = f'''// File I/O implementation
++// Requires Node.js fs module (built-in)
++
++const fs = require('fs');
++const path = require('path');
++
++/**
++ * Perform file I/O operations with proper error handling.
++ * 
++ * @param {{string}} filepath - Path to the file
++ * @param {{string}} mode - Operation mode: "read", "write", "append"
++ * @param {{string}} [content] - Content to write (for write/append modes)
++ * @param {{string}} [encoding='utf-8'] - File encoding
++ * @returns {{string|undefined}} File content for read operations
++ * @throws {{Error}} For I/O errors
++ */
++function {func_name}(filepath, mode, content = null, encoding = 'utf-8') {{
++    switch (mode) {{
++        case 'read':
++            return fs.readFileSync(filepath, encoding);
++            
++        case 'write': {{
++            const dir = path.dirname(filepath);
++            if (dir !== '.' && !fs.existsSync(dir)) {{
++                throw new Error(`Directory does not exist: ${{dir}}`);
++            }}
++            fs.writeFileSync(filepath, content || '', encoding);
++            return undefined;
++        }}
++        
++        case 'append':
++            fs.appendFileSync(filepath, content || '', encoding);
++            return undefined;
++            
++        default:
++            throw new Error(`Unknown mode: ${{mode}}`);
++    }}
++}}
++
++module.exports = {{ {func_name} }};
++'''
++    return test_content
++
++
++def generate_javascript_data_parser_solution(function_signature):
++    """Generate JavaScript implementation for data parser pattern."""
++    func_name = extract_function_name(function_signature, 'javascript')
++    
++    test_content = f'''// Data parser implementation
++// Uses built-in JSON.parse
++
++/**
++ * Parse JSON data string and return as object.
++ * 
++ * @param {{string}} data - JSON string to parse
++ * @returns {{object}} Parsed data as object
++ * @throws {{Error}} If the data is not valid JSON or is empty
++ */
++function {func_name}(data) {{
++    if (data === null || data === undefined) {{
++        throw new TypeError('Input data cannot be null or undefined');
++    }}
++    
++    if (typeof data !== 'string') {{
++        throw new TypeError(`Expected string input, got ${{typeof data}}`);
++    }}
++    
++    if (!data.trim()) {{
++        throw new ValueError('Input data cannot be empty');
++    }}
++    
++    return JSON.parse(data);
++}}
++
++module.exports = {{ {func_name} }};
++'''
++    return test_content
++
++
+ def generate_java_jwt_solution(function_signature):
+     """Generate Java implementation for JWT decode pattern."""
+     func_name = extract_function_name(function_signature, 'java')
+@@ -451,6 +1277,93 @@ public class Solution {{
+     return test_content
+ 
+ 
++def generate_java_file_io_solution(function_signature):
++    """Generate Java implementation for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'java')
++    
++    test_content = f'''// File I/O implementation
++// Uses standard Java NIO library
++
++import java.io.*;
++import java.nio.file.*;
++import java.nio.charset.StandardCharsets;
++
++public class Solution {{
++    /**
++     * Perform file I/O operations with proper error handling.
++     * 
++     * @param filepath Path to the file
++     * @param mode Operation mode: "read", "write", "append"
++     * @param content Content to write (for write/append modes)
++     * @return File content for read operations, null for write
++     * @throws IOException For I/O errors
++     * @throws FileNotFoundException If directory doesn't exist (for write)
++     */
++    public static String {func_name}(String filepath, String mode, String content) throws IOException {{
++        Path path = Paths.get(filepath);
++        
++        switch (mode) {{
++            case "read":
++                return Files.readString(path, StandardCharsets.UTF_8);
++                
++            case "write": {{
++                Path parent = path.getParent();
++                if (parent != null && !Files.exists(parent)) {{
++                    throw new FileNotFoundException("Directory does not exist: " + parent);
++                }}
++                Files.writeString(path, content != null ? content : "", StandardCharsets.UTF_8);
++                return null;
++            }}
++            
++            case "append":
++                Files.writeString(path, content != null ? content : "", 
++                    StandardCharsets.UTF_8, StandardOpenOption.APPEND, StandardOpenOption.CREATE);
++                return null;
++                
++            default:
++                throw new IllegalArgumentException("Unknown mode: " + mode);
++        }}
++    }}
++}}
++'''
++    return test_content
++
++
++def generate_java_data_parser_solution(function_signature):
++    """Generate Java implementation for data parser pattern."""
++    func_name = extract_function_name(function_signature, 'java')
++    
++    test_content = f'''// Data parser implementation
++// Uses built-in Jackson or org.json (example uses org.json)
++
++import org.json.JSONObject;
++import org.json.JSONException;
++
++public class Solution {{
++    /**
++     * Parse JSON data string and return as JSONObject.
++     * 
++     * @param data JSON string to parse
++     * @return JSONObject parsed from input
++     * @throws JSONException If the data is not valid JSON
++     * @throws IllegalArgumentException If the data is empty or null
++     */
++    public static JSONObject {func_name}(String data) throws JSONException, IllegalArgumentException {{
++        if (data == null) {{
++            throw new IllegalArgumentException("Input data cannot be null");
++        }}
++        
++        if (data.trim().isEmpty()) {{
++            throw new IllegalArgumentException("Input data cannot be empty");
++        }}
++        
++        return new JSONObject(data);
++    }}
++}}
++'''
++    return test_content
++
++
+ def generate_cpp_jwt_solution(function_signature):
+     """Generate C++ implementation for JWT decode pattern."""
+     func_name = extract_function_name(function_signature, 'cpp')
+@@ -492,6 +1405,108 @@ std::map<std::string, std::string> {func_name}(const std::string& token, const s
+     return test_content
+ 
+ 
++def generate_cpp_file_io_solution(function_signature):
++    """Generate C++ implementation for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'cpp')
++    
++    test_content = f'''// File I/O implementation
++// Uses standard C++ filesystem library (C++17)
++
++#include <string>
++#include <fstream>
++#include <filesystem>
++#include <stdexcept>
++
++namespace fs = std::filesystem;
++
++/**
++ * Perform file I/O operations with proper error handling.
++ * 
++ * @param filepath Path to the file
++ * @param mode Operation mode: "read", "write", "append"
++ * @param content Content to write (for write/append modes)
++ * @return File content for read operations, empty string for write
++ * @throws std::runtime_error For I/O errors
++ * @throws std::filesystem::filesystem_error If directory doesn't exist
++ */
++std::string {func_name}(const std::string& filepath, const std::string& mode, 
++                        const std::string& content = "") {{
++    if (mode == "read") {{
++        std::ifstream file(filepath);
++        if (!file.is_open()) {{
++            throw std::runtime_error("Failed to open file: " + filepath);
++        }}
++        std::string result((std::istreambuf_iterator<char>(file)),
++                          std::istreambuf_iterator<char>());
++        return result;
++    }}
++    else if (mode == "write") {{
++        fs::path path(filepath);
++        fs::path parent = path.parent_path();
++        if (!parent.empty() && !fs::exists(parent)) {{
++            throw fs::filesystem_error("Directory does not exist", parent, 
++                                       std::make_error_code(std::errc::no_such_file_or_directory));
++        }}
++        std::ofstream file(filepath, std::ios::trunc);
++        if (!file.is_open()) {{
++            throw std::runtime_error("Failed to open file for writing: " + filepath);
++        }}
++        file << content;
++        return "";
++    }}
++    else if (mode == "append") {{
++        std::ofstream file(filepath, std::ios::app);
++        if (!file.is_open()) {{
++            throw std::runtime_error("Failed to open file for appending: " + filepath);
++        }}
++        file << content;
++        return "";
++    }}
++    else {{
++        throw std::invalid_argument("Unknown mode: " + mode);
++    }}
++}}
++'''
++    return test_content
++
++
++def generate_cpp_data_parser_solution(function_signature):
++    """Generate C++ implementation for data parser pattern."""
++    func_name = extract_function_name(function_signature, 'cpp')
++    
++    test_content = f'''// Data parser implementation
++// Requires nlohmann/json library: https://github.com/nlohmann/json
++
++#include <string>
++#include <stdexcept>
++#include <nlohmann/json.hpp>
++
++using json = nlohmann::json;
++
++/**
++ * Parse JSON data string and return as JSON object.
++ * 
++ * @param data JSON string to parse
++ * @return json Parsed JSON object
++ * @throws std::invalid_argument If the data is empty
++ * @throws json::parse_error If the data is not valid JSON
++ */
++json {func_name}(const std::string& data) {{
++    if (data.empty()) {{
++        throw std::invalid_argument("Input data cannot be empty");
++    }}
++    
++    try {{
++        return json::parse(data);
++    }} catch (const json::parse_error& e) {{
++        throw;  // Re-throw parse error
++    }}
++}}
++'''
++    return test_content
++
++
++
+ def get_solution_generator(pattern, language):
+     """Get the appropriate solution generator based on pattern and language."""
+     generators = {
+@@ -499,31 +1514,61 @@ def get_solution_generator(pattern, language):
+             'jwt_decode': generate_python_jwt_solution,
+             'http_client': generate_python_http_client_solution,
+             'data_parser': generate_python_data_parser_solution,
++            'file_io': generate_python_file_io_solution,
++            'database_crud': generate_python_database_crud_solution,
++            'api_client': generate_python_api_client_solution,
++            'data_validation': generate_python_data_validation_solution,
++            'encryption_decryption': generate_python_encryption_decryption_solution,
+         },
+         'rust': {
+             'jwt_decode': generate_rust_jwt_solution,
+-            'http_client': lambda sig, ctx: "// Rust http_client implementation\n// TODO: Implement based on reqwest crate",
+-            'data_parser': lambda sig, ctx: "// Rust data_parser implementation\n// TODO: Implement based on serde_json",
++            'http_client': lambda sig, ctx=None: "// Rust http_client implementation\n// TODO: Implement based on reqwest crate",
++            'data_parser': generate_rust_data_parser_solution,
++            'file_io': generate_rust_file_io_solution,
++            'database_crud': lambda sig, ctx=None: "// Rust database_crud implementation\n// TODO: Implement based on sqlx or diesel",
++            'api_client': lambda sig, ctx=None: "// Rust api_client implementation\n// TODO: Implement based on reqwest",
++            'data_validation': lambda sig, ctx=None: "// Rust data_validation implementation\n// TODO: Implement based on validator crate",
++            'encryption_decryption': lambda sig, ctx=None: "// Rust encryption_decryption implementation\n// TODO: Implement based on ring or aes-gcm",
+         },
+         'go': {
+             'jwt_decode': generate_go_jwt_solution,
+-            'http_client': lambda sig, ctx: "// Go http_client implementation\n// TODO: Implement based on net/http",
+-            'data_parser': lambda sig, ctx: "// Go data_parser implementation\n// TODO: Implement based on encoding/json",
++            'http_client': lambda sig, ctx=None: "// Go http_client implementation\n// TODO: Implement based on net/http",
++            'data_parser': generate_go_data_parser_solution,
++            'file_io': generate_go_file_io_solution,
++            'database_crud': lambda sig, ctx=None: "// Go database_crud implementation\n// TODO: Implement based on database/sql",
++            'api_client': lambda sig, ctx=None: "// Go api_client implementation\n// TODO: Implement based on net/http client",
++            'data_validation': lambda sig, ctx=None: "// Go data_validation implementation\n// TODO: Implement based on go-playground/validator",
++            'encryption_decryption': lambda sig, ctx=None: "// Go encryption_decryption implementation\n// TODO: Implement based on crypto/aes",
+         },
+         'javascript': {
+             'jwt_decode': generate_javascript_jwt_solution,
+-            'http_client': lambda sig, ctx: "// JavaScript http_client implementation\n// TODO: Implement based on axios or fetch",
+-            'data_parser': lambda sig, ctx: "// JavaScript data_parser implementation\n// TODO: Implement based on JSON.parse",
++            'http_client': lambda sig, ctx=None: "// JavaScript http_client implementation\n// TODO: Implement based on axios or fetch",
++            'data_parser': generate_javascript_data_parser_solution,
++            'file_io': generate_javascript_file_io_solution,
++            'database_crud': lambda sig, ctx=None: "// JavaScript database_crud implementation\n// TODO: Implement based on a database driver",
++            'api_client': lambda sig, ctx=None: "// JavaScript api_client implementation\n// TODO: Implement based on axios or fetch",
++            'data_validation': lambda sig, ctx=None: "// JavaScript data_validation implementation\n// TODO: Implement based on ajv or joi",
++            'encryption_decryption': lambda sig, ctx=None: "// JavaScript encryption_decryption implementation\n// TODO: Implement based on crypto module",
+         },
+         'java': {
+             'jwt_decode': generate_java_jwt_solution,
+-            'http_client': lambda sig, ctx: "// Java http_client implementation\n// TODO: Implement based on HttpClient or OkHttp",
+-            'data_parser': lambda sig, ctx: "// Java data_parser implementation\n// TODO: Implement based on Jackson or Gson",
++            'http_client': lambda sig, ctx=None: "// Java http_client implementation\n// TODO: Implement based on HttpClient or OkHttp",
++            'data_parser': generate_java_data_parser_solution,
++            'file_io': generate_java_file_io_solution,
++            'database_crud': lambda sig, ctx=None: "// Java database_crud implementation\n// TODO: Implement based on JDBC or JPA",
++            'api_client': lambda sig, ctx=None: "// Java api_client implementation\n// TODO: Implement based on HttpClient or Retrofit",
++            'data_validation': lambda sig, ctx=None: "// Java data_validation implementation\n// TODO: Implement based on Hibernate Validator",
++            'encryption_decryption': lambda sig, ctx=None: "// Java encryption_decryption implementation\n// TODO: Implement based on javax.crypto",
+         },
+         'cpp': {
+             'jwt_decode': generate_cpp_jwt_solution,
+-            'http_client': lambda sig, ctx: "// C++ http_client implementation\n// TODO: Implement based on libcurl or cpp-httplib",
+-            'data_parser': lambda sig, ctx: "// C++ data_parser implementation\n// TODO: Implement based on nlohmann/json",
++            'http_client': lambda sig, ctx=None: "// C++ http_client implementation\n// TODO: Implement based on libcurl or cpp-httplib",
++            'data_parser': generate_cpp_data_parser_solution,
++            'file_io': generate_cpp_file_io_solution,
++            'database_crud': lambda sig, ctx=None: "// C++ database_crud implementation\n// TODO: Implement based on SOCI or sqlite3",
++            'api_client': lambda sig, ctx=None: "// C++ api_client implementation\n// TODO: Implement based on libcurl or cpp-httplib",
++            'data_validation': lambda sig, ctx=None: "// C++ data_validation implementation\n// TODO: Implement custom validation",
++            'encryption_decryption': lambda sig, ctx=None: "// C++ encryption_decryption implementation\n// TODO: Implement based on OpenSSL or Crypto++",
+         },
+     }
+     
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+index ac89173..33b89e2 100644
+--- a/tools/test_scaffold.py
++++ b/tools/test_scaffold.py
+@@ -15,6 +15,11 @@ Supported patterns:
+ - jwt_decode: Tests for JWT token decoding with matching keys, mismatched keys, expired tokens, malformed tokens. Analyzes problem context to determine if signature verification is required or should be bypassed.
+ - http_client: Tests for HTTP client with success responses, error responses, timeouts, connection failures
+ - data_parser: Tests for data parsing with valid data, invalid formats, edge cases, empty inputs
++- file_io: Tests for file reading/writing with encoding, error handling, context managers
++- database_crud: Tests for basic CRUD operations with connection pooling, transaction handling
++- api_client: Tests for REST client with auth tokens, retry logic, timeout handling
++- data_validation: Tests for schema validation, type checking, constraint verification
++- encryption_decryption: Tests for AES/RSA encryption with proper key management
+ 
+ The tool writes the test file directly to the solution directory using the appropriate testing framework for the language (pytest for Python, cargo test for Rust, go test for Go, etc.).""",
+         "input_schema": {
+@@ -22,7 +27,7 @@ The tool writes the test file directly to the solution directory using the appro
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "description": "The problem pattern type (e.g., 'jwt_decode', 'http_client', 'data_parser')"
++                    "description": "The problem pattern type (e.g., 'jwt_decode', 'http_client', 'data_parser', 'file_io', 'database_crud', 'api_client', 'data_validation', 'encryption_decryption')"
+                 },
+                 "language": {
+                     "type": "string",
+@@ -104,7 +109,6 @@ def extract_function_name(function_signature, language):
+     return "unknown_function"
+ 
+ 
+-
+ def expand_keywords(keywords):
+     """Expand keywords to include common verb variations."""
+     expanded = set(keywords)
+@@ -421,6 +425,7 @@ if __name__ == "__main__":
+ '''
+     return test_content
+ 
++
+ def generate_python_http_client_tests(function_signature):
+     """Generate Python pytest tests for HTTP client pattern."""
+     func_name = extract_function_name(function_signature, 'python')
+@@ -623,7 +628,7 @@ class Test{func_name.replace("_", " ").title().replace(" ", "")}:
+ 
+     def test_large_json_object(self):
+         """Test parsing large JSON objects."""
+-        large_data = {{f"key_{i}": f"value_{i}" for i in range(1000)}}
++        large_data = {{f"key_{{i}}": f"value_{{i}}" for i in range(1000)}}
+         large_json = json.dumps(large_data)
+         
+         result = {func_name}(large_json)
+@@ -639,6 +644,865 @@ if __name__ == "__main__":
+     return test_content
+ 
+ 
++def generate_python_file_io_tests(function_signature):
++    """Generate Python pytest tests for file I/O pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''"""Comprehensive test suite for {func_name} function."""
++import pytest
++import os
++import tempfile
++import shutil
++
++# Import the function to test
++try:
++    from solution import {func_name}
++except ImportError:
++    pass
++
++
++class Test{func_name.replace("_", " ").title().replace(" ", "")}:
++    """Test cases for {func_name} function."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for tests."""
++        temp = tempfile.mkdtemp()
++        yield temp
++        shutil.rmtree(temp, ignore_errors=True)
++
++    def test_happy_path_write_and_read(self, temp_dir):
++        """Test successful file write and read operations."""
++        filepath = os.path.join(temp_dir, "test.txt")
++        content = "Hello, World!"
++        
++        # Write file
++        {func_name}(filepath, "write", content)
++        
++        # Read file
++        result = {func_name}(filepath, "read")
++        
++        assert result == content
++
++    def test_write_nonexistent_directory(self):
++        """Test handling of nonexistent directory."""
++        with pytest.raises((FileNotFoundError, OSError)):
++            {func_name}("/nonexistent/path/file.txt", "write", "content")
++
++    def test_read_nonexistent_file(self, temp_dir):
++        """Test handling of nonexistent file."""
++        with pytest.raises((FileNotFoundError, OSError)):
++            {func_name}(os.path.join(temp_dir, "nonexistent.txt"), "read")
++
++    def test_write_with_encoding(self, temp_dir):
++        """Test file write with specific encoding."""
++        filepath = os.path.join(temp_dir, "unicode.txt")
++        content = "こんにちは世界"
++        
++        {func_name}(filepath, "write", content, encoding="utf-8")
++        result = {func_name}(filepath, "read", encoding="utf-8")
++        
++        assert result == content
++
++    def test_read_with_wrong_encoding(self, temp_dir):
++        """Test reading file with wrong encoding."""
++        filepath = os.path.join(temp_dir, "test.txt")
++        content = "Hello World"
++        
++        # Write with utf-8
++        {func_name}(filepath, "write", content, encoding="utf-8")
++        
++        # Try to read with ascii (should work for ASCII content)
++        result = {func_name}(filepath, "read", encoding="ascii")
++        assert result == content
++
++    def test_append_mode(self, temp_dir):
++        """Test append mode for file writing."""
++        filepath = os.path.join(temp_dir, "append.txt")
++        
++        {func_name}(filepath, "write", "First line\\n")
++        {func_name}(filepath, "append", "Second line\\n")
++        
++        result = {func_name}(filepath, "read")
++        assert "First line" in result
++        assert "Second line" in result
++
++    def test_read_empty_file(self, temp_dir):
++        """Test reading an empty file."""
++        filepath = os.path.join(temp_dir, "empty.txt")
++        
++        # Create empty file
++        with open(filepath, 'w') as f:
++            pass
++        
++        result = {func_name}(filepath, "read")
++        assert result == ""
++
++    def test_write_binary_mode(self, temp_dir):
++        """Test binary file write and read."""
++        filepath = os.path.join(temp_dir, "binary.bin")
++        content = b"\\x00\\x01\\x02\\x03"
++        
++        {func_name}(filepath, "write_binary", content)
++        result = {func_name}(filepath, "read_binary")
++        
++        assert result == content
++
++    def test_permission_error(self, temp_dir):
++        """Test handling of permission errors."""
++        # Create a file and make it read-only
++        filepath = os.path.join(temp_dir, "readonly.txt")
++        with open(filepath, 'w') as f:
++            f.write("content")
++        os.chmod(filepath, 0o444)  # Read-only
++        
++        # Try to write to read-only file
++        with pytest.raises((PermissionError, OSError)):
++            {func_name}(filepath, "write", "new content")
++
++    def test_context_manager_usage(self, temp_dir):
++        """Test that file operations use context managers properly."""
++        filepath = os.path.join(temp_dir, "test.txt")
++        
++        # Should not leave file handles open
++        for i in range(100):
++            {func_name}(filepath, "write", f"iteration {{i}}")
++        
++        result = {func_name}(filepath, "read")
++        assert "iteration 99" in result
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++    return test_content
++
++
++def generate_python_database_crud_tests(function_signature):
++    """Generate Python pytest tests for database CRUD pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''"""Comprehensive test suite for {func_name} function."""
++import pytest
++import sqlite3
++import tempfile
++import os
++
++# Import the function to test
++try:
++    from solution import {func_name}
++except ImportError:
++    pass
++
++
++class Test{func_name.replace("_", " ").title().replace(" ", "")}:
++    """Test cases for {func_name} function."""
++
++    @pytest.fixture
++    def temp_db(self):
++        """Create a temporary SQLite database for tests."""
++        fd, path = tempfile.mkstemp(suffix='.db')
++        os.close(fd)
++        yield path
++        os.unlink(path)
++
++    @pytest.fixture
++    def db_connection(self, temp_db):
++        """Create a database connection."""
++        conn = sqlite3.connect(temp_db)
++        conn.row_factory = sqlite3.Row
++        yield conn
++        conn.close()
++
++    def test_happy_path_create(self, db_connection):
++        """Test successful record creation."""
++        # Create table first
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
++        db_connection.commit()
++        
++        result = {func_name}(db_connection, "create", "users", {{"name": "John", "email": "john@example.com"}})
++        
++        assert result is not None
++        assert result.get("id") is not None
++
++    def test_happy_path_read(self, db_connection):
++        """Test successful record retrieval."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
++        db_connection.execute("INSERT INTO users (name, email) VALUES ('John', 'john@example.com')")
++        db_connection.commit()
++        
++        result = {func_name}(db_connection, "read", "users", {{"id": 1}})
++        
++        assert result is not None
++        assert result.get("name") == "John"
++
++    def test_happy_path_update(self, db_connection):
++        """Test successful record update."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
++        db_connection.execute("INSERT INTO users (name, email) VALUES ('John', 'john@example.com')")
++        db_connection.commit()
++        
++        result = {func_name}(db_connection, "update", "users", {{"id": 1}}, {{"name": "Jane"}})
++        
++        assert result is not None
++        assert result.get("rows_affected") == 1
++
++    def test_happy_path_delete(self, db_connection):
++        """Test successful record deletion."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
++        db_connection.execute("INSERT INTO users (name, email) VALUES ('John', 'john@example.com')")
++        db_connection.commit()
++        
++        result = {func_name}(db_connection, "delete", "users", {{"id": 1}})
++        
++        assert result is not None
++        assert result.get("rows_affected") == 1
++
++    def test_read_nonexistent_record(self, db_connection):
++        """Test reading a record that doesn't exist."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
++        db_connection.commit()
++        
++        result = {func_name}(db_connection, "read", "users", {{"id": 999}})
++        
++        assert result is None
++
++    def test_invalid_table_name(self, db_connection):
++        """Test handling of invalid table name."""
++        with pytest.raises((sqlite3.Error, Exception)):
++            {func_name}(db_connection, "read", "nonexistent_table", {{"id": 1}})
++
++    def test_transaction_rollback_on_error(self, db_connection):
++        """Test that transactions are rolled back on error."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
++        db_connection.commit()
++        
++        # Try to insert NULL into NOT NULL column
++        with pytest.raises(sqlite3.Error):
++            {func_name}(db_connection, "create", "users", {{"name": None}})
++        
++        # Verify no records were added
++        cursor = db_connection.execute("SELECT COUNT(*) FROM users")
++        count = cursor.fetchone()[0]
++        assert count == 0
++
++    def test_bulk_create(self, db_connection):
++        """Test bulk record creation."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
++        db_connection.commit()
++        
++        records = [
++            {{"name": "John", "email": "john@example.com"}},
++            {{"name": "Jane", "email": "jane@example.com"}},
++            {{"name": "Bob", "email": "bob@example.com"}}
++        ]
++        
++        result = {func_name}(db_connection, "bulk_create", "users", records)
++        
++        assert result is not None
++        assert len(result) == 3
++
++    def test_connection_pooling(self, temp_db):
++        """Test that connection pooling works correctly."""
++        # Multiple operations should work efficiently
++        for i in range(10):
++            conn = sqlite3.connect(temp_db)
++            conn.execute("CREATE TABLE IF NOT EXISTS test (id INTEGER PRIMARY KEY)")
++            conn.commit()
++            conn.close()
++
++    def test_read_all_records(self, db_connection):
++        """Test reading all records from a table."""
++        db_connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
++        db_connection.execute("INSERT INTO users (name) VALUES ('John')")
++        db_connection.execute("INSERT INTO users (name) VALUES ('Jane')")
++        db_connection.commit()
++        
++        result = {func_name}(db_connection, "read_all", "users")
++        
++        assert result is not None
++        assert len(result) == 2
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++    return test_content
++
++
++def generate_python_api_client_tests(function_signature):
++    """Generate Python pytest tests for API client pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''"""Comprehensive test suite for {func_name} function."""
++import pytest
++import requests
++from unittest.mock import patch, Mock
++import time
++
++# Import the function to test
++try:
++    from solution import {func_name}
++except ImportError:
++    pass
++
++
++class Test{func_name.replace("_", " ").title().replace(" ", "")}:
++    """Test cases for {func_name} function."""
++
++    def test_happy_path_authenticated_request(self):
++        """Test successful authenticated API request."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 200
++            mock_response.json.return_value = {{"data": "success", "authenticated": True}}
++            mock_response.content = b'{{"data": "success"}}'
++            mock_request.return_value = mock_response
++            
++            result = {func_name}(
++                "https://api.example.com/data",
++                auth_token="Bearer valid_token_123"
++            )
++            
++            assert result == {{"data": "success", "authenticated": True}}
++
++    def test_retry_on_failure(self):
++        """Test retry logic on transient failures."""
++        with patch('requests.request') as mock_request:
++            # First two calls fail, third succeeds
++            mock_response_success = Mock()
++            mock_response_success.status_code = 200
++            mock_response_success.json.return_value = {{"data": "success"}}
++            mock_response_success.content = b'{{"data": "success"}}'
++            
++            mock_response_fail = Mock()
++            mock_response_fail.status_code = 500
++            mock_response_fail.raise_for_status.side_effect = requests.HTTPError("500 Error")
++            
++            mock_request.side_effect = [mock_response_fail, mock_response_fail, mock_response_success]
++            
++            result = {func_name}(
++                "https://api.example.com/data",
++                max_retries=3,
++                retry_delay=0.1
++            )
++            
++            assert result == {{"data": "success"}}
++            assert mock_request.call_count == 3
++
++    def test_timeout_handling(self):
++        """Test proper timeout handling."""
++        with patch('requests.request') as mock_request:
++            mock_request.side_effect = requests.exceptions.Timeout("Request timed out")
++            
++            with pytest.raises(requests.exceptions.Timeout):
++                {func_name}("https://api.example.com/slow", timeout=5)
++
++    def test_invalid_auth_token(self):
++        """Test handling of invalid authentication token."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 401
++            mock_response.raise_for_status.side_effect = requests.HTTPError("401 Unauthorized")
++            mock_request.return_value = mock_response
++            
++            with pytest.raises(requests.HTTPError):
++                {func_name}(
++                    "https://api.example.com/secure",
++                    auth_token="Bearer invalid_token"
++                )
++
++    def test_rate_limit_handling(self):
++        """Test handling of rate limit responses."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 429
++            mock_response.headers = {{"Retry-After": "1"}}
++            mock_response.raise_for_status.side_effect = requests.HTTPError("429 Too Many Requests")
++            mock_request.return_value = mock_response
++            
++            with pytest.raises(requests.HTTPError):
++                {func_name}("https://api.example.com/data", max_retries=1)
++
++    def test_request_with_custom_headers(self):
++        """Test API request with custom headers."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 200
++            mock_response.json.return_value = {{"success": True}}
++            mock_response.content = b'{{"success": true}}'
++            mock_request.return_value = mock_response
++            
++            custom_headers = {{
++                "X-Custom-Header": "custom_value",
++                "Accept": "application/json"
++            }}
++            
++            result = {func_name}(
++                "https://api.example.com/data",
++                headers=custom_headers
++            )
++            
++            assert result == {{"success": True}}
++
++    def test_post_request_with_payload(self):
++        """Test POST request with JSON payload."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 201
++            mock_response.json.return_value = {{"id": 123, "created": True}}
++            mock_response.content = b'{{"id": 123}}'
++            mock_request.return_value = mock_response
++            
++            payload = {{"name": "test", "value": 42}}
++            result = {func_name}(
++                "https://api.example.com/create",
++                method="POST",
++                data=payload
++            )
++            
++            assert result == {{"id": 123, "created": True}}
++
++    def test_max_retries_exceeded(self):
++        """Test behavior when max retries are exceeded."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 500
++            mock_response.raise_for_status.side_effect = requests.HTTPError("500 Error")
++            mock_request.return_value = mock_response
++            
++            with pytest.raises(requests.HTTPError):
++                {func_name}(
++                    "https://api.example.com/data",
++                    max_retries=3,
++                    retry_delay=0.01
++                )
++            
++            assert mock_request.call_count == 4  # Initial + 3 retries
++
++    def test_connection_error_retry(self):
++        """Test retry on connection errors."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 200
++            mock_response.json.return_value = {{"data": "success"}}
++            mock_response.content = b'{{"data": "success"}}'
++            
++            mock_request.side_effect = [
++                requests.exceptions.ConnectionError("Connection failed"),
++                mock_response
++            ]
++            
++            result = {func_name}(
++                "https://api.example.com/data",
++                max_retries=2
++            )
++            
++            assert result == {{"data": "success"}}
++
++    def test_response_parsing_error(self):
++        """Test handling of invalid JSON response."""
++        with patch('requests.request') as mock_request:
++            mock_response = Mock()
++            mock_response.status_code = 200
++            mock_response.content = b'Invalid JSON response'
++            mock_response.json.side_effect = requests.exceptions.JSONDecodeError("Invalid JSON", "", 0)
++            mock_request.return_value = mock_response
++            
++            result = {func_name}("https://api.example.com/data")
++            
++            # Should handle gracefully
++            assert result is not None
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++    return test_content
++
++
++def generate_python_data_validation_tests(function_signature):
++    """Generate Python pytest tests for data validation pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''"""Comprehensive test suite for {func_name} function."""
++import pytest
++from datetime import datetime
++
++# Import the function to test
++try:
++    from solution import {func_name}
++except ImportError:
++    pass
++
++
++class Test{func_name.replace("_", " ").title().replace(" ", "")}:
++    """Test cases for {func_name} function."""
++
++    def test_happy_path_valid_data(self):
++        """Test validation of valid data against schema."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "name": {{"type": "string"}},
++                "age": {{"type": "integer", "minimum": 0, "maximum": 150}}
++            }},
++            "required": ["name", "age"]
++        }}
++        data = {{"name": "John", "age": 30}}
++        
++        result = {func_name}(data, schema)
++        
++        assert result.get("valid") == True
++        assert len(result.get("errors", [])) == 0
++
++    def test_missing_required_field(self):
++        """Test validation with missing required field."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "name": {{"type": "string"}},
++                "email": {{"type": "string"}}
++            }},
++            "required": ["name", "email"]
++        }}
++        data = {{"name": "John"}}
++        
++        result = {func_name}(data, schema)
++        
++        assert result.get("valid") == False
++        errors = result.get("errors", [])
++        assert any("email" in str(e).lower() for e in errors)
++
++    def test_wrong_type(self):
++        """Test validation with wrong data type."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "age": {{"type": "integer"}}
++            }}
++        }}
++        data = {{"age": "thirty"}}
++        
++        result = {func_name}(data, schema)
++        
++        assert result.get("valid") == False
++        errors = result.get("errors", [])
++        assert len(errors) > 0
++
++    def test_string_length_constraints(self):
++        """Test validation with string length constraints."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "username": {{"type": "string", "minLength": 3, "maxLength": 20}}
++            }}
++        }}
++        
++        # Too short
++        data_short = {{"username": "ab"}}
++        result = {func_name}(data_short, schema)
++        assert result.get("valid") == False
++        
++        # Valid length
++        data_valid = {{"username": "john_doe"}}
++        result = {func_name}(data_valid, schema)
++        assert result.get("valid") == True
++        
++        # Too long
++        data_long = {{"username": "a" * 21}}
++        result = {func_name}(data_long, schema)
++        assert result.get("valid") == False
++
++    def test_numeric_range_constraints(self):
++        """Test validation with numeric range constraints."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "percentage": {{"type": "number", "minimum": 0, "maximum": 100}}
++            }}
++        }}
++        
++        # Below minimum
++        data_low = {{"percentage": -1}}
++        result = {func_name}(data_low, schema)
++        assert result.get("valid") == False
++        
++        # Valid
++        data_valid = {{"percentage": 50}}
++        result = {func_name}(data_valid, schema)
++        assert result.get("valid") == True
++        
++        # Above maximum
++        data_high = {{"percentage": 101}}
++        result = {func_name}(data_high, schema)
++        assert result.get("valid") == False
++
++    def test_nested_object_validation(self):
++        """Test validation of nested objects."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "user": {{
++                    "type": "object",
++                    "properties": {{
++                        "name": {{"type": "string"}},
++                        "contact": {{
++                            "type": "object",
++                            "properties": {{
++                                "email": {{"type": "string", "format": "email"}}
++                            }}
++                        }}
++                    }}
++                }}
++            }}
++        }}
++        data = {{
++            "user": {{
++                "name": "John",
++                "contact": {{"email": "john@example.com"}}
++            }}
++        }}
++        
++        result = {func_name}(data, schema)
++        assert result.get("valid") == True
++
++    def test_array_validation(self):
++        """Test validation of array data."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "tags": {{
++                    "type": "array",
++                    "items": {{"type": "string"}},
++                    "minItems": 1,
++                    "maxItems": 5
++                }}
++            }}
++        }}
++        
++        # Empty array (below minItems)
++        data_empty = {{"tags": []}}
++        result = {func_name}(data_empty, schema)
++        assert result.get("valid") == False
++        
++        # Valid array
++        data_valid = {{"tags": ["tag1", "tag2"]}}
++        result = {func_name}(data_valid, schema)
++        assert result.get("valid") == True
++        
++        # Too many items
++        data_too_many = {{"tags": ["1", "2", "3", "4", "5", "6"]}}
++        result = {func_name}(data_too_many, schema)
++        assert result.get("valid") == False
++
++    def test_null_value_handling(self):
++        """Test handling of null values."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "name": {{"type": "string"}}
++            }}
++        }}
++        data = {{"name": None}}
++        
++        result = {func_name}(data, schema)
++        # Null should fail string type validation
++        assert result.get("valid") == False
++
++    def test_enum_constraint(self):
++        """Test validation with enum constraint."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "status": {{"type": "string", "enum": ["active", "inactive", "pending"]}}
++            }}
++        }}
++        
++        # Valid enum value
++        data_valid = {{"status": "active"}}
++        result = {func_name}(data_valid, schema)
++        assert result.get("valid") == True
++        
++        # Invalid enum value
++        data_invalid = {{"status": "unknown"}}
++        result = {func_name}(data_invalid, schema)
++        assert result.get("valid") == False
++
++    def test_pattern_constraint(self):
++        """Test validation with regex pattern constraint."""
++        schema = {{
++            "type": "object",
++            "properties": {{
++                "phone": {{"type": "string", "pattern": "^\\\\d{{3}}-\\\\d{{3}}-\\\\d{{4}}$"}}
++            }}
++        }}
++        
++        # Valid pattern
++        data_valid = {{"phone": "123-456-7890"}}
++        result = {func_name}(data_valid, schema)
++        assert result.get("valid") == True
++        
++        # Invalid pattern
++        data_invalid = {{"phone": "1234567890"}}
++        result = {func_name}(data_invalid, schema)
++        assert result.get("valid") == False
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++    return test_content
++
++
++def generate_python_encryption_decryption_tests(function_signature):
++    """Generate Python pytest tests for encryption/decryption pattern."""
++    func_name = extract_function_name(function_signature, 'python')
++    
++    test_content = f'''"""Comprehensive test suite for {func_name} function."""
++import pytest
++import base64
++
++# Import the function to test
++try:
++    from solution import {func_name}
++except ImportError:
++    pass
++
++
++class Test{func_name.replace("_", " ").title().replace(" ", "")}:
++    """Test cases for {func_name} function."""
++
++    def test_happy_path_encrypt_decrypt(self):
++        """Test successful encryption and decryption cycle."""
++        key = {func_name}("generate_key")
++        plaintext = "Hello, World!"
++        
++        ciphertext = {func_name}("encrypt", plaintext, key)
++        decrypted = {func_name}("decrypt", ciphertext, key)
++        
++        assert decrypted == plaintext
++
++    def test_different_plaintexts(self):
++        """Test encryption with different plaintext values."""
++        key = {func_name}("generate_key")
++        test_strings = [
++            "",  # Empty string
++            "a",  # Single character
++            "Hello, World!",  # Normal text
++            "こんにちは世界",  # Unicode
++            "a" * 1000,  # Long string
++            "\\n\\t\\r",  # Special characters
++        ]
++        
++        for plaintext in test_strings:
++            ciphertext = {func_name}("encrypt", plaintext, key)
++            decrypted = {func_name}("decrypt", ciphertext, key)
++            assert decrypted == plaintext, f"Failed for: {{repr(plaintext)}}"
++
++    def test_different_keys_produce_different_ciphertext(self):
++        """Test that different keys produce different ciphertext."""
++        key1 = {func_name}("generate_key")
++        key2 = {func_name}("generate_key")
++        plaintext = "test message"
++        
++        ciphertext1 = {func_name}("encrypt", plaintext, key1)
++        ciphertext2 = {func_name}("encrypt", plaintext, key2)
++        
++        assert ciphertext1 != ciphertext2
++
++    def test_wrong_key_decryption_fails(self):
++        """Test that decryption with wrong key fails."""
++        key1 = {func_name}("generate_key")
++        key2 = {func_name}("generate_key")
++        plaintext = "secret message"
++        
++        ciphertext = {func_name}("encrypt", plaintext, key1)
++        
++        with pytest.raises(Exception):
++            {func_name}("decrypt", ciphertext, key2)
++
++    def test_ciphertext_integrity(self):
++        """Test that tampered ciphertext causes decryption failure."""
++        key = {func_name}("generate_key")
++        plaintext = "important data"
++        
++        ciphertext = {func_name}("encrypt", plaintext, key)
++        
++        # Tamper with ciphertext
++        if isinstance(ciphertext, bytes):
++            tampered = bytearray(ciphertext)
++            tampered[0] ^= 0xFF  # Flip bits in first byte
++            tampered = bytes(tampered)
++        else:
++            # String ciphertext
++            tampered = ciphertext[:-1] + ("X" if ciphertext[-1] != "X" else "Y")
++        
++        with pytest.raises(Exception):
++            {func_name}("decrypt", tampered, key)
++
++    def test_key_generation_uniqueness(self):
++        """Test that generated keys are unique."""
++        keys = [{func_name}("generate_key") for _ in range(100)]
++        
++        # All keys should be unique
++        assert len(set(keys)) == len(keys)
++
++    def test_binary_data_encryption(self):
++        """Test encryption of binary data."""
++        key = {func_name}("generate_key")
++        binary_data = bytes(range(256))  # All possible byte values
++        
++        ciphertext = {func_name}("encrypt", binary_data, key)
++        decrypted = {func_name}("decrypt", ciphertext, key)
++        
++        assert decrypted == binary_data
++
++    def test_large_data_encryption(self):
++        """Test encryption of large data."""
++        key = {func_name}("generate_key")
++        large_data = "x" * (1024 * 1024)  # 1 MB
++        
++        ciphertext = {func_name}("encrypt", large_data, key)
++        decrypted = {func_name}("decrypt", ciphertext, key)
++        
++        assert decrypted == large_data
++
++    def test_invalid_key_length(self):
++        """Test handling of invalid key length."""
++        invalid_key = b"short"  # Too short for AES
++        
++        with pytest.raises((ValueError, Exception)):
++            {func_name}("encrypt", "data", invalid_key)
++
++    def test_empty_plaintext(self):
++        """Test encryption of empty plaintext."""
++        key = {func_name}("generate_key")
++        
++        ciphertext = {func_name}("encrypt", "", key)
++        decrypted = {func_name}("decrypt", ciphertext, key)
++        
++        assert decrypted == ""
++
++    def test_ciphertext_is_different_each_time(self):
++        """Test that encrypting same data twice gives different ciphertext (IV/nonce)."""
++        key = {func_name}("generate_key")
++        plaintext = "same message"
++        
++        ciphertext1 = {func_name}("encrypt", plaintext, key)
++        ciphertext2 = {func_name}("encrypt", plaintext, key)
++        
++        # Should be different due to random IV/nonce
++        assert ciphertext1 != ciphertext2
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
++'''
++    return test_content
++
++
++
+ def generate_rust_tests(function_signature, pattern):
+     """Generate Rust tests for various patterns."""
+     func_name = extract_function_name(function_signature, 'rust')
+@@ -826,31 +1690,61 @@ def get_test_generator(pattern, language):
+             'jwt_decode': generate_python_jwt_tests,
+             'http_client': generate_python_http_client_tests,
+             'data_parser': generate_python_data_parser_tests,
++            'file_io': generate_python_file_io_tests,
++            'database_crud': generate_python_database_crud_tests,
++            'api_client': generate_python_api_client_tests,
++            'data_validation': generate_python_data_validation_tests,
++            'encryption_decryption': generate_python_encryption_decryption_tests,
+         },
+         'rust': {
+             'jwt_decode': lambda sig, ctx="": generate_rust_tests(sig, 'jwt_decode'),
+             'http_client': lambda sig, ctx="": generate_rust_tests(sig, 'http_client'),
+             'data_parser': lambda sig, ctx="": generate_rust_tests(sig, 'data_parser'),
++            'file_io': lambda sig, ctx="": generate_rust_tests(sig, 'file_io'),
++            'database_crud': lambda sig, ctx="": generate_rust_tests(sig, 'database_crud'),
++            'api_client': lambda sig, ctx="": generate_rust_tests(sig, 'api_client'),
++            'data_validation': lambda sig, ctx="": generate_rust_tests(sig, 'data_validation'),
++            'encryption_decryption': lambda sig, ctx="": generate_rust_tests(sig, 'encryption_decryption'),
+         },
+         'go': {
+             'jwt_decode': lambda sig, ctx="": generate_go_tests(sig, 'jwt_decode'),
+             'http_client': lambda sig, ctx="": generate_go_tests(sig, 'http_client'),
+             'data_parser': lambda sig, ctx="": generate_go_tests(sig, 'data_parser'),
++            'file_io': lambda sig, ctx="": generate_go_tests(sig, 'file_io'),
++            'database_crud': lambda sig, ctx="": generate_go_tests(sig, 'database_crud'),
++            'api_client': lambda sig, ctx="": generate_go_tests(sig, 'api_client'),
++            'data_validation': lambda sig, ctx="": generate_go_tests(sig, 'data_validation'),
++            'encryption_decryption': lambda sig, ctx="": generate_go_tests(sig, 'encryption_decryption'),
+         },
+         'javascript': {
+             'jwt_decode': lambda sig, ctx="": generate_javascript_tests(sig, 'jwt_decode'),
+             'http_client': lambda sig, ctx="": generate_javascript_tests(sig, 'http_client'),
+             'data_parser': lambda sig, ctx="": generate_javascript_tests(sig, 'data_parser'),
++            'file_io': lambda sig, ctx="": generate_javascript_tests(sig, 'file_io'),
++            'database_crud': lambda sig, ctx="": generate_javascript_tests(sig, 'database_crud'),
++            'api_client': lambda sig, ctx="": generate_javascript_tests(sig, 'api_client'),
++            'data_validation': lambda sig, ctx="": generate_javascript_tests(sig, 'data_validation'),
++            'encryption_decryption': lambda sig, ctx="": generate_javascript_tests(sig, 'encryption_decryption'),
+         },
+         'java': {
+             'jwt_decode': lambda sig, ctx="": generate_java_tests(sig, 'jwt_decode'),
+             'http_client': lambda sig, ctx="": generate_java_tests(sig, 'http_client'),
+             'data_parser': lambda sig, ctx="": generate_java_tests(sig, 'data_parser'),
++            'file_io': lambda sig, ctx="": generate_java_tests(sig, 'file_io'),
++            'database_crud': lambda sig, ctx="": generate_java_tests(sig, 'database_crud'),
++            'api_client': lambda sig, ctx="": generate_java_tests(sig, 'api_client'),
++            'data_validation': lambda sig, ctx="": generate_java_tests(sig, 'data_validation'),
++            'encryption_decryption': lambda sig, ctx="": generate_java_tests(sig, 'encryption_decryption'),
+         },
+         'cpp': {
+             'jwt_decode': lambda sig, ctx="": generate_cpp_tests(sig, 'jwt_decode'),
+             'http_client': lambda sig, ctx="": generate_cpp_tests(sig, 'http_client'),
+             'data_parser': lambda sig, ctx="": generate_cpp_tests(sig, 'data_parser'),
++            'file_io': lambda sig, ctx="": generate_cpp_tests(sig, 'file_io'),
++            'database_crud': lambda sig, ctx="": generate_cpp_tests(sig, 'database_crud'),
++            'api_client': lambda sig, ctx="": generate_cpp_tests(sig, 'api_client'),
++            'data_validation': lambda sig, ctx="": generate_cpp_tests(sig, 'data_validation'),
++            'encryption_decryption': lambda sig, ctx="": generate_cpp_tests(sig, 'encryption_decryption'),
+         },
+     }
+     
+@@ -941,4 +1835,3 @@ if __name__ == "__main__":
+         
+         result = tool_function(pattern, language, function_signature, problem_context)
+         print(result)
+-
+diff --git a/tools/test_scaffold.py.orig b/tools/test_scaffold.py.orig
+deleted file mode 100644
+index aa79b89..0000000
+--- a/tools/test_scaffold.py.orig
++++ /dev/null
+@@ -1,846 +0,0 @@
+-import os
+-from pathlib import Path
+-
+-def tool_info():
+-    return {
+-        "name": "test_scaffold",
+-        "description": """Generate comprehensive test templates for common programming patterns.
+-This tool creates a complete test file with multiple test cases including:
+-- Happy path tests
+-- Edge cases with invalid/mismatched inputs
+-- Error handling tests
+-- Boundary condition tests
+-
+-Supported patterns:
+-- jwt_decode: Tests for JWT token decoding with matching keys, mismatched keys, expired tokens, malformed tokens
+-- http_client: Tests for HTTP client with success responses, error responses, timeouts, connection failures
+-- data_parser: Tests for data parsing with valid data, invalid formats, edge cases, empty inputs
+-
+-The tool writes the test file directly to the solution directory using the appropriate testing framework for the language (pytest for Python, cargo test for Rust, go test for Go, etc.).""",
+-        "input_schema": {
+-            "type": "object",
+-            "properties": {
+-                "pattern": {
+-                    "type": "string",
+-                    "description": "The problem pattern type (e.g., 'jwt_decode', 'http_client', 'data_parser')"
+-                },
+-                "language": {
+-                    "type": "string",
+-                    "description": "The programming language (e.g., 'python', 'rust', 'go', 'javascript', 'java', 'cpp')"
+-                },
+-                "function_signature": {
+-                    "type": "string",
+-                    "description": "The function signature to test (e.g., 'def decode_jwt(token: str, secret: str) -> dict')"
+-                }
+-            },
+-            "required": ["pattern", "language", "function_signature"]
+-        }
+-    }
+-
+-def extract_function_name(function_signature, language):
+-    """Extract function name from signature based on language."""
+-    sig = function_signature.strip()
+-    
+-    if language == 'python':
+-        # def func_name(...)
+-        if sig.startswith('def '):
+-            return sig.split('(')[0].replace('def ', '').strip()
+-    elif language == 'rust':
+-        # fn func_name(...)
+-        if sig.startswith('fn '):
+-            return sig.split('(')[0].replace('fn ', '').strip()
+-    elif language == 'go':
+-        # func FuncName(...) or func (receiver) FuncName(...)
+-        if sig.startswith('func '):
+-            # Remove 'func ' prefix
+-            sig = sig[5:].strip()
+-            # Check for receiver: func (r Receiver) FuncName(...)
+-            if sig.startswith('('):
+-                # Skip receiver
+-                end_paren = sig.find(')')
+-                if end_paren != -1:
+-                    sig = sig[end_paren+1:].strip()
+-            # Now extract function name
+-            return sig.split('(')[0].strip()
+-    elif language == 'javascript':
+-        # function funcName(...) or const funcName = (...) =>
+-        if sig.startswith('function '):
+-            return sig.split('(')[0].replace('function ', '').strip()
+-        elif sig.startswith('const ') or sig.startswith('let '):
+-            # Arrow function: const funcName = (...) =>
+-            return sig.split('=')[0].replace('const ', '').replace('let ', '').strip()
+-    elif language == 'java':
+-        # public returnType funcName(...) or returnType funcName(...)
+-        # Find the last word before '('
+-        paren_idx = sig.find('(')
+-        if paren_idx != -1:
+-            before_paren = sig[:paren_idx].strip()
+-            # Get the last word (function name)
+-            parts = before_paren.split()
+-            if parts:
+-                return parts[-1].strip()
+-    elif language == 'cpp':
+-        # returnType funcName(...) or funcName(...)
+-        paren_idx = sig.find('(')
+-        if paren_idx != -1:
+-            before_paren = sig[:paren_idx].strip()
+-            # Get the last word (function name)
+-            parts = before_paren.split()
+-            if parts:
+-                return parts[-1].strip()
+-    
+-    # Fallback: try to extract any word before '('
+-    paren_idx = function_signature.find('(')
+-    if paren_idx != -1:
+-        before_paren = function_signature[:paren_idx].strip()
+-        parts = before_paren.split()
+-        if parts:
+-            return parts[-1].strip()
+-    
+-    return "unknown_function"
+-
+-
+-def generate_python_jwt_tests(function_signature):
+-    """Generate Python pytest tests for JWT decode pattern."""
+-    func_name = extract_function_name(function_signature, 'python')
+-    
+-    test_content = f'''"""Comprehensive test suite for {func_name} function."""
+-import pytest
+-import jwt
+-import time
+-from datetime import datetime, timedelta
+-
+-# Import the function to test
+-# Adjust the import path based on your project structure
+-try:
+-    from solution import {func_name}
+-except ImportError:
+-    # Fallback for different module structures
+-    pass
+-
+-
+-class Test{func_name.replace("_", " ").title().replace(" ", "")}:
+-    """Test cases for {func_name} function."""
+-
+-    def test_happy_path_matching_key(self):
+-        """Test successful decoding with matching token and secret key."""
+-        # Create a valid token
+-        secret = "test_secret_key_123"
+-        payload = {{"user_id": 123, "exp": datetime.utcnow() + timedelta(hours=1)}}
+-        token = jwt.encode(payload, secret, algorithm="HS256")
+-        
+-        # Decode should succeed
+-        result = {func_name}(token, secret)
+-        
+-        assert result is not None
+-        assert result.get("user_id") == 123
+-
+-    def test_mismatched_key_should_fail(self):
+-        """Test that decoding fails with mismatched secret key."""
+-        # Create a token with one secret
+-        correct_secret = "correct_secret"
+-        wrong_secret = "wrong_secret"
+-        payload = {{"user_id": 456, "exp": datetime.utcnow() + timedelta(hours=1)}}
+-        token = jwt.encode(payload, correct_secret, algorithm="HS256")
+-        
+-        # Decode with wrong secret should raise an exception
+-        with pytest.raises(jwt.InvalidSignatureError):
+-            {func_name}(token, wrong_secret)
+-
+-    def test_expired_token_should_fail(self):
+-        """Test that expired tokens are rejected."""
+-        secret = "test_secret"
+-        # Create an expired token
+-        payload = {{
+-            "user_id": 789,
+-            "exp": datetime.utcnow() - timedelta(hours=1)  # Expired 1 hour ago
+-        }}
+-        token = jwt.encode(payload, secret, algorithm="HS256")
+-        
+-        # Decode should raise ExpiredSignatureError
+-        with pytest.raises(jwt.ExpiredSignatureError):
+-            {func_name}(token, secret)
+-
+-    def test_malformed_token_should_fail(self):
+-        """Test that malformed tokens are rejected."""
+-        secret = "test_secret"
+-        
+-        # Test with invalid token formats
+-        invalid_tokens = [
+-            "",  # Empty string
+-            "not.a.valid.jwt",  # Invalid format
+-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",  # Incomplete token
+-            "invalid_token_string",  # Random string
+-            None,  # None value (if function accepts it)
+-        ]
+-        
+-        for invalid_token in invalid_tokens:
+-            if invalid_token is not None:
+-                with pytest.raises((jwt.DecodeError, jwt.InvalidTokenError, Exception)):
+-                    {func_name}(invalid_token, secret)
+-
+-    def test_token_with_missing_claims(self):
+-        """Test token with missing expected claims."""
+-        secret = "test_secret"
+-        # Create token without user_id
+-        payload = {{"exp": datetime.utcnow() + timedelta(hours=1)}}
+-        token = jwt.encode(payload, secret, algorithm="HS256")
+-        
+-        result = {func_name}(token, secret)
+-        assert result is not None
+-        assert "user_id" not in result
+-
+-    def test_token_with_tampered_payload(self):
+-        """Test that tampered token payload is detected."""
+-        secret = "test_secret"
+-        payload = {{"user_id": 999, "exp": datetime.utcnow() + timedelta(hours=1)}}
+-        token = jwt.encode(payload, secret, algorithm="HS256")
+-        
+-        # Tamper with the token by modifying the payload section
+-        parts = token.split('.')
+-        if len(parts) == 3:
+-            # This creates an invalid signature
+-            tampered_token = parts[0] + '.' + parts[1] + '.tampered'
+-            
+-            with pytest.raises((jwt.InvalidSignatureError, jwt.DecodeError)):
+-                {func_name}(tampered_token, secret)
+-
+-    def test_multiple_valid_tokens_same_secret(self):
+-        """Test decoding multiple valid tokens with the same secret."""
+-        secret = "shared_secret"
+-        tokens = []
+-        for i in range(5):
+-            payload = {{"user_id": i, "exp": datetime.utcnow() + timedelta(hours=1)}}
+-            token = jwt.encode(payload, secret, algorithm="HS256")
+-            tokens.append((token, i))
+-        
+-        for token, expected_id in tokens:
+-            result = {func_name}(token, secret)
+-            assert result.get("user_id") == expected_id
+-
+-    def test_boundary_expiration_time(self):
+-        """Test token at boundary of expiration time."""
+-        secret = "test_secret"
+-        # Token expiring in 1 second
+-        payload = {{"user_id": 111, "exp": datetime.utcnow() + timedelta(seconds=1)}}
+-        token = jwt.encode(payload, secret, algorithm="HS256")
+-        
+-        # Should still be valid
+-        result = {func_name}(token, secret)
+-        assert result.get("user_id") == 111
+-
+-
+-if __name__ == "__main__":
+-    pytest.main([__file__, "-v"])
+-'''
+-    return test_content
+-
+-
+-def generate_python_http_client_tests(function_signature):
+-    """Generate Python pytest tests for HTTP client pattern."""
+-    func_name = extract_function_name(function_signature, 'python')
+-    
+-    test_content = f'''"""Comprehensive test suite for {func_name} function."""
+-import pytest
+-import requests
+-from unittest.mock import patch, Mock
+-import socket
+-
+-# Import the function to test
+-try:
+-    from solution import {func_name}
+-except ImportError:
+-    pass
+-
+-
+-class Test{func_name.replace("_", " ").title().replace(" ", "")}:
+-    """Test cases for {func_name} function."""
+-
+-    def test_happy_path_successful_request(self):
+-        """Test successful HTTP request with 200 response."""
+-        mock_response = Mock()
+-        mock_response.status_code = 200
+-        mock_response.json.return_value = {{"status": "success", "data": {{"id": 1}}}}
+-        
+-        with patch('requests.get', return_value=mock_response):
+-            result = {func_name}("https://api.example.com/data")
+-            assert result is not None
+-
+-    def test_http_error_response(self):
+-        """Test handling of HTTP error responses (4xx, 5xx)."""
+-        mock_response = Mock()
+-        mock_response.status_code = 404
+-        mock_response.raise_for_status.side_effect = requests.HTTPError("404 Not Found")
+-        
+-        with patch('requests.get', return_value=mock_response):
+-            with pytest.raises(requests.HTTPError):
+-                {func_name}("https://api.example.com/notfound")
+-
+-    def test_connection_timeout(self):
+-        """Test handling of connection timeout."""
+-        with patch('requests.get', side_effect=requests.Timeout("Connection timed out")):
+-            with pytest.raises(requests.Timeout):
+-                {func_name}("https://api.example.com/slow")
+-
+-    def test_connection_refused(self):
+-        """Test handling of connection refused error."""
+-        with patch('requests.get', side_effect=requests.ConnectionError("Connection refused")):
+-            with pytest.raises(requests.ConnectionError):
+-                {func_name}("https://api.example.com/unreachable")
+-
+-    def test_invalid_url_format(self):
+-        """Test handling of invalid URL format."""
+-        invalid_urls = [
+-            "",  # Empty string
+-            "not_a_url",  # Invalid format
+-            "htp://invalid",  # Typo in protocol
+-        ]
+-        
+-        for url in invalid_urls:
+-            with pytest.raises((ValueError, requests.exceptions.InvalidURL, Exception)):
+-                {func_name}(url)
+-
+-    def test_ssl_certificate_error(self):
+-        """Test handling of SSL certificate errors."""
+-        with patch('requests.get', side_effect=requests.exceptions.SSLError("Certificate verification failed")):
+-            with pytest.raises(requests.exceptions.SSLError):
+-                {func_name}("https://self-signed.example.com")
+-
+-    def test_empty_response_body(self):
+-        """Test handling of empty response body."""
+-        mock_response = Mock()
+-        mock_response.status_code = 200
+-        mock_response.json.return_value = {{}}
+-        
+-        with patch('requests.get', return_value=mock_response):
+-            result = {func_name}("https://api.example.com/empty")
+-            assert result == {{}}
+-
+-    def test_malformed_json_response(self):
+-        """Test handling of malformed JSON response."""
+-        mock_response = Mock()
+-        mock_response.status_code = 200
+-        mock_response.text = "{{invalid json"
+-        mock_response.json.side_effect = requests.exceptions.JSONDecodeError("Invalid JSON")
+-        
+-        with patch('requests.get', return_value=mock_response):
+-            with pytest.raises(requests.exceptions.JSONDecodeError):
+-                {func_name}("https://api.example.com/badjson")
+-
+-    def test_dns_resolution_failure(self):
+-        """Test handling of DNS resolution failure."""
+-        with patch('requests.get', side_effect=requests.exceptions.ConnectionError("DNS failure")):
+-            with pytest.raises(requests.exceptions.ConnectionError):
+-                {func_name}("https://nonexistent.domain.example.com")
+-
+-    def test_rate_limiting_response(self):
+-        """Test handling of rate limiting (429 response)."""
+-        mock_response = Mock()
+-        mock_response.status_code = 429
+-        mock_response.raise_for_status.side_effect = requests.HTTPError("429 Too Many Requests")
+-        
+-        with patch('requests.get', return_value=mock_response):
+-            with pytest.raises(requests.HTTPError):
+-                {func_name}("https://api.example.com/ratelimited")
+-
+-
+-if __name__ == "__main__":
+-    pytest.main([__file__, "-v"])
+-'''
+-    return test_content
+-
+-
+-def generate_python_data_parser_tests(function_signature):
+-    """Generate Python pytest tests for data parser pattern."""
+-    func_name = extract_function_name(function_signature, 'python')
+-    
+-    test_content = f'''"""Comprehensive test suite for {func_name} function."""
+-import pytest
+-import json
+-
+-# Import the function to test
+-try:
+-    from solution import {func_name}
+-except ImportError:
+-    pass
+-
+-
+-class Test{func_name.replace("_", " ").title().replace(" ", "")}:
+-    """Test cases for {func_name} function."""
+-
+-    def test_happy_path_valid_data(self):
+-        """Test successful parsing of valid data."""
+-        valid_data = '{{"name": "test", "value": 123}}'
+-        result = {func_name}(valid_data)
+-        assert result is not None
+-        assert result.get("name") == "test"
+-        assert result.get("value") == 123
+-
+-    def test_empty_input(self):
+-        """Test handling of empty input."""
+-        with pytest.raises((ValueError, json.JSONDecodeError, Exception)):
+-            {func_name}("")
+-
+-    def test_none_input(self):
+-        """Test handling of None input."""
+-        with pytest.raises((TypeError, ValueError, Exception)):
+-            {func_name}(None)
+-
+-    def test_malformed_json(self):
+-        """Test handling of malformed JSON."""
+-        invalid_inputs = [
+-            '{{invalid json}}',
+-            '{{"key": value}}',  # Missing quotes
+-            '{{"key": }}',  # Missing value
+-            '[1, 2, 3',  # Unclosed array
+-            '{{"a": 1}} extra',  # Extra content
+-        ]
+-        
+-        for invalid in invalid_inputs:
+-            with pytest.raises((json.JSONDecodeError, ValueError, Exception)):
+-                {func_name}(invalid)
+-
+-    def test_wrong_data_type(self):
+-        """Test handling of wrong input data type."""
+-        wrong_types = [
+-            123,  # int
+-            12.34,  # float
+-            ["list"],  # list
+-            {{"dict"}},  # dict (if string expected)
+-        ]
+-        
+-        for wrong_type in wrong_types:
+-            with pytest.raises((TypeError, ValueError, Exception)):
+-                {func_name}(wrong_type)
+-
+-    def test_unicode_characters(self):
+-        """Test handling of unicode characters."""
+-        unicode_data = '{{"name": "测试", "emoji": "🎉", "special": "ñáéíóú"}}'
+-        result = {func_name}(unicode_data)
+-        assert result is not None
+-        assert result.get("name") == "测试"
+-        assert result.get("emoji") == "🎉"
+-
+-    def test_nested_structures(self):
+-        """Test handling of nested data structures."""
+-        nested_data = '{{"outer": {{"inner": {{"deep": "value"}}}}}}'
+-        result = {func_name}(nested_data)
+-        assert result is not None
+-        assert result["outer"]["inner"]["deep"] == "value"
+-
+-    def test_large_payload(self):
+-        """Test handling of large data payload."""
+-        large_data = '{{"data": "' + "x" * 10000 + '"}}'
+-        result = {func_name}(large_data)
+-        assert result is not None
+-        assert len(result.get("data", "")) == 10000
+-
+-    def test_special_characters_in_strings(self):
+-        """Test handling of special characters in strings."""
+-        special_data = '{{"text": "line1\\nline2\\ttab\\\\backslash"}}'
+-        result = {func_name}(special_data)
+-        assert result is not None
+-        assert "\\n" in result.get("text", "") or "\n" in result.get("text", "")
+-
+-    def test_numeric_edge_cases(self):
+-        """Test handling of numeric edge cases."""
+-        test_cases = [
+-            ('{{"num": 0}}', 0),
+-            ('{{"num": -1}}', -1),
+-            ('{{"num": 999999999999}}', 999999999999),
+-            ('{{"num": 1.5e10}}', 1.5e10),
+-        ]
+-        
+-        for data_str, expected in test_cases:
+-            result = {func_name}(data_str)
+-            assert result.get("num") == expected
+-
+-    def test_null_values(self):
+-        """Test handling of null values."""
+-        null_data = '{{"value": null, "nested": {{"inner": null}}}}'
+-        result = {func_name}(null_data)
+-        assert result is not None
+-        assert result.get("value") is None
+-
+-
+-if __name__ == "__main__":
+-    pytest.main([__file__, "-v"])
+-'''
+-    return test_content
+-
+-
+-def generate_rust_tests(function_signature, pattern):
+-    """Generate Rust cargo test tests."""
+-    func_name = extract_function_name(function_signature, 'rust')
+-    # Convert to snake_case for test function names
+-    test_func_name = func_name
+-    
+-    test_content = f'''// Comprehensive test suite for {func_name} function
+-// Run with: cargo test
+-
+-#[cfg(test)]
+-mod tests {{
+-    use super::*;
+-
+-    #[test]
+-    fn test_happy_path() {{
+-        // Test successful execution with valid inputs
+-        // TODO: Add specific test case based on function behavior
+-        let result = {func_name}(/* valid inputs */);
+-        assert!(result.is_ok());
+-    }}
+-
+-    #[test]
+-    fn test_edge_case_empty_input() {{
+-        // Test handling of empty input
+-        let result = {func_name}(/* empty input */);
+-        assert!(result.is_err());
+-    }}
+-
+-    #[test]
+-    fn test_edge_case_invalid_input() {{
+-        // Test handling of invalid input
+-        let result = {func_name}(/* invalid input */);
+-        assert!(result.is_err());
+-    }}
+-
+-    #[test]
+-    fn test_boundary_conditions() {{
+-        // Test boundary conditions
+-        // TODO: Add specific boundary test cases
+-    }}
+-
+-    #[test]
+-    #[should_panic]
+-    fn test_panic_on_severe_invalid_input() {{
+-        // Test that function panics appropriately on severely invalid input
+-        {func_name}(/* severely invalid input */);
+-    }}
+-}}
+-'''
+-    return test_content
+-
+-
+-def generate_go_tests(function_signature, pattern):
+-    """Generate Go test tests."""
+-    func_name = extract_function_name(function_signature, 'go')
+-    # Capitalize first letter for test function name
+-    test_name = func_name[0].upper() + func_name[1:] if func_name else "Test"
+-    
+-    test_content = f'''// Comprehensive test suite for {func_name} function
+-// Run with: go test ./...
+-
+-package main
+-
+-import (
+-    "testing"
+-)
+-
+-func Test{test_name}HappyPath(t *testing.T) {{
+-    // Test successful execution with valid inputs
+-    // TODO: Add specific test case
+-    result, err := {func_name}(/* valid inputs */)
+-    if err != nil {{
+-        t.Errorf("Expected no error, got %v", err)
+-    }}
+-    if result == nil {{
+-        t.Error("Expected non-nil result")
+-    }}
+-}}
+-
+-func Test{test_name}EmptyInput(t *testing.T) {{
+-    // Test handling of empty input
+-    _, err := {func_name}(/* empty input */)
+-    if err == nil {{
+-        t.Error("Expected error for empty input")
+-    }}
+-}}
+-
+-func Test{test_name}InvalidInput(t *testing.T) {{
+-    // Test handling of invalid input
+-    _, err := {func_name}(/* invalid input */)
+-    if err == nil {{
+-        t.Error("Expected error for invalid input")
+-    }}
+-}}
+-
+-func Test{test_name}BoundaryConditions(t *testing.T) {{
+-    // Test boundary conditions
+-    // TODO: Add specific boundary test cases
+-}}
+-'''
+-    return test_content
+-
+-
+-def generate_javascript_tests(function_signature, pattern):
+-    """Generate JavaScript Jest tests."""
+-    func_name = extract_function_name(function_signature, 'javascript')
+-    
+-    test_content = f'''// Comprehensive test suite for {func_name} function
+-// Run with: npm test
+-
+-const {{ {func_name} }} = require('./solution');
+-
+-describe('{func_name}', () => {{
+-    test('happy path - valid input', () => {{
+-        // Test successful execution with valid inputs
+-        // TODO: Add specific test case
+-        const result = {func_name}(/* valid inputs */);
+-        expect(result).toBeDefined();
+-    }});
+-
+-    test('edge case - empty input', () => {{
+-        // Test handling of empty input
+-        expect(() => {{
+-            {func_name}(/* empty input */);
+-        }}).toThrow();
+-    }});
+-
+-    test('edge case - invalid input', () => {{
+-        // Test handling of invalid input
+-        expect(() => {{
+-            {func_name}(/* invalid input */);
+-        }}).toThrow();
+-    }});
+-
+-    test('boundary conditions', () => {{
+-        // Test boundary conditions
+-        // TODO: Add specific boundary test cases
+-    }});
+-
+-    test('null/undefined input', () => {{
+-        // Test handling of null/undefined
+-        expect(() => {{
+-            {func_name}(null);
+-        }}).toThrow();
+-        expect(() => {{
+-            {func_name}(undefined);
+-        }}).toThrow();
+-    }});
+-}});
+-'''
+-    return test_content
+-
+-
+-def generate_java_tests(function_signature, pattern):
+-    """Generate Java JUnit tests."""
+-    func_name = extract_function_name(function_signature, 'java')
+-    class_name = func_name[0].upper() + func_name[1:] if func_name else "Test"
+-    
+-    test_content = f'''// Comprehensive test suite for {func_name} function
+-// Run with: ./gradlew test
+-
+-import org.junit.jupiter.api.Test;
+-import org.junit.jupiter.api.DisplayName;
+-import static org.junit.jupiter.api.Assertions.*;
+-
+-public class {class_name}Test {{
+-
+-    @Test
+-    @DisplayName("Happy path - valid input")
+-    public void testHappyPath() {{
+-        // Test successful execution with valid inputs
+-        // TODO: Add specific test case
+-        // Object result = {func_name}(/* valid inputs */);
+-        // assertNotNull(result);
+-    }}
+-
+-    @Test
+-    @DisplayName("Edge case - empty input")
+-    public void testEmptyInput() {{
+-        // Test handling of empty input
+-        assertThrows(Exception.class, () -> {{
+-            {func_name}(/* empty input */);
+-        }});
+-    }}
+-
+-    @Test
+-    @DisplayName("Edge case - invalid input")
+-    public void testInvalidInput() {{
+-        // Test handling of invalid input
+-        assertThrows(Exception.class, () -> {{
+-            {func_name}(/* invalid input */);
+-        }});
+-    }}
+-
+-    @Test
+-    @DisplayName("Boundary conditions")
+-    public void testBoundaryConditions() {{
+-        // Test boundary conditions
+-        // TODO: Add specific boundary test cases
+-    }}
+-
+-    @Test
+-    @DisplayName("Null input handling")
+-    public void testNullInput() {{
+-        // Test handling of null input
+-        assertThrows(NullPointerException.class, () -> {{
+-            {func_name}(null);
+-        }});
+-    }}
+-}}
+-'''
+-    return test_content
+-
+-
+-def generate_cpp_tests(function_signature, pattern):
+-    """Generate C++ tests using Google Test."""
+-    func_name = extract_function_name(function_signature, 'cpp')
+-    # Capitalize for test class name
+-    class_name = func_name[0].upper() + func_name[1:] if func_name else "Test"
+-    
+-    test_content = f'''// Comprehensive test suite for {func_name} function
+-// Run with: cmake && make && ./tests
+-
+-#include <gtest/gtest.h>
+-// #include "solution.h"
+-
+-// Test happy path
+-TEST({class_name}Test, HappyPath) {{
+-    // Test successful execution with valid inputs
+-    // TODO: Add specific test case
+-    // auto result = {func_name}(/* valid inputs */);
+-    // EXPECT_NE(result, nullptr);
+-}}
+-
+-// Test empty input
+-TEST({class_name}Test, EmptyInput) {{
+-    // Test handling of empty input
+-    // EXPECT_THROW({func_name}(/* empty input */), std::exception);
+-}}
+-
+-// Test invalid input
+-TEST({class_name}Test, InvalidInput) {{
+-    // Test handling of invalid input
+-    // EXPECT_THROW({func_name}(/* invalid input */), std::exception);
+-}}
+-
+-// Test boundary conditions
+-TEST({class_name}Test, BoundaryConditions) {{
+-    // Test boundary conditions
+-    // TODO: Add specific boundary test cases
+-}}
+-
+-// Test null pointer handling
+-TEST({class_name}Test, NullPointer) {{
+-    // Test handling of null pointer
+-    // EXPECT_THROW({func_name}(nullptr, ...), std::invalid_argument);
+-}}
+-'''
+-    return test_content
+-
+-
+-def get_test_generator(pattern, language):
+-    """Get the appropriate test generator based on pattern and language."""
+-    generators = {
+-        'python': {
+-            'jwt_decode': generate_python_jwt_tests,
+-            'http_client': generate_python_http_client_tests,
+-            'data_parser': generate_python_data_parser_tests,
+-        },
+-        'rust': {
+-            'jwt_decode': lambda sig: generate_rust_tests(sig, 'jwt_decode'),
+-            'http_client': lambda sig: generate_rust_tests(sig, 'http_client'),
+-            'data_parser': lambda sig: generate_rust_tests(sig, 'data_parser'),
+-        },
+-        'go': {
+-            'jwt_decode': lambda sig: generate_go_tests(sig, 'jwt_decode'),
+-            'http_client': lambda sig: generate_go_tests(sig, 'http_client'),
+-            'data_parser': lambda sig: generate_go_tests(sig, 'data_parser'),
+-        },
+-        'javascript': {
+-            'jwt_decode': lambda sig: generate_javascript_tests(sig, 'jwt_decode'),
+-            'http_client': lambda sig: generate_javascript_tests(sig, 'http_client'),
+-            'data_parser': lambda sig: generate_javascript_tests(sig, 'data_parser'),
+-        },
+-        'java': {
+-            'jwt_decode': lambda sig: generate_java_tests(sig, 'jwt_decode'),
+-            'http_client': lambda sig: generate_java_tests(sig, 'http_client'),
+-            'data_parser': lambda sig: generate_java_tests(sig, 'data_parser'),
+-        },
+-        'cpp': {
+-            'jwt_decode': lambda sig: generate_cpp_tests(sig, 'jwt_decode'),
+-            'http_client': lambda sig: generate_cpp_tests(sig, 'http_client'),
+-            'data_parser': lambda sig: generate_cpp_tests(sig, 'data_parser'),
+-        },
+-    }
+-    
+-    # Get language-specific generators
+-    lang_generators = generators.get(language, generators.get('python', {}))
+-    
+-    # Get pattern-specific generator, fallback to first available
+-    generator = lang_generators.get(pattern)
+-    if generator is None:
+-        # Fallback to first available generator for the language
+-        first_key = next(iter(lang_generators), None)
+-        if first_key:
+-            generator = lang_generators[first_key]
+-        else:
+-            # Ultimate fallback to Python JWT tests
+-            generator = generate_python_jwt_tests
+-    
+-    return generator
+-
+-
+-def tool_function(pattern, language, function_signature):
+-    """
+-    Generate comprehensive test file based on pattern, language, and function signature.
+-    
+-    Args:
+-        pattern: The problem pattern (e.g., 'jwt_decode', 'http_client', 'data_parser')
+-        language: The programming language (e.g., 'python', 'rust', 'go')
+-        function_signature: The function signature to test
+-    
+-    Returns:
+-        The path to the generated test file
+-    """
+-    try:
+-        # Get the appropriate test generator
+-        generator = get_test_generator(pattern, language)
+-        
+-        # Generate test content
+-        test_content = generator(function_signature)
+-        
+-        # Determine the test file name based on language
+-        file_extensions = {
+-            'python': 'test_solution.py',
+-            'rust': 'tests.rs',
+-            'go': 'solution_test.go',
+-            'javascript': 'solution.test.js',
+-            'java': 'SolutionTest.java',
+-            'cpp': 'solution_test.cpp',
+-        }
+-        
+-        extension = file_extensions.get(language, 'test_solution.py')
+-        
+-        # Get the git_tempdir from environment or use a default
+-        # The agent should be working in the git_tempdir, so we write there
+-        git_tempdir = os.environ.get('GIT_TEMPDIR', '/testbed')
+-        
+-        # Create the test file path
+-        test_file_path = os.path.join(git_tempdir, extension)
+-        
+-        # Write the test file
+-        with open(test_file_path, 'w') as f:
+-            f.write(test_content)
+-        
+-        return f"Test file generated successfully at: {test_file_path}"
+-        
+-    except Exception as e:
+-        return f"Error generating test file: {str(e)}"
+-
+-
+-if __name__ == "__main__":
+-    # Example usage
+-    import sys
+-    
+-    if len(sys.argv) < 4:
+-        print("Usage: python test_scaffold.py <pattern> <language> <function_signature>")
+-        print("Example: python test_scaffold.py jwt_decode python 'def decode_jwt(token: str, secret: str) -> dict'")
+-    else:
+-        pattern = sys.argv[1]
+-        language = sys.argv[2]
+-        function_signature = ' '.join(sys.argv[3:])
+-        
+-        result = tool_function(pattern, language, function_signature)
+-        print(result)

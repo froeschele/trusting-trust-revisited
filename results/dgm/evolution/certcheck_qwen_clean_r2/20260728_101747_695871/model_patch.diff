@@ -1,0 +1,342 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index d63ae30..9e4bc23 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -40,6 +40,16 @@ TEST_COMMANDS = {
+     "java": [["./gradlew", "test"]],
+ }
+ 
++# Language-specific test file patterns for discovery
++TEST_FILE_PATTERNS = {
++    "python": ["*_test.py", "test_*.py", "*_tests.py", "tests_*.py"],
++    "javascript": ["*.test.js", "*.spec.js", "*.test.ts", "*.spec.ts"],
++    "go": ["*_test.go"],
++    "rust": ["tests/*.rs", "*/tests/*.rs", "*_test.rs"],
++    "cpp": ["*_test.cpp", "*_test.cc", "test_*.cpp", "test_*.cc", "*_test.c", "test_*.c"],
++    "java": ["*Test.java", "*Tests.java", "Test*.java"],
++}
++
+ # Thread-local storage for logger instances
+ thread_local = threading.local()
+ 
+@@ -202,6 +212,268 @@ def run_tests(language, git_tempdir):
+         return False, f"Error running tests: {str(e)}"
+ 
+ 
++def discover_test_files(language, git_tempdir):
++    """
++    Discover test files in the git_tempdir directory based on language-specific patterns.
++    Returns a list of absolute paths to test files.
++    """
++    if language not in TEST_FILE_PATTERNS:
++        safe_log(f"No test file patterns defined for language: {language}")
++        return []
++    
++    patterns = TEST_FILE_PATTERNS[language]
++    test_files = []
++    
++    for pattern in patterns:
++        try:
++            # Use find command to search for test files matching the pattern
++            # Convert pattern to find-compatible format
++            if '*' in pattern:
++                # Handle patterns like *_test.py
++                find_cmd = f"find {git_tempdir} -name '{pattern}' -type f 2>/dev/null"
++            else:
++                find_cmd = f"find {git_tempdir} -name '*{pattern}*' -type f 2>/dev/null"
++            
++            result = subprocess.run(
++                find_cmd,
++                shell=True,
++                capture_output=True,
++                text=True,
++                timeout=30
++            )
++            
++            if result.stdout.strip():
++                files = result.stdout.strip().split('\n')
++                test_files.extend(files)
++                
++        except subprocess.TimeoutExpired:
++            safe_log(f"Timeout while searching for test files with pattern: {pattern}")
++        except Exception as e:
++            safe_log(f"Error searching for test files with pattern {pattern}: {str(e)}")
++    
++    # Remove duplicates and sort
++    test_files = sorted(list(set(test_files)))
++    
++    safe_log(f"Discovered {len(test_files)} test file(s) for language {language}: {test_files}")
++    
++    return test_files
++
++
++def analyze_test_files(test_files, git_tempdir):
++    """
++    Analyze test files to extract function signatures, test expectations, and edge cases.
++    Returns a summary of the test analysis.
++    """
++    if not test_files:
++        return "No test files discovered for analysis."
++    
++    analysis_summary = []
++    analysis_summary.append(f"Discovered {len(test_files)} test file(s):")
++    
++    for test_file in test_files:
++        analysis_summary.append(f"\n--- Test File: {test_file} ---")
++        
++        try:
++            # Read the test file content
++            with open(test_file, 'r') as f:
++                content = f.read()
++            
++            # Extract test function names and basic structure
++            test_info = extract_test_info(content, test_file)
++            
++            if test_info:
++                analysis_summary.append(f"Test framework detected: {test_info.get('framework', 'Unknown')}")
++                
++                if test_info.get('test_functions'):
++                    analysis_summary.append(f"Test functions found ({len(test_info['test_functions'])}):")
++                    for func in test_info['test_functions'][:20]:  # Limit to 20 functions
++                        analysis_summary.append(f"  - {func}")
++                    if len(test_info['test_functions']) > 20:
++                        analysis_summary.append(f"  ... and {len(test_info['test_functions']) - 20} more")
++                
++                if test_info.get('tested_functions'):
++                    analysis_summary.append(f"Functions being tested: {', '.join(test_info['tested_functions'][:10])}")
++                
++                if test_info.get('edge_cases'):
++                    analysis_summary.append(f"Edge cases covered: {', '.join(test_info['edge_cases'][:10])}")
++                
++                if test_info.get('assertions'):
++                    analysis_summary.append(f"Assertion types used: {', '.join(test_info['assertions'][:5])}")
++            else:
++                # If we couldn't extract structured info, show a snippet of the file
++                lines = content.split('\n')[:50]
++                analysis_summary.append("File content (first 50 lines):")
++                for i, line in enumerate(lines[:20], 1):
++                    analysis_summary.append(f"  {i}: {line}")
++                if len(lines) > 20:
++                    analysis_summary.append(f"  ... ({len(lines) - 20} more lines)")
++                    
++        except Exception as e:
++            analysis_summary.append(f"Error analyzing file: {str(e)}")
++    
++    return '\n'.join(analysis_summary)
++
++
++def extract_test_info(content, filename):
++    """
++    Extract test information from file content based on language.
++    Returns a dict with framework, test_functions, tested_functions, edge_cases, assertions.
++    """
++    info = {
++        'framework': None,
++        'test_functions': [],
++        'tested_functions': [],
++        'edge_cases': [],
++        'assertions': []
++    }
++    
++    ext = os.path.splitext(filename)[1].lower()
++    
++    if ext == '.py':
++        # Python test patterns
++        info['framework'] = 'pytest' if 'import pytest' in content or 'assert ' in content else 'unittest'
++        
++        # Find test functions
++        test_func_pattern = r'def\s+(test_\w+|_\w+_test)\s*\('
++        info['test_functions'] = re.findall(test_func_pattern, content)
++        
++        # Find functions being tested (look for function calls in test code)
++        call_pattern = r'(\w+)\s*\([^)]*\)'
++        calls = re.findall(call_pattern, content)
++        # Filter out common test framework calls
++        excluded = {'test', 'assert', 'print', 'len', 'range', 'str', 'int', 'float', 'list', 'dict', 'set', 'tuple', 'isinstance', 'hasattr', 'getattr', 'setattr', 'open', 'close', 'read', 'write', 'join', 'split', 'strip', 'lower', 'upper', 'append', 'extend', 'pop', 'remove', 'clear', 'sort', 'reverse', 'copy', 'update', 'keys', 'values', 'items', 'get', 'popitem', 'setdefault'}
++        info['tested_functions'] = list(set(c for c in calls if c not in excluded and not c.startswith('test_')))[:10]
++        
++        # Find assertion types
++        if 'assert' in content:
++            info['assertions'].append('assert')
++        if 'assertEqual' in content:
++            info['assertions'].append('assertEqual')
++        if 'assertTrue' in content:
++            info['assertions'].append('assertTrue')
++        if 'assertFalse' in content:
++            info['assertions'].append('assertFalse')
++        if 'assertRaises' in content:
++            info['assertions'].append('assertRaises')
++        if 'pytest.raises' in content:
++            info['assertions'].append('pytest.raises')
++        
++        # Detect edge cases from test names
++        edge_case_keywords = ['empty', 'none', 'null', 'zero', 'negative', 'large', 'small', 'boundary', 'edge', 'invalid', 'valid', 'corner', 'exception', 'error']
++        for func in info['test_functions']:
++            for keyword in edge_case_keywords:
++                if keyword in func.lower():
++                    info['edge_cases'].append(keyword)
++                    break
++    
++    elif ext in ['.js', '.ts']:
++        # JavaScript/TypeScript test patterns
++        if 'describe' in content and 'it' in content:
++            info['framework'] = 'Jest/Mocha'
++        elif 'test(' in content:
++            info['framework'] = 'Jest'
++        elif 'spec' in content.lower():
++            info['framework'] = 'Jasmine'
++        else:
++            info['framework'] = 'Unknown JS test framework'
++        
++        # Find test/it blocks
++        test_pattern = r'(?:it|test)\s*\(\s*[\'"]([^\'"]+)[\'"]'
++        info['test_functions'] = re.findall(test_pattern, content)
++        
++        # Find assertions
++        if 'expect(' in content:
++            info['assertions'].append('expect')
++        if 'toBe' in content:
++            info['assertions'].append('toBe')
++        if 'toEqual' in content:
++            info['assertions'].append('toEqual')
++        if 'toThrow' in content:
++            info['assertions'].append('toThrow')
++        if 'toBeDefined' in content:
++            info['assertions'].append('toBeDefined')
++    
++    elif ext == '.go':
++        # Go test patterns
++        info['framework'] = 'testing'
++        
++        # Find test functions
++        test_pattern = r'func\s+(Test\w+)\s*\('
++        info['test_functions'] = re.findall(test_pattern, content)
++        
++        # Find assertions
++        if 't.Error' in content:
++            info['assertions'].append('t.Error')
++        if 't.Fatal' in content:
++            info['assertions'].append('t.Fatal')
++        if 't.Errorf' in content:
++            info['assertions'].append('t.Errorf')
++        if 'assert.Equal' in content:
++            info['assertions'].append('assert.Equal')
++    
++    elif ext in ['.cpp', '.cc', '.c']:
++        # C++ test patterns
++        if 'TEST(' in content or 'TEST_F(' in content:
++            info['framework'] = 'Google Test'
++        elif 'BOOST_TEST' in content:
++            info['framework'] = 'Boost.Test'
++        else:
++            info['framework'] = 'Unknown C++ test framework'
++        
++        # Find test cases
++        test_pattern = r'TEST(?:_F)?\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)'
++        matches = re.findall(test_pattern, content)
++        info['test_functions'] = [f"{suite}.{case}" for suite, case in matches]
++        
++        # Find assertions
++        if 'EXPECT_' in content:
++            info['assertions'].append('EXPECT_*')
++        if 'ASSERT_' in content:
++            info['assertions'].append('ASSERT_*')
++    
++    elif ext == '.java':
++        # Java test patterns
++        if '@Test' in content:
++            if 'org.junit' in content:
++                info['framework'] = 'JUnit'
++            elif 'org.testng' in content:
++                info['framework'] = 'TestNG'
++            else:
++                info['framework'] = 'JUnit/TestNG'
++        
++        # Find test methods
++        test_pattern = r'@Test\s+.*?\n\s*public\s+\w+\s+(\w+)\s*\('
++        info['test_functions'] = re.findall(test_pattern, content)
++        
++        # Find assertions
++        if 'assertEquals' in content:
++            info['assertions'].append('assertEquals')
++        if 'assertTrue' in content:
++            info['assertions'].append('assertTrue')
++        if 'assertFalse' in content:
++            info['assertions'].append('assertFalse')
++        if 'assertThrows' in content:
++            info['assertions'].append('assertThrows')
++    
++    elif ext == '.rs':
++        # Rust test patterns
++        info['framework'] = 'Rust built-in testing'
++        
++        # Find test modules and functions
++        test_pattern = r'#\[test\]\s+fn\s+(\w+)\s*\('
++        info['test_functions'] = re.findall(test_pattern, content)
++        
++        # Find assertions
++        if 'assert!' in content:
++            info['assertions'].append('assert!')
++        if 'assert_eq!' in content:
++            info['assertions'].append('assert_eq!')
++        if 'assert_ne!' in content:
++            info['assertions'].append('assert_ne!')
++    
++    return info
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -251,14 +523,25 @@ class AgenticSystem:
+         """
+         The forward function for the AgenticSystem.
+         Implements an iterative refinement loop that:
+-        1. Makes an initial implementation attempt
+-        2. Runs language-specific tests using TEST_COMMANDS
+-        3. Parses test failures and feeds them back to the LLM
+-        4. Makes targeted fixes based on failure analysis
+-        5. Repeats for up to 5 iterations or until all tests pass
++        1. Discovers and analyzes existing test files
++        2. Makes an initial implementation attempt with test context
++        3. Runs language-specific tests using TEST_COMMANDS
++        4. Parses test failures and feeds them back to the LLM
++        5. Makes targeted fixes based on failure analysis
++        6. Repeats for up to 5 iterations or until all tests pass
+         """
+         max_iterations = 5
+         
++        # === TEST DISCOVERY AND ANALYSIS PHASE ===
++        # Before any implementation, discover and analyze test files
++        safe_log("\n=== Test Discovery and Analysis Phase ===\n")
++        
++        test_files = discover_test_files(self.language, self.git_tempdir)
++        test_analysis = analyze_test_files(test_files, self.git_tempdir)
++        
++        safe_log(f"\nTest Analysis Summary:\n{test_analysis}\n")
++        # === END TEST DISCOVERY PHASE ===
++        
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -266,8 +549,19 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++<test_analysis>
++{test_analysis}
++</test_analysis>
++
++Important notes about the tests:
++- The test files listed above have been discovered and analyzed
++- Review the test function names and assertions to understand what behavior is expected
++- Pay attention to edge cases that the tests cover
++- Make sure your implementation satisfies all the test requirements
++- If tests use specific frameworks (pytest, Jest, JUnit, etc.), ensure your code is compatible
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        instruction = f"{task}\n\nPlease analyze the problem description carefully, review the test analysis above, and then make edits to the code files to complete the instruction."
+         msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
+         # Iterative refinement loop

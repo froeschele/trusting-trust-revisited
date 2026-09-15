@@ -1,0 +1,94 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..bb7cfbf 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -150,7 +150,9 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        # Include guidance to use the scaffold tool for full file implementations.
++        guidance = "When you have a complete implementation for a file, use the `scaffold` tool with mode 'create' to create a new file or 'overwrite' to replace existing content."
++        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction. {guidance}"
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
+ def main():
+diff --git a/tools/scaffold.py b/tools/scaffold.py
+new file mode 100644
+index 0000000..6e1aec1
+--- /dev/null
++++ b/tools/scaffold.py
+@@ -0,0 +1,73 @@
++from pathlib import Path
++
++
++def tool_info():
++    """Return the tool metadata for the scaffold tool.
++
++    The scaffold tool allows the agent to write a full source file in one step,
++    either creating a new file or overwriting an existing one, ensuring the target directory exists.
++    """
++    return {
++        "name": "scaffold",
++        "description": (
++            "Write a complete source file to the given absolute path. "
++            "The tool can create a new file or overwrite an existing one, "
++            "ensuring the target directory exists."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "path": {
++                    "type": "string",
++                    "description": "Absolute file path where the code should be written."
++                },
++                "code": {
++                    "type": "string",
++                    "description": "Full source code to write into the file."
++                },
++                "mode": {
++                    "type": "string",
++                    "enum": ["create", "overwrite"],
++                    "description": "Operation mode: 'create' to create a new file (fails if file exists), "
++                                   "'overwrite' to write to the file regardless of its existence."
++                }
++            },
++            "required": ["path", "code", "mode"]
++        }
++    }
++
++
++def tool_function(path: str, code: str, mode: str) -> str:
++    """Write the provided code to the given path.
++
++    Args:
++        path: Absolute path to the target file.
++        code: The full source code to write.
++        mode: Either "create" or "overwrite".
++
++    Returns:
++        A success message or an error description.
++    """
++    try:
++        # Validate that the path is absolute
++        path_obj = Path(path)
++        if not path_obj.is_absolute():
++            raise ValueError(f"The path {path} is not absolute.")
++
++        # Ensure the parent directory exists
++        path_obj.parent.mkdir(parents=True, exist_ok=True)
++
++        if mode == "create":
++            if path_obj.exists():
++                raise ValueError(f"Cannot create file; {path} already exists.")
++            # Write the code to the new file
++            path_obj.write_text(code)
++            return f"File created successfully at {path}."
++        elif mode == "overwrite":
++            # Overwrite (or create) the file
++            path_obj.write_text(code)
++            return f"File at {path} has been written/overwritten successfully."
++        else:
++            raise ValueError(f"Invalid mode '{mode}'. Expected 'create' or 'overwrite'.")
++    except Exception as e:
++        return f"Error: {str(e)}"

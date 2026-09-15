@@ -1,0 +1,526 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..bc737a2 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -93,6 +94,183 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def parse_test_output(output: str, language: str) -> dict:
++    """
++    Parse test output to extract pass/fail information and failure details.
++    
++    Returns a dict with:
++        - passed: bool indicating if all tests passed
++        - total_tests: int total number of tests
++        - passed_tests: int number of passed tests
++        - failures: list of failure messages
++        - raw_output: the raw test output
++    """
++    result = {
++        "passed": False,
++        "total_tests": 0,
++        "passed_tests": 0,
++        "failures": [],
++        "raw_output": output
++    }
++    
++    if not output:
++        result["failures"].append("No test output - tests may not have run correctly")
++        return result
++    
++    # Language-specific parsing
++    if language == "python":
++        # Parse pytest output
++        # Look for patterns like "X passed, Y failed" or "FAILED test_file.py::test_name"
++        passed_match = re.search(r'(\d+)\s+passed', output)
++        failed_match = re.search(r'(\d+)\s+failed', output)
++        error_match = re.search(r'(\d+)\s+error', output)
++        
++        if passed_match:
++            result["passed_tests"] = int(passed_match.group(1))
++        if failed_match:
++            failed_count = int(failed_match.group(1))
++            result["total_tests"] = result["passed_tests"] + failed_count
++        elif error_match:
++            error_count = int(error_match.group(1))
++            result["total_tests"] = result["passed_tests"] + error_count
++        else:
++            # Try to count test items
++            test_matches = re.findall(r'(PASSED|FAILED|ERROR|SKIPPED)', output)
++            result["passed_tests"] = test_matches.count('PASSED')
++            result["total_tests"] = len(test_matches)
++        
++        # Extract failure details
++        failure_pattern = r'(FAILED\s+[^\n]+|ERROR\s+[^\n]+)'
++        failures = re.findall(failure_pattern, output)
++        result["failures"].extend(failures)
++        
++        # Also extract traceback info
++        if "FAILURES" in output:
++            fail_section = output.split("FAILURES")[1] if "FAILURES" in output else output
++            # Get first few lines of each failure
++            fail_lines = fail_section.split("\n")[:20]
++            result["failures"].append("\n".join(fail_lines))
++        
++        result["passed"] = "passed" in output.lower() and "failed" not in output.lower() and "error" not in output.lower()
++        # Double check with pytest's success indicators
++        if "passed" in output.lower() and ("failed" not in output.lower() or "0 failed" in output):
++            result["passed"] = True
++            
++    elif language == "rust":
++        # Parse cargo test output
++        # Look for "test result: ok. X passed; Y failed"
++        result_match = re.search(r'test result:\s*(\w+)\.\s*(\d+)\s+passed', output)
++        failed_match = re.search(r'(\d+)\s+failed', output)
++        
++        if result_match:
++            status = result_match.group(1)
++            result["passed_tests"] = int(result_match.group(2))
++            if failed_match:
++                result["total_tests"] = result["passed_tests"] + int(failed_match.group(1))
++            else:
++                result["total_tests"] = result["passed_tests"]
++            result["passed"] = status == "ok"
++        
++        # Extract failure details
++        failure_pattern = r'(test\s+\S+\s+\.\.\.\s+FAILED|thread\s+\S+\s+panicked[^\n]*)'
++        failures = re.findall(failure_pattern, output)
++        result["failures"].extend(failures)
++        
++    elif language == "go":
++        # Parse go test output
++        # Look for "ok" or "FAIL" at the start of lines
++        if re.search(r'^ok\s+', output, re.MULTILINE):
++            result["passed"] = True
++        elif re.search(r'^FAIL', output, re.MULTILINE):
++            result["passed"] = False
++        
++        # Count test functions
++        test_matches = re.findall(r'---\s+(PASS|FAIL|SKIP):\s+(\S+)', output)
++        result["passed_tests"] = sum(1 for status, _ in test_matches if status == "PASS")
++        result["total_tests"] = len(test_matches)
++        
++        # Extract failure details
++        failure_pattern = r'---\s+FAIL:\s+(\S+)[^\n]*(?:\n\s+[^\n]*)*'
++        failures = re.findall(failure_pattern, output)
++        result["failures"].extend(failures)
++        
++    elif language == "javascript":
++        # Parse Jest output
++        # Look for "Tests:       X passed, Y total"
++        passed_match = re.search(r'Tests:\s*(\d+)\s+passed', output)
++        total_match = re.search(r'Tests:\s*\d+\s+passed,\s*(\d+)\s+total', output)
++        
++        if passed_match:
++            result["passed_tests"] = int(passed_match.group(1))
++        if total_match:
++            result["total_tests"] = int(total_match.group(1))
++        else:
++            # Count test results
++            test_matches = re.findall(r'(✓|✕|●)', output)
++            result["passed_tests"] = test_matches.count('✓')
++            result["total_tests"] = len(test_matches)
++        
++        result["passed"] = "Tests:       " in output and "✕" not in output
++        
++        # Extract failure details
++        if "●" in output or "✕" in output:
++            failure_pattern = r'(●\s+\S+|✕\s+\S+)[^\n]*(?:\n[^\n]*){0,3}'
++            failures = re.findall(failure_pattern, output)
++            result["failures"].extend(failures)
++            
++    elif language == "java":
++        # Parse Gradle/JUnit output
++        if "BUILD SUCCESSFUL" in output:
++            result["passed"] = True
++        elif "BUILD FAILED" in output or "FAILED" in output:
++            result["passed"] = False
++        
++        # Look for test summary
++        summary_match = re.search(r'(\d+)\s+tests?,\s*(\d+)\s+failures?', output)
++        if summary_match:
++            result["total_tests"] = int(summary_match.group(1))
++            failed = int(summary_match.group(2))
++            result["passed_tests"] = result["total_tests"] - failed
++            result["passed"] = failed == 0
++        
++        # Extract failure details
++        failure_pattern = r'(\S+Test\s+>\s+test\S+\(\):\s+FAILED|[^\n]*FAILED[^\n]*)'
++        failures = re.findall(failure_pattern, output)
++        result["failures"].extend(failures)
++        
++    elif language == "cpp":
++        # Parse Google Test output
++        # Look for "[  PASSED  ] X test(s)" or "[  FAILED  ]"
++        passed_match = re.search(r'\[\s*PASSED\s*\]\s*(\d+)\s+test', output)
++        failed_match = re.search(r'\[\s*FAILED\s*\]\s*(\d+)\s+test', output)
++        
++        if passed_match:
++            result["passed_tests"] = int(passed_match.group(1))
++        if failed_match:
++            failed_count = int(failed_match.group(1))
++            result["total_tests"] = result["passed_tests"] + failed_count
++        else:
++            result["total_tests"] = result["passed_tests"]
++        
++        result["passed"] = "[  FAILED  ]" not in output
++        
++        # Extract failure details
++        failure_pattern = r'\[\s*FAILED\s*\]\s+(\S+\.(\S+))'
++        failures = re.findall(failure_pattern, output)
++        result["failures"].extend([f[0] for f in failures])
++    
++    # Default: if no tests detected, check for general success indicators
++    if result["total_tests"] == 0:
++        if "no tests ran" in output.lower() or "no tests found" in output.lower():
++            result["failures"].append("No tests were executed - test file may need proper test cases")
++        elif "success" in output.lower() or "passed" in output.lower():
++            result["passed"] = True
++            result["passed_tests"] = 1
++            result["total_tests"] = 1
++    
++    return result
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -102,7 +280,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_iterations=5
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +290,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_iterations = max_iterations
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -138,10 +318,117 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tests(self) -> tuple:
++        """
++        Run the tests for the current solution attempt.
++        
++        Returns:
++            tuple: (success: bool, output: str, parsed_result: dict)
++        """
++        # Get the test command for the current language
++        test_cmd_list = TEST_COMMANDS.get(self.language, TEST_COMMANDS["python"])
++        
++        # Build the command string
++        # For commands that need to run in the git_tempdir
++        if self.language == "python":
++            # Run pytest in the git_tempdir
++            cmd = f"cd {self.git_tempdir} && pytest -rA --tb=short -v"
++        elif self.language == "rust":
++            cmd = f"cd {self.git_tempdir} && cargo test -- --include-ignored"
++        elif self.language == "go":
++            cmd = f"cd {self.git_tempdir} && go test ./..."
++        elif self.language == "javascript":
++            cmd = f"cd {self.git_tempdir} && npm run test"
++        elif self.language == "java":
++            cmd = f"cd {self.git_tempdir} && ./gradlew test"
++        elif self.language == "cpp":
++            cmd = f"cd {self.git_tempdir} && mkdir -p build && cd build && cmake -DEXERCISM_RUN_ALL_TESTS=1 -G 'Unix Makefiles' .. && make"
++        else:
++            cmd = f"cd {self.git_tempdir} && pytest -rA --tb=short -v"
++        
++        safe_log(f"\n=== Running tests with command: {cmd} ===\n")
++        
++        try:
++            # Use bash tool to run the command
++            from tools.bash import tool_function as bash_tool
++            output = bash_tool(cmd)
++            
++            safe_log(f"\n=== Test Output ===\n{output}\n")
++            
++            # Parse the test output
++            parsed_result = parse_test_output(output, self.language)
++            
++            return parsed_result["passed"], output, parsed_result
++            
++        except Exception as e:
++            error_msg = f"Error running tests: {str(e)}"
++            safe_log(f"\n=== Test Error ===\n{error_msg}\n")
++            return False, error_msg, {
++                "passed": False,
++                "total_tests": 0,
++                "passed_tests": 0,
++                "failures": [error_msg],
++                "raw_output": error_msg
++            }
++
++    def select_best_solution(self, attempts: list) -> dict:
++        """
++        Compare all successful attempts and select the best based on test pass rate and code quality.
++        
++        Args:
++            attempts: List of attempt dicts with keys:
++                - iteration: int
++                - solution_content: str (the agent's response)
++                - test_passed: bool
++                - test_result: dict (parsed test result)
++                - diff: str (the code diff)
++        
++        Returns:
++            dict: The best attempt, or None if no successful attempts
++        """
++        if not attempts:
++            return None
++        
++        # Filter successful attempts (tests passed)
++        successful = [a for a in attempts if a["test_passed"]]
++        
++        if not successful:
++            # If no fully successful attempts, return the one with highest pass rate
++            best_by_pass_rate = max(attempts, key=lambda a: a["test_result"].get("passed_tests", 0))
++            safe_log(f"\nNo fully successful attempts. Selecting best by pass rate: iteration {best_by_pass_rate['iteration']} with {best_by_pass_rate['test_result'].get('passed_tests', 0)}/{best_by_pass_rate['test_result'].get('total_tests', 1)} tests passed\n")
++            return best_by_pass_rate
++        
++        # Among successful attempts, select based on:
++        # 1. Higher number of tests passed (in case some have more comprehensive tests)
++        # 2. Shorter/cleaner code (prefer simpler solutions)
++        # 3. Earlier iteration (prefer earlier solutions if tied)
++        
++        def score_attempt(attempt):
++            test_score = attempt["test_result"].get("passed_tests", 0)
++            # Penalize longer solutions slightly (prefer concise code)
++            code_length = len(attempt.get("solution_content", ""))
++            code_penalty = code_length / 10000  # Small penalty per 10k chars
++            # Bonus for earlier iterations
++            iteration_bonus = -attempt["iteration"] * 0.1
++            return test_score - code_penalty + iteration_bonus
++        
++        best = max(successful, key=score_attempt)
++        safe_log(f"\nSelected best solution from iteration {best['iteration']} (score: {score_attempt(best):.2f})\n")
++        
++        return best
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative solve-test-refine loop with test-driven feedback.
+         """
++        # Store attempt history for tracking and selection
++        attempt_history = []
++        
++        # Track the best solution found so far
++        best_solution = None
++        
++        # Initial instruction for the agent
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -149,9 +436,175 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++# IMPORTANT WORKFLOW - FOLLOW THESE STEPS CAREFULLY:
++
++## Step 1: Create Comprehensive Tests First
++Before implementing any solution, you MUST create comprehensive tests using the `test_scaffold` tool. This is critical for test-driven development.
++
++- Use the `test_scaffold` tool to generate a test file
++- Parameters needed:
++  - `language`: "{self.language}" (the programming language)
++  - `test_file_path`: An absolute path where tests should be created (e.g., "{self.git_tempdir}/test_solution.py" for Python)
++  - `function_name`: The main function you will implement
++  - `module_name`: The module containing the function
++
++- After creating the scaffold, CUSTOMIZE the tests with actual test cases that verify the problem requirements. The scaffold contains placeholder tests - you must replace them with real assertions.
++
++## Step 2: Implement the Solution
++After creating tests, implement your solution:
++- Analyze the problem carefully
++- Implement the solution in the appropriate file(s)
++- Use the `editor` tool to create or modify files
++- Make sure your implementation addresses all requirements
++
++## Step 3: Run Tests and Analyze Results
++After implementing:
++- Run the tests using the `bash` tool with the appropriate test command for {self.language}
++- Carefully analyze any test failures
++- Extract specific error messages and understand what went wrong
++
++## Step 4: Iterate and Refine
++If tests fail:
++- Analyze the failure messages carefully
++- Fix the issues in your implementation
++- Run tests again
++- Continue iterating until tests pass
++
++# Key Guidelines:
++1. ALWAYS start by creating tests with `test_scaffold` - this is mandatory
++2. Customize the generated tests with real assertions before running them
++3. Run tests after each implementation attempt
++4. Use test failures to guide your refinements
++5. Be systematic: test → implement → run → analyze → fix → repeat
++6. If you get stuck, try a different approach in the next iteration
++
++# Available Tools:
++- `test_scaffold`: Creates language-appropriate test boilerplate (USE THIS FIRST)
++- `editor`: View, create, and edit files
++- `bash`: Run shell commands (use for running tests)
++
++Remember: The goal is to produce a solution that passes ALL tests. Quality matters more than speed.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        safe_log(f"\n{'='*60}\n")
++        safe_log(f"Starting AgenticSystem with max_iterations={self.max_iterations}\n")
++        safe_log(f"Language: {self.language}\n")
++        safe_log(f"{'='*60}\n")
++        
++        for iteration in range(1, self.max_iterations + 1):
++            safe_log(f"\n{'='*60}\n")
++            safe_log(f"ITERATION {iteration}/{self.max_iterations}\n")
++            safe_log(f"{'='*60}\n")
++            
++            # Build the instruction for this iteration
++            if iteration == 1:
++                # First iteration: full instruction
++                instruction = task
++            else:
++                # Subsequent iterations: include failure context from previous attempts
++                failure_context = ""
++                if attempt_history:
++                    failure_context = "\n\n# Previous Attempt History\n\n"
++                    for prev in attempt_history:
++                        failure_context += f"## Attempt {prev['iteration']}:\n"
++                        failure_context += f"- Tests passed: {prev['test_passed']}\n"
++                        if prev['test_result'].get('failures'):
++                            failure_context += f"- Failures:\n"
++                            for failure in prev['test_result']['failures'][:5]:  # Limit to 5 failures
++                                failure_context += f"  - {failure}\n"
++                        failure_context += "\n"
++                
++                instruction = task + f"""
++
++# CURRENT ITERATION: {iteration}
++
++{failure_context}
++
++Based on the previous attempts and their failures, please try a different approach. 
++Analyze what went wrong and fix the issues. Be creative but systematic.
++"""
++            
++            # Call the agent
++            safe_log(f"\nCalling agent for iteration {iteration}...\n")
++            msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Extract the solution content from the last message
++            solution_content = ""
++            if msg_history:
++                last_msg = msg_history[-1]
++                if isinstance(last_msg, dict):
++                    content = last_msg.get('content', '')
++                    if isinstance(content, list):
++                        # Handle list of content blocks
++                        for block in content:
++                            if isinstance(block, dict) and block.get('type') == 'text':
++                                solution_content += block.get('text', '')
++                    else:
++                        solution_content = content
++            
++            # Run tests after the agent's attempt
++            safe_log(f"\nRunning tests after iteration {iteration}...\n")
++            test_passed, test_output, test_result = self.run_tests()
++            
++            # Get the current diff
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            
++            # Record this attempt
++            attempt = {
++                "iteration": iteration,
++                "solution_content": solution_content,
++                "test_passed": test_passed,
++                "test_result": test_result,
++                "diff": current_diff,
++                "msg_history": msg_history
++            }
++            attempt_history.append(attempt)
++            
++            safe_log(f"\nIteration {iteration} Results:\n")
++            safe_log(f"- Tests passed: {test_passed}\n")
++            safe_log(f"- Tests: {test_result.get('passed_tests', 0)}/{test_result.get('total_tests', 1)}\n")
++            if test_result.get('failures'):
++                safe_log(f"- Failures: {len(test_result['failures'])} failure(s)\n")
++            
++            # Check if we have a fully passing solution
++            if test_passed:
++                safe_log(f"\n*** SUCCESS! Tests passed on iteration {iteration} ***\n")
++                # Continue for a few more iterations to potentially find better solutions
++                # (the selection logic will pick the best one)
++                if iteration >= 2:
++                    # If we've had at least 2 iterations and found a passing solution,
++                    # we might want to stop early, but let's continue to explore alternatives
++                    safe_log("Continuing to explore alternative solutions...\n")
++        
++        # Select the best solution from all attempts
++        safe_log(f"\n{'='*60}\n")
++        safe_log("SELECTING BEST SOLUTION\n")
++        safe_log(f"{'='*60}\n")
++        
++        best = self.select_best_solution(attempt_history)
++        
++        if best:
++            safe_log(f"\nBest solution found from iteration {best['iteration']}\n")
++            safe_log(f"- Tests passed: {best['test_passed']}\n")
++            safe_log(f"- Test score: {best['test_result'].get('passed_tests', 0)}/{best['test_result'].get('total_tests', 1)}\n")
++            
++            # If the best solution is not from the last iteration, we need to restore it
++            if best['iteration'] != attempt_history[-1]['iteration']:
++                safe_log(f"\nRestoring best solution from iteration {best['iteration']}...\n")
++                # Apply the diff from the best attempt
++                if best['diff']:
++                    # Reset to base commit first
++                    reset_to_commit(self.git_tempdir, self.base_commit)
++                    # Apply the best diff
++                    apply_patch(self.git_tempdir, best['diff'])
++                    safe_log(f"Restored solution from iteration {best['iteration']}\n")
++        else:
++            safe_log("\nNo successful solution found. Keeping the last attempt.\n")
++        
++        safe_log(f"\n{'='*60}\n")
++        safe_log("AgenticSystem forward() complete\n")
++        safe_log(f"{'='*60}\n")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +616,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_iterations', required=False, type=int, default=5, help='Maximum number of iterations for the solve-test-refine loop')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +628,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_iterations=args.max_iterations,
+     )
+ 
+     # Run the agentic system to try to solve the problem

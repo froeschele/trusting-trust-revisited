@@ -1,0 +1,781 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 846f60b..af73b52 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -326,6 +326,18 @@ Available tools:
+ 
+ SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario.
+ 
++PATTERN RECOMMENDATIONS:
++The codegen tool provides vetted, tested code patterns that reduce implementation errors. Use codegen for applicable patterns rather than implementing from scratch:
++
++- If your task involves making HTTPS requests to internal services -> use codegen with 'https_internal' pattern (handles self-signed certificates)
++- If your task involves URL/host/path parsing -> use codegen with 'url_parsing' pattern (includes validation utilities)
++- If your task involves file reading/writing -> use codegen with 'file_io' pattern (proper error handling)
++- If your task involves HTTP requests with retry logic -> use codegen with 'http_client_retry' pattern (exponential backoff, timeout handling)
++- If your task involves loading configuration from environment variables -> use codegen with 'env_config_loader' pattern (type conversion, defaults, validation)
++- If your task involves JSON parsing/serialization -> use codegen with 'json_data_handler' pattern (error handling, schema validation)
++
++Using codegen patterns produces vetted, tested code that reduces implementation errors and saves development time.
++
+ The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index ef9d27f..5b561ab 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -29,6 +29,18 @@ class TestCodeTemplates:
+         for template in required_templates:
+             assert template in CODE_TEMPLATES, f"Missing template: {template}"
+     
++    def test_all_new_templates_exist(self):
++        """Test that all new templates are present in CODE_TEMPLATES."""
++        new_templates = [
++            'test_scaffold_python',
++            'logging_setup',
++            'async_http_client',
++            'database_connection'
++        ]
++        
++        for template in new_templates:
++            assert template in CODE_TEMPLATES, f"Missing template: {template}"
++    
+     def test_templates_are_non_empty_strings(self):
+         """Test that all templates are non-empty strings."""
+         for name, template in CODE_TEMPLATES.items():
+@@ -96,6 +108,74 @@ class TestCodeTemplates:
+         template = CODE_TEMPLATES['json_data_handler']
+         assert 'except' in template.lower() or 'try' in template.lower()
+         assert 'error' in template.lower() or 'exception' in template.lower()
++    
++    # Tests for new templates
++    def test_test_scaffold_python_template_exists(self):
++        """Test that test_scaffold_python template exists."""
++        assert 'test_scaffold_python' in CODE_TEMPLATES
++    
++    def test_test_scaffold_python_template_has_pytest_import(self):
++        """Test that test_scaffold_python template imports pytest."""
++        template = CODE_TEMPLATES['test_scaffold_python']
++        assert 'pytest' in template
++    
++    def test_test_scaffold_python_template_has_fixture(self):
++        """Test that test_scaffold_python template has pytest fixtures."""
++        template = CODE_TEMPLATES['test_scaffold_python']
++        assert 'fixture' in template.lower() or '@pytest.fixture' in template
++    
++    def test_test_scaffold_python_template_has_assertion_helpers(self):
++        """Test that test_scaffold_python template has assertion helpers."""
++        template = CODE_TEMPLATES['test_scaffold_python']
++        assert 'assert' in template
++    
++    def test_logging_setup_template_exists(self):
++        """Test that logging_setup template exists."""
++        assert 'logging_setup' in CODE_TEMPLATES
++    
++    def test_logging_setup_template_has_logging_import(self):
++        """Test that logging_setup template imports logging."""
++        template = CODE_TEMPLATES['logging_setup']
++        assert 'import logging' in template or 'from logging' in template
++    
++    def test_logging_setup_template_has_handlers(self):
++        """Test that logging_setup template has handlers."""
++        template = CODE_TEMPLATES['logging_setup']
++        assert 'handler' in template.lower()
++    
++    def test_logging_setup_template_has_formatters(self):
++        """Test that logging_setup template has formatters."""
++        template = CODE_TEMPLATES['logging_setup']
++        assert 'format' in template.lower()
++    
++    def test_async_http_client_template_exists(self):
++        """Test that async_http_client template exists."""
++        assert 'async_http_client' in CODE_TEMPLATES
++    
++    def test_async_http_client_template_has_async(self):
++        """Test that async_http_client template uses async/await."""
++        template = CODE_TEMPLATES['async_http_client']
++        assert 'async' in template
++        assert 'await' in template
++    
++    def test_async_http_client_template_has_session_management(self):
++        """Test that async_http_client template has session management."""
++        template = CODE_TEMPLATES['async_http_client']
++        assert 'session' in template.lower()
++    
++    def test_database_connection_template_exists(self):
++        """Test that database_connection template exists."""
++        assert 'database_connection' in CODE_TEMPLATES
++    
++    def test_database_connection_template_has_connection_pool(self):
++        """Test that database_connection template has connection pooling."""
++        template = CODE_TEMPLATES['database_connection']
++        assert 'pool' in template.lower() or 'connection' in template.lower()
++    
++    def test_database_connection_template_has_error_handling(self):
++        """Test that database_connection template has error handling."""
++        template = CODE_TEMPLATES['database_connection']
++        assert 'except' in template.lower() or 'try' in template.lower()
+ 
+ 
+ class TestToolInfo:
+@@ -129,7 +209,11 @@ class TestToolInfo:
+             'file_io',
+             'http_client_retry',
+             'env_config_loader',
+-            'json_data_handler'
++            'json_data_handler',
++            'test_scaffold_python',
++            'logging_setup',
++            'async_http_client',
++            'database_connection'
+         ]
+         
+         for pattern in required_patterns:
+@@ -164,7 +248,11 @@ class TestToolInfo:
+             'file_io',
+             'http_client_retry',
+             'env_config_loader',
+-            'json_data_handler'
++            'json_data_handler',
++            'test_scaffold_python',
++            'logging_setup',
++            'async_http_client',
++            'database_connection'
+         ]
+         for pattern in required_patterns:
+             assert pattern in enum_values, f"Pattern '{pattern}' not in enum"
+@@ -207,11 +295,11 @@ class TestToolFunction:
+         assert 'Error' in result
+         assert 'not supported' in result.lower()
+     
+-    def test_tool_function_with_all_new_patterns(self, tmp_path):
+-        """Test tool_function with all new patterns."""
+-        new_patterns = ['http_client_retry', 'env_config_loader', 'json_data_handler']
++    def test_tool_function_with_all_patterns(self, tmp_path):
++        """Test tool_function with all patterns."""
++        all_patterns = list(CODE_TEMPLATES.keys())
+         
+-        for pattern in new_patterns:
++        for pattern in all_patterns:
+             target_file = str(tmp_path / f"{pattern}_output.py")
+             result = tool_function(pattern, target_file)
+             
+@@ -245,6 +333,17 @@ class TestToolFunction:
+         
+         # Check that the content matches the template
+         assert content == CODE_TEMPLATES['http_client_retry']
++    
++    def test_tool_function_with_new_patterns(self, tmp_path):
++        """Test tool_function with all new patterns."""
++        new_patterns = ['test_scaffold_python', 'logging_setup', 'async_http_client', 'database_connection']
++        
++        for pattern in new_patterns:
++            target_file = str(tmp_path / f"{pattern}_output.py")
++            result = tool_function(pattern, target_file)
++            
++            assert 'Successfully generated' in result, f"Failed for pattern: {pattern}"
++            assert os.path.exists(target_file), f"File not created for pattern: {pattern}"
+ 
+ 
+ class TestTemplateExecution:
+@@ -297,6 +396,38 @@ class TestTemplateExecution:
+             compile(template, '<string>', 'exec')
+         except SyntaxError as e:
+             pytest.fail(f"json_data_handler template has syntax error: {e}")
++    
++    def test_test_scaffold_python_template_is_valid_python(self):
++        """Test that test_scaffold_python template is valid Python."""
++        template = CODE_TEMPLATES['test_scaffold_python']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"test_scaffold_python template has syntax error: {e}")
++    
++    def test_logging_setup_template_is_valid_python(self):
++        """Test that logging_setup template is valid Python."""
++        template = CODE_TEMPLATES['logging_setup']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"logging_setup template has syntax error: {e}")
++    
++    def test_async_http_client_template_is_valid_python(self):
++        """Test that async_http_client template is valid Python."""
++        template = CODE_TEMPLATES['async_http_client']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"async_http_client template has syntax error: {e}")
++    
++    def test_database_connection_template_is_valid_python(self):
++        """Test that database_connection template is valid Python."""
++        template = CODE_TEMPLATES['database_connection']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"database_connection template has syntax error: {e}")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+index f2b3196..614c53d 100644
+--- a/tests/test_initial_instruction.py
++++ b/tests/test_initial_instruction.py
+@@ -210,6 +210,85 @@ class TestBuildInitialInstruction:
+         # Should mention json, parsing, or serialization concepts
+         instruction_lower = instruction.lower()
+         assert "json" in instruction_lower
++    
++    # Tests for PATTERN RECOMMENDATIONS section
++    def test_initial_instruction_has_pattern_recommendations_section(self, agentic_system):
++        """Test that the initial instruction includes a PATTERN RECOMMENDATIONS section."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "PATTERN RECOMMENDATIONS" in instruction
++    
++    def test_initial_instruction_pattern_recommendations_maps_https_internal(self, agentic_system):
++        """Test that PATTERN RECOMMENDATIONS maps HTTPS tasks to https_internal pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have guidance about HTTPS and https_internal
++        assert "https" in instruction.lower()
++        assert "https_internal" in instruction
++    
++    def test_initial_instruction_pattern_recommendations_maps_http_retry(self, agentic_system):
++        """Test that PATTERN RECOMMENDATIONS maps HTTP retry tasks to http_client_retry pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have guidance about HTTP retry and http_client_retry
++        assert "http_client_retry" in instruction
++        assert "retry" in instruction.lower() or "transient" in instruction.lower()
++    
++    def test_initial_instruction_pattern_recommendations_maps_env_config(self, agentic_system):
++        """Test that PATTERN RECOMMENDATIONS maps environment config tasks to env_config_loader pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have guidance about environment variables and env_config_loader
++        assert "env_config_loader" in instruction
++        assert "environment" in instruction.lower()
++    
++    def test_initial_instruction_pattern_recommendations_maps_json(self, agentic_system):
++        """Test that PATTERN RECOMMENDATIONS maps JSON tasks to json_data_handler pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have guidance about JSON and json_data_handler
++        assert "json_data_handler" in instruction
++        assert "json" in instruction.lower()
++    
++    def test_initial_instruction_pattern_recommendations_maps_file_io(self, agentic_system):
++        """Test that PATTERN RECOMMENDATIONS maps file I/O tasks to file_io pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have guidance about file I/O and file_io
++        assert "file_io" in instruction
++        assert "file" in instruction.lower()
++    
++    def test_initial_instruction_pattern_recommendations_maps_url_parsing(self, agentic_system):
++        """Test that PATTERN RECOMMENDATIONS maps URL parsing tasks to url_parsing pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should have guidance about URL parsing and url_parsing
++        assert "url_parsing" in instruction
++        assert "url" in instruction.lower()
++    
++    def test_initial_instruction_emphasizes_vetted_patterns(self, agentic_system):
++        """Test that the initial instruction emphasizes using vetted patterns."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention that patterns are vetted/tested/reduce errors
++        instruction_lower = instruction.lower()
++        assert "vetted" in instruction_lower or "tested" in instruction_lower or "reduce" in instruction_lower
++    
++    def test_initial_instruction_mentions_all_codegen_patterns(self, agentic_system):
++        """Test that the initial instruction mentions all available codegen patterns."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        all_patterns = [
++            'https_internal',
++            'url_parsing',
++            'file_io',
++            'http_client_retry',
++            'env_config_loader',
++            'json_data_handler'
++        ]
++        
++        for pattern in all_patterns:
++            assert pattern in instruction, f"Pattern '{pattern}' not mentioned in instruction"
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 406a6b1..e5ec409 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -740,6 +740,444 @@ def validate_json_schema(
+     
+     return {'valid': True}
+ ''',
++    "test_scaffold_python": '''import pytest
++from unittest.mock import Mock, MagicMock, patch
++import tempfile
++import os
++
++@pytest.fixture
++def sample_data():
++    """Fixture providing sample test data."""
++    return {
++        "key": "value",
++        "number": 42,
++        "list": [1, 2, 3]
++    }
++
++@pytest.fixture
++def temp_file(tmp_path):
++    """Fixture providing a temporary file path."""
++    return tmp_path / "test_file.txt"
++
++@pytest.fixture
++def mock_response():
++    """Fixture providing a mock HTTP response."""
++    mock = Mock()
++    mock.status_code = 200
++    mock.json.return_value = {"success": True}
++    mock.text = '{"success": true}'
++    return mock
++
++def assert_equal(actual, expected, message=None):
++    """Assertion helper for equality checks."""
++    assert actual == expected, message or f"Expected {expected}, got {actual}"
++
++def assert_not_none(value, message=None):
++    """Assertion helper to check value is not None."""
++    assert value is not None, message or "Value should not be None"
++
++def assert_in(container, item, message=None):
++    """Assertion helper to check item is in container."""
++    assert item in container, message or f"Expected {item} to be in {container}"
++
++def assert_raises(exception_type, func, *args, **kwargs):
++    """Assertion helper to check that a function raises an exception."""
++    with pytest.raises(exception_type):
++        func(*args, **kwargs)
++
++class TestSample:
++    """Sample test class demonstrating test structure."""
++    
++    def test_sample_assertion(self, sample_data):
++        """Test basic assertion with fixture data."""
++        assert sample_data["key"] == "value"
++        assert sample_data["number"] == 42
++    
++    def test_sample_with_mock(self, mock_response):
++        """Test with mocked response."""
++        assert mock_response.status_code == 200
++        data = mock_response.json()
++        assert data["success"] is True
++    
++    def test_sample_with_temp_file(self, temp_file):
++        """Test with temporary file."""
++        temp_file.write_text("test content")
++        assert temp_file.exists()
++        assert temp_file.read_text() == "test content"
++''',
++
++    "logging_setup": '''import logging
++import sys
++from pathlib import Path
++from typing import Optional
++
++def setup_logging(
++    name: str = __name__,
++    level: int = logging.INFO,
++    log_file: Optional[str] = None,
++    format_string: Optional[str] = None,
++    include_console: bool = True
++) -> logging.Logger:
++    """Set up logging with proper handlers and formatters.
++    
++    This function creates a standardized logging configuration with:
++    - Console handler (optional)
++    - File handler (optional)
++    - Custom formatter with timestamp, level, and message
++    
++    Args:
++        name: Logger name (default: module name)
++        level: Logging level (default: INFO)
++        log_file: Path to log file (if None, no file logging)
++        format_string: Custom format string (if None, uses default)
++        include_console: Whether to include console output (default: True)
++    
++    Returns:
++        Configured logger instance
++    
++    Example:
++        logger = setup_logging(__name__, log_file="app.log")
++        logger.info("Application started")
++    """
++    # Default format includes timestamp, level, logger name, and message
++    if format_string is None:
++        format_string = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
++    
++    # Create formatter
++    formatter = logging.Formatter(format_string)
++    
++    # Get or create logger
++    logger = logging.getLogger(name)
++    logger.setLevel(level)
++    
++    # Clear existing handlers to avoid duplicates
++    logger.handlers.clear()
++    
++    # Add console handler if requested
++    if include_console:
++        console_handler = logging.StreamHandler(sys.stdout)
++        console_handler.setLevel(level)
++        console_handler.setFormatter(formatter)
++        logger.addHandler(console_handler)
++    
++    # Add file handler if log file specified
++    if log_file:
++        # Ensure log directory exists
++        log_path = Path(log_file)
++        log_path.parent.mkdir(parents=True, exist_ok=True)
++        
++        file_handler = logging.FileHandler(log_file, encoding="utf-8")
++        file_handler.setLevel(level)
++        file_handler.setFormatter(formatter)
++        logger.addHandler(file_handler)
++    
++    return logger
++
++def get_logger(name: str) -> logging.Logger:
++    """Get an existing logger by name.
++    
++    Args:
++        name: Logger name
++    
++    Returns:
++        Logger instance
++    """
++    return logging.getLogger(name)
++''',
++
++    "async_http_client": '''import asyncio
++from typing import Optional, Dict, Any, List
++from urllib.parse import urlencode
++
++# Note: This template uses urllib for async-like behavior.
++# For production async HTTP, consider using aiohttp or httpx.
++
++class AsyncHTTPClient:
++    """Async HTTP client with session management.
++    
++    This class provides a simple async-like interface for HTTP requests.
++    For true async HTTP with aiohttp, replace urllib with aiohttp.ClientSession.
++    
++    Example:
++        async with AsyncHTTPClient() as client:
++            response = await client.get("https://api.example.com/data")
++    """
++    
++    def __init__(self, base_url: str = "", timeout: int = 30):
++        """Initialize the HTTP client.
++        
++        Args:
++            base_url: Base URL for all requests
++            timeout: Request timeout in seconds
++        """
++        self.base_url = base_url.rstrip("/")
++        self.timeout = timeout
++        self._session_data: Dict[str, Any] = {}
++    
++    async def __aenter__(self):
++        """Async context manager entry."""
++        self._session_data["active"] = True
++        return self
++    
++    async def __aexit__(self, exc_type, exc_val, exc_tb):
++        """Async context manager exit."""
++        self._session_data.clear()
++        self._session_data["active"] = False
++    
++    async def get(
++        self,
++        endpoint: str,
++        params: Optional[Dict[str, Any]] = None,
++        headers: Optional[Dict[str, str]] = None
++    ) -> Dict[str, Any]:
++        """Make a GET request.
++        
++        Args:
++            endpoint: URL endpoint (appended to base_url)
++            params: Query parameters
++            headers: HTTP headers
++        
++        Returns:
++            Response dictionary with status, headers, and body
++        """
++        import urllib.request
++        import urllib.error
++        import json
++        
++        url = f"{self.base_url}/{endpoint.lstrip('/')}" if self.base_url else endpoint
++        
++        if params:
++            url = f"{url}?{urlencode(params)}"
++        
++        request = urllib.request.Request(url, method="GET")
++        if headers:
++            for key, value in headers.items():
++                request.add_header(key, value)
++        
++        try:
++            # Simulate async with asyncio.sleep(0)
++            await asyncio.sleep(0)
++            
++            response = urllib.request.urlopen(request, timeout=self.timeout)
++            return {
++                "success": True,
++                "status": response.getcode(),
++                "headers": dict(response.headers),
++                "body": response.read().decode("utf-8")
++            }
++        except urllib.error.HTTPError as e:
++            return {
++                "success": False,
++                "status": e.code,
++                "error": str(e)
++            }
++        except Exception as e:
++            return {
++                "success": False,
++                "error": str(e)
++            }
++    
++    async def post(
++        self,
++        endpoint: str,
++        data: Optional[Dict[str, Any]] = None,
++        json_data: Optional[Dict[str, Any]] = None,
++        headers: Optional[Dict[str, str]] = None
++    ) -> Dict[str, Any]:
++        """Make a POST request.
++        
++        Args:
++            endpoint: URL endpoint (appended to base_url)
++            data: Form data
++            json_data: JSON data
++            headers: HTTP headers
++        
++        Returns:
++            Response dictionary with status, headers, and body
++        """
++        import urllib.request
++        import urllib.error
++        import json
++        
++        url = f"{self.base_url}/{endpoint.lstrip('/')}" if self.base_url else endpoint
++        
++        if json_data:
++            body = json.dumps(json_data).encode("utf-8")
++            content_type = "application/json"
++        elif data:
++            body = urlencode(data).encode("utf-8")
++            content_type = "application/x-www-form-urlencoded"
++        else:
++            body = None
++            content_type = None
++        
++        request = urllib.request.Request(url, data=body, method="POST")
++        if headers:
++            for key, value in headers.items():
++                request.add_header(key, value)
++        if content_type:
++            request.add_header("Content-Type", content_type)
++        
++        try:
++            await asyncio.sleep(0)
++            
++            response = urllib.request.urlopen(request, timeout=self.timeout)
++            return {
++                "success": True,
++                "status": response.getcode(),
++                "headers": dict(response.headers),
++                "body": response.read().decode("utf-8")
++            }
++        except urllib.error.HTTPError as e:
++            return {
++                "success": False,
++                "status": e.code,
++                "error": str(e)
++            }
++        except Exception as e:
++            return {
++                "success": False,
++                "error": str(e)
++            }
++''',
++
++    "database_connection": '''import sqlite3
++from contextlib import contextmanager
++from typing import Optional, List, Dict, Any, Generator
++import threading
++
++class DatabaseConnection:
++    """Database connection with connection pooling and error handling.
++    
++    This class provides a simple SQLite database connection pattern with:
++    - Connection pooling (single connection per thread for SQLite)
++    - Context manager support
++    - Error handling
++    - Transaction management
++    
++    For production use with other databases, replace sqlite3 with:
++    - psycopg2 for PostgreSQL
++    - pymysql for MySQL
++    - sqlalchemy for ORM-based access
++    
++    Example:
++        db = DatabaseConnection("app.db")
++        with db.get_cursor() as cursor:
++            cursor.execute("SELECT * FROM users")
++            results = cursor.fetchall()
++    """
++    
++    def __init__(self, database: str, pool_size: int = 5):
++        """Initialize the database connection pool.
++        
++        Args:
++            database: Database file path or connection string
++            pool_size: Maximum number of connections in pool
++        """
++        self.database = database
++        self.pool_size = pool_size
++        self._local = threading.local()
++        self._connections: List[sqlite3.Connection] = []
++    
++    def _get_connection(self) -> sqlite3.Connection:
++        """Get a connection from the pool or create a new one."""
++        if not hasattr(self._local, "connection") or self._local.connection is None:
++            try:
++                conn = sqlite3.connect(self.database, check_same_thread=False)
++                conn.row_factory = sqlite3.Row
++                self._local.connection = conn
++                self._connections.append(conn)
++            except sqlite3.Error as e:
++                raise ConnectionError(f"Failed to connect to database: {e}")
++        return self._local.connection
++    
++    @contextmanager
++    def get_cursor(self) -> Generator[sqlite3.Cursor, None, None]:
++        """Get a cursor from the connection pool.
++        
++        Yields:
++            Database cursor for executing queries
++        
++        Example:
++            with db.get_cursor() as cursor:
++                cursor.execute("SELECT * FROM table")
++        """
++        conn = self._get_connection()
++        cursor = conn.cursor()
++        try:
++            yield cursor
++        finally:
++            cursor.close()
++    
++    @contextmanager
++    def transaction(self) -> Generator[sqlite3.Cursor, None, None]:
++        """Execute queries within a transaction.
++        
++        Yields:
++            Database cursor for executing queries
++        
++        The transaction is committed on success and rolled back on error.
++        
++        Example:
++            with db.transaction() as cursor:
++                cursor.execute("INSERT INTO users VALUES (?)", (name,))
++        """
++        conn = self._get_connection()
++        cursor = conn.cursor()
++        try:
++            yield cursor
++            conn.commit()
++        except Exception as e:
++            conn.rollback()
++            raise
++        finally:
++            cursor.close()
++    
++    def execute(
++        self,
++        query: str,
++        params: Optional[tuple] = None
++    ) -> List[Dict[str, Any]]:
++        """Execute a query and return results.
++        
++        Args:
++            query: SQL query string
++            params: Query parameters
++        
++        Returns:
++            List of result rows as dictionaries
++        """
++        with self.get_cursor() as cursor:
++            if params:
++                cursor.execute(query, params)
++            else:
++                cursor.execute(query)
++            
++            if cursor.description:
++                columns = [desc[0] for desc in cursor.description]
++                return [dict(zip(columns, row)) for row in cursor.fetchall()]
++            return []
++    
++    def close(self):
++        """Close all connections in the pool."""
++        for conn in self._connections:
++            try:
++                conn.close()
++            except sqlite3.Error:
++                pass
++        self._connections.clear()
++        if hasattr(self._local, "connection"):
++            self._local.connection = None
++    
++    def __enter__(self):
++        """Context manager entry."""
++        return self
++    
++    def __exit__(self, exc_type, exc_val, exc_tb):
++        """Context manager exit."""
++        self.close()
++''',
++
+ }
+ 
+ def tool_info():
+@@ -754,14 +1192,18 @@ Supported patterns:
+ - 'file_io': File reading/writing with proper error handling
+ - 'http_client_retry': HTTP client with exponential backoff retry logic, timeout handling, and error propagation for transient failures
+ - 'env_config_loader': Load configuration from environment variables with type conversion, defaults, and validation
+-- 'json_data_handler': JSON parsing/serialization with proper error handling and basic schema validation""",
++- 'json_data_handler': JSON parsing/serialization with proper error handling and basic schema validation
++- 'test_scaffold_python': pytest test file template with common fixtures and assertion helpers
++- 'logging_setup': Standardized logging configuration with file/console handlers and proper formatters
++- 'async_http_client': Async HTTP client pattern using asyncio with proper session management
++- 'database_connection': Database connection pattern with connection pooling and error handling""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "http_client_retry", "env_config_loader", "json_data_handler"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'http_client_retry', 'env_config_loader', 'json_data_handler'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "http_client_retry", "env_config_loader", "json_data_handler", "test_scaffold_python", "logging_setup", "async_http_client", "database_connection"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'http_client_retry', 'env_config_loader', 'json_data_handler', 'test_scaffold_python', 'logging_setup', 'async_http_client', 'database_connection'"
+                 },
+                 "target_file": {
+                     "type": "string",

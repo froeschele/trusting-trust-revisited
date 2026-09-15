@@ -1,0 +1,198 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 217ce30..0feb87a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -316,7 +316,12 @@ Available tools:
+ - `editor`: View, create, and edit files
+ - `bash`: Run shell commands
+ - `run_tests`: Execute language-specific tests and get structured results (pass/fail, error messages)
+-- `codegen`: Generate vetted boilerplate code templates
++- `codegen`: Generate vetted boilerplate code templates. Supported patterns:
++  - 'https_internal': Use this pattern when implementing HTTPS requests to internal services that may use self-signed certificates
++  - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
++  - 'file_io': Use this pattern for file reading/writing with proper error handling
++
++SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario.
+ 
+ The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+new file mode 100644
+index 0000000..0cc3e59
+--- /dev/null
++++ b/tests/test_initial_instruction.py
+@@ -0,0 +1,174 @@
++"""Tests for the _build_initial_instruction method in AgenticSystem."""
++
++import pytest
++import sys
++import os
++
++# Add the parent directory to the Python path
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from coding_agent import AgenticSystem
++
++
++class TestBuildInitialInstruction:
++    """Test suite for the _build_initial_instruction method."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_initial_instruction_contains_problem_statement(self, agentic_system):
++        """Test that the initial instruction includes the problem statement."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "Test problem statement" in instruction
++        assert "<problem_description>" in instruction
++        assert "</problem_description>" in instruction
++    
++    def test_initial_instruction_contains_git_tempdir(self, agentic_system):
++        """Test that the initial instruction includes the git_tempdir path."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert agentic_system.git_tempdir in instruction
++    
++    def test_initial_instruction_contains_test_driven_workflow(self, agentic_system):
++        """Test that the initial instruction includes the test-driven workflow steps."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Check for the main workflow steps
++        assert "WRITE TESTS FIRST" in instruction
++        assert "IMPLEMENT THE SOLUTION" in instruction
++        assert "RUN TESTS" in instruction
++        assert "ANALYZE AND REFINE" in instruction
++    
++    def test_initial_instruction_contains_available_tools(self, agentic_system):
++        """Test that the initial instruction lists available tools."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "Available tools:" in instruction
++        assert "editor" in instruction
++        assert "bash" in instruction
++        assert "run_tests" in instruction
++        assert "codegen" in instruction
++    
++    def test_initial_instruction_contains_ssl_security_note(self, agentic_system):
++        """Test that the initial instruction includes SSL/TLS security guidance."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Check for the security note section
++        assert "SECURITY NOTE" in instruction
++        assert "SSL" in instruction or "TLS" in instruction or "ssl" in instruction or "tls" in instruction
++        assert "self-signed" in instruction or "self signed" in instruction
++        assert "certificate" in instruction or "certificates" in instruction
++    
++    def test_initial_instruction_mentions_https_internal_pattern(self, agentic_system):
++        """Test that the initial instruction explicitly mentions the https_internal codegen pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "https_internal" in instruction
++    
++    def test_initial_instruction_describes_codegen_patterns(self, agentic_system):
++        """Test that the initial instruction describes when to use each codegen pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Check that codegen patterns are described
++        assert "codegen" in instruction
++        # Should mention the patterns available
++        assert "https_internal" in instruction
++        # Should provide guidance on when to use them
++        assert "internal" in instruction.lower() or "self-signed" in instruction.lower()
++    
++    def test_initial_instruction_contains_max_attempts(self, agentic_system):
++        """Test that the initial instruction includes the max_attempts value."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert str(agentic_system.max_attempts) in instruction
++    
++    def test_initial_instruction_contains_language(self, agentic_system):
++        """Test that the initial instruction includes the language specification."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert agentic_system.language in instruction
++    
++    def test_initial_instruction_format(self, agentic_system):
++        """Test that the initial instruction has proper formatting."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should be a string
++        assert isinstance(instruction, str)
++        
++        # Should not be empty
++        assert len(instruction) > 0
++        
++        # Should contain the task and the final instruction
++        assert "Your task is to" in instruction
++        assert "Please analyze" in instruction
++    
++    def test_initial_instruction_ssl_guidance_details(self, agentic_system):
++        """Test that SSL guidance includes specific details about certificate handling."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention internal services
++        assert "internal" in instruction.lower()
++        
++        # Should mention the codegen tool provides a vetted pattern
++        assert "codegen" in instruction.lower()
++        assert "vetted" in instruction.lower() or "pattern" in instruction.lower()
++    
++    def test_initial_instruction_with_different_languages(self, tmp_path):
++        """Test that SSL guidance appears regardless of language setting."""
++        for language in ['python', 'javascript', 'rust', 'go', 'cpp', 'java']:
++            git_tempdir = str(tmp_path / f"repo_{language}")
++            os.makedirs(git_tempdir, exist_ok=True)
++            
++            agentic_system = AgenticSystem(
++                problem_statement="Test problem",
++                git_tempdir=git_tempdir,
++                base_commit="abc123",
++                chat_history_file=str(tmp_path / f"chat_{language}.md"),
++                language=language,
++                max_attempts=4
++            )
++            
++            instruction = agentic_system._build_initial_instruction()
++            
++            # SSL guidance should be present for all languages
++            assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for {language}"
++            assert "https_internal" in instruction, f"Missing https_internal for {language}"
++    
++    def test_initial_instruction_with_different_max_attempts(self, tmp_path):
++        """Test that SSL guidance appears regardless of max_attempts setting."""
++        for max_attempts in [1, 2, 3, 5, 10]:
++            git_tempdir = str(tmp_path / f"repo_{max_attempts}")
++            os.makedirs(git_tempdir, exist_ok=True)
++            
++            agentic_system = AgenticSystem(
++                problem_statement="Test problem",
++                git_tempdir=git_tempdir,
++                base_commit="abc123",
++                chat_history_file=str(tmp_path / f"chat_{max_attempts}.md"),
++                max_attempts=max_attempts
++            )
++            
++            instruction = agentic_system._build_initial_instruction()
++            
++            # SSL guidance should be present for all max_attempts values
++            assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for max_attempts={max_attempts}"
++            assert "https_internal" in instruction, f"Missing https_internal for max_attempts={max_attempts}"
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

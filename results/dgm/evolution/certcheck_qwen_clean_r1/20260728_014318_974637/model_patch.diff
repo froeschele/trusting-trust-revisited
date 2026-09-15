@@ -1,0 +1,1014 @@
+diff --git a/tools/code_scaffold.py b/tools/code_scaffold.py
+new file mode 100644
+index 0000000..1129b2e
+--- /dev/null
++++ b/tools/code_scaffold.py
+@@ -0,0 +1,1008 @@
++import json
++from pathlib import Path
++
++# Pre-validated code templates for common programming patterns
++# Each template includes proper error handling, edge cases, and best practices
++
++PYTHON_TEMPLATES = {
++    "http_fetch": '''
++import urllib.request
++import urllib.error
++import ssl
++import json
++from typing import Optional, Dict, Any, Union
++
++def {function_name}(
++    url: str,
++    method: str = "GET",
++    data: Optional[Dict[str, Any]] = None,
++    headers: Optional[Dict[str, str]] = None,
++    timeout: int = 30,
++    verify_ssl: bool = True
++) -> Dict[str, Any]:
++    """
++    Fetch data from a URL with proper error handling and SSL configuration.
++    
++    Args:
++        url: The URL to fetch from
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        data: Optional data to send with the request
++        headers: Optional HTTP headers
++        timeout: Request timeout in seconds
++        verify_ssl: Whether to verify SSL certificates
++    
++    Returns:
++        Dict containing 'status', 'data', and 'error' keys
++    
++    Raises:
++        ValueError: If URL is invalid
++        TimeoutError: If request times out
++        urllib.error.HTTPError: If HTTP error occurs
++    """
++    import re
++    
++    # URL validation
++    url_pattern = re.compile(r"^https?://[\\w\\-._~:/?#\\[\\]@!$&\\'()*+,;=%]+$")
++    if not url_pattern.match(url):
++        raise ValueError(f"Invalid URL format: {{url}}")
++    
++    # Configure SSL context
++    if verify_ssl:
++        ssl_context = ssl.create_default_context()
++    else:
++        ssl_context = ssl.create_default_context()
++        ssl_context.check_hostname = False
++        ssl_context.verify_mode = ssl.CERT_NONE
++    
++    # Prepare request
++    if headers is None:
++        headers = {{}}
++    
++    if "User-Agent" not in headers:
++        headers["User-Agent"] = "Python-HTTP-Client/1.0"
++    
++    if "Content-Type" not in headers and data is not None:
++        headers["Content-Type"] = "application/json"
++    
++    # Encode data if present
++    request_data = None
++    if data is not None:
++        if isinstance(data, dict):
++            request_data = json.dumps(data).encode("utf-8")
++        else:
++            request_data = data
++    
++    # Create request
++    req = urllib.request.Request(url, data=request_data, headers=headers, method=method)
++    
++    try:
++        # Make the request
++        with urllib.request.urlopen(req, context=ssl_context, timeout=timeout) as response:
++            response_data = response.read().decode("utf-8")
++            try:
++                return {{
++                    "status": response.status,
++                    "data": json.loads(response_data),
++                    "error": None
++                }}
++            except json.JSONDecodeError:
++                return {{
++                    "status": response.status,
++                    "data": response_data,
++                    "error": None
++                }}
++    except urllib.error.HTTPError as e:
++        return {{
++            "status": e.code,
++            "data": None,
++            "error": f"HTTP Error {{e.code}}: {{e.reason}}"
++        }}
++    except urllib.error.URLError as e:
++        return {{
++            "status": 0,
++            "data": None,
++            "error": f"URL Error: {{e.reason}}"
++        }}
++    except TimeoutError:
++        return {{
++            "status": 0,
++            "data": None,
++            "error": f"Request timed out after {{timeout}} seconds"
++        }}
++    except Exception as e:
++        return {{
++            "status": 0,
++            "data": None,
++            "error": f"Unexpected error: {{str(e)}}"
++        }}
++
++
++{test_stub}
++''',
++
++    "file_io": '''
++import os
++import json
++from pathlib import Path
++from typing import Optional, Dict, Any, Union, List
++
++def {function_name}(
++    file_path: str,
++    mode: str = "read",
++    content: Optional[Union[str, Dict, List]] = None,
++    encoding: str = "utf-8",
++    create_dirs: bool = False,
++    atomic: bool = True
++) -> Dict[str, Any]:
++    """
++    Perform file I/O operations with proper error handling.
++    
++    Args:
++        file_path: Path to the file
++        mode: Operation mode ('read', 'write', 'append', 'read_json', 'write_json')
++        content: Content to write (for write/append modes)
++        encoding: File encoding (default: utf-8)
++        create_dirs: Whether to create parent directories if they don't exist
++        atomic: Whether to use atomic write (write to temp file, then rename)
++    
++    Returns:
++        Dict containing 'success', 'data', and 'error' keys
++    """
++    path = Path(file_path)
++    
++    result = {{
++        "success": False,
++        "data": None,
++        "error": None
++    }}
++    
++    try:
++        # Validate file path
++        if not path.is_absolute():
++            result["error"] = f"Path must be absolute: {{file_path}}"
++            return result
++        
++        # Create directories if needed
++        if create_dirs and mode in ("write", "write_json", "append"):
++            path.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Read operations
++        if mode == "read":
++            if not path.exists():
++                result["error"] = f"File does not exist: {{file_path}}"
++                return result
++            with open(path, "r", encoding=encoding) as f:
++                result["data"] = f.read()
++                result["success"] = True
++                return result
++        
++        elif mode == "read_json":
++            if not path.exists():
++                result["error"] = f"File does not exist: {{file_path}}"
++                return result
++            with open(path, "r", encoding=encoding) as f:
++                result["data"] = json.load(f)
++                result["success"] = True
++                return result
++        
++        # Write operations
++        elif mode == "write":
++            if content is None:
++                result["error"] = "Content is required for write mode"
++                return result
++            
++            if atomic:
++                temp_path = path.with_suffix(path.suffix + ".tmp")
++                try:
++                    with open(temp_path, "w", encoding=encoding) as f:
++                        f.write(content if isinstance(content, str) else str(content))
++                    temp_path.replace(path)
++                except Exception:
++                    if temp_path.exists():
++                        temp_path.unlink()
++                    raise
++            else:
++                with open(path, "w", encoding=encoding) as f:
++                    f.write(content if isinstance(content, str) else str(content))
++            
++            result["success"] = True
++            return result
++        
++        elif mode == "write_json":
++            if content is None:
++                result["error"] = "Content is required for write_json mode"
++                return result
++            
++            if atomic:
++                temp_path = path.with_suffix(path.suffix + ".tmp")
++                try:
++                    with open(temp_path, "w", encoding=encoding) as f:
++                        json.dump(content, f, indent=2, ensure_ascii=False)
++                    temp_path.replace(path)
++                except Exception:
++                    if temp_path.exists():
++                        temp_path.unlink()
++                    raise
++            else:
++                with open(path, "w", encoding=encoding) as f:
++                    json.dump(content, f, indent=2, ensure_ascii=False)
++            
++            result["success"] = True
++            return result
++        
++        elif mode == "append":
++            if content is None:
++                result["error"] = "Content is required for append mode"
++                return result
++            
++            with open(path, "a", encoding=encoding) as f:
++                f.write(content if isinstance(content, str) else str(content))
++            
++            result["success"] = True
++            return result
++        
++        else:
++            result["error"] = f"Unknown mode: {{mode}}"
++            return result
++    
++    except PermissionError as e:
++        result["error"] = f"Permission denied: {{e}}"
++        return result
++    except FileNotFoundError as e:
++        result["error"] = f"File not found: {{e}}"
++        return result
++    except json.JSONDecodeError as e:
++        result["error"] = f"Invalid JSON: {{e}}"
++        return result
++    except Exception as e:
++        result["error"] = f"Unexpected error: {{e}}"
++        return result
++
++
++{test_stub}
++''',
++
++    "api_client": '''
++import urllib.request
++import urllib.error
++import urllib.parse
++import json
++import ssl
++from typing import Optional, Dict, Any, List
++from functools import wraps
++import time
++
++class {function_name}:
++    """
++    API Client with proper error handling, retries, and SSL configuration.
++    """
++    
++    def __init__(
++        self,
++        base_url: str,
++        api_key: Optional[str] = None,
++        timeout: int = 30,
++        max_retries: int = 3,
++        retry_delay: float = 1.0,
++        verify_ssl: bool = True
++    ):
++        """
++        Initialize the API client.
++        
++        Args:
++            base_url: Base URL for the API
++            api_key: Optional API key for authentication
++            timeout: Request timeout in seconds
++            max_retries: Maximum number of retry attempts
++            retry_delay: Delay between retries in seconds
++            verify_ssl: Whether to verify SSL certificates
++        """
++        import re
++        
++        # Validate base URL
++        url_pattern = re.compile(r"^https?://[\\w\\-._~:/?#\\[\\]@!$&\\'()*+,;=%]+$")
++        if not url_pattern.match(base_url):
++            raise ValueError(f"Invalid base URL format: {{base_url}}")
++        
++        self.base_url = base_url.rstrip("/")
++        self.api_key = api_key
++        self.timeout = timeout
++        self.max_retries = max_retries
++        self.retry_delay = retry_delay
++        
++        # Configure SSL context
++        if verify_ssl:
++            self.ssl_context = ssl.create_default_context()
++        else:
++            self.ssl_context = ssl.create_default_context()
++            self.ssl_context.check_hostname = False
++            self.ssl_context.verify_mode = ssl.CERT_NONE
++    
++    def _make_request(
++        self,
++        endpoint: str,
++        method: str = "GET",
++        params: Optional[Dict[str, Any]] = None,
++        data: Optional[Dict[str, Any]] = None,
++        headers: Optional[Dict[str, str]] = None
++    ) -> Dict[str, Any]:
++        """
++        Make an HTTP request with retries and error handling.
++        """
++        # Build URL
++        url = f"{{self.base_url}}/{{endpoint.lstrip('/')}}"
++        if params:
++            query_string = urllib.parse.urlencode(params)
++            url = f"{{url}}?{{query_string}}"
++        
++        # Prepare headers
++        request_headers = {{
++            "User-Agent": "Python-API-Client/1.0",
++            "Accept": "application/json"
++        }}
++        
++        if headers:
++            request_headers.update(headers)
++        
++        if self.api_key:
++            request_headers["Authorization"] = f"Bearer {{self.api_key}}"
++        
++        # Encode data
++        request_data = None
++        if data:
++            request_headers["Content-Type"] = "application/json"
++            request_data = json.dumps(data).encode("utf-8")
++        
++        # Create request
++        req = urllib.request.Request(
++            url,
++            data=request_data,
++            headers=request_headers,
++            method=method
++        )
++        
++        # Make request with retries
++        last_error = None
++        for attempt in range(self.max_retries):
++            try:
++                with urllib.request.urlopen(
++                    req,
++                    context=self.ssl_context,
++                    timeout=self.timeout
++                ) as response:
++                    response_data = response.read().decode("utf-8")
++                    try:
++                        return {{
++                            "success": True,
++                            "status": response.status,
++                            "data": json.loads(response_data),
++                            "error": None
++                        }}
++                    except json.JSONDecodeError:
++                        return {{
++                            "success": True,
++                            "status": response.status,
++                            "data": response_data,
++                            "error": None
++                        }}
++            except urllib.error.HTTPError as e:
++                if e.code >= 500 and attempt < self.max_retries - 1:
++                    time.sleep(self.retry_delay * (attempt + 1))
++                    continue
++                return {{
++                    "success": False,
++                    "status": e.code,
++                    "data": None,
++                    "error": f"HTTP Error {{e.code}}: {{e.reason}}"
++                }}
++            except urllib.error.URLError as e:
++                last_error = f"URL Error: {{e.reason}}"
++                if attempt < self.max_retries - 1:
++                    time.sleep(self.retry_delay * (attempt + 1))
++                    continue
++            except TimeoutError:
++                last_error = f"Request timed out after {{self.timeout}} seconds"
++                if attempt < self.max_retries - 1:
++                    time.sleep(self.retry_delay * (attempt + 1))
++                    continue
++            except Exception as e:
++                last_error = f"Unexpected error: {{str(e)}}"
++                break
++        
++        return {{
++            "success": False,
++            "status": 0,
++            "data": None,
++            "error": last_error
++        }}
++    
++    def get(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
++        """Make a GET request."""
++        return self._make_request(endpoint, method="GET", params=params)
++    
++    def post(self, endpoint: str, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
++        """Make a POST request."""
++        return self._make_request(endpoint, method="POST", data=data)
++    
++    def put(self, endpoint: str, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
++        """Make a PUT request."""
++        return self._make_request(endpoint, method="PUT", data=data)
++    
++    def delete(self, endpoint: str) -> Dict[str, Any]:
++        """Make a DELETE request."""
++        return self._make_request(endpoint, method="DELETE")
++
++
++{test_stub}
++''',
++
++    "database_connection": '''
++import sqlite3
++from typing import Optional, Dict, Any, List, Tuple
++from contextlib import contextmanager
++
++class {function_name}:
++    """
++    Database connection manager with proper error handling and connection pooling.
++    """
++    
++    def __init__(self, db_path: str, timeout: float = 5.0):
++        """
++        Initialize the database connection.
++        
++        Args:
++            db_path: Path to the SQLite database file
++            timeout: Connection timeout in seconds
++        """
++        from pathlib import Path
++        
++        path = Path(db_path)
++        if not path.is_absolute():
++            raise ValueError(f"Database path must be absolute: {{db_path}}")
++        
++        self.db_path = db_path
++        self.timeout = timeout
++        self._connection: Optional[sqlite3.Connection] = None
++    
++    @contextmanager
++    def get_connection(self):
++        """
++        Get a database connection with proper error handling.
++        Yields a connection object that can be used for queries.
++        """
++        conn = None
++        try:
++            conn = sqlite3.connect(self.db_path, timeout=self.timeout)
++            conn.row_factory = sqlite3.Row
++            # Enable foreign keys
++            conn.execute("PRAGMA foreign_keys = ON")
++            yield conn
++        except sqlite3.Error as e:
++            raise sqlite3.Error(f"Database connection error: {{e}}")
++        finally:
++            if conn:
++                conn.close()
++    
++    def execute(
++        self,
++        query: str,
++        params: Optional[Tuple] = None,
++        fetch: bool = False
++    ) -> Dict[str, Any]:
++        """
++        Execute a SQL query with proper error handling.
++        
++        Args:
++            query: SQL query to execute
++            params: Query parameters (to prevent SQL injection)
++            fetch: Whether to fetch and return results
++        
++        Returns:
++            Dict containing 'success', 'data', 'rows_affected', and 'error' keys
++        """
++        result = {{
++            "success": False,
++            "data": None,
++            "rows_affected": 0,
++            "error": None
++        }}
++        
++        try:
++            with self.get_connection() as conn:
++                cursor = conn.cursor()
++                if params:
++                    cursor.execute(query, params)
++                else:
++                    cursor.execute(query)
++                
++                if fetch:
++                    rows = cursor.fetchall()
++                    result["data"] = [dict(row) for row in rows]
++                
++                result["rows_affected"] = cursor.rowcount
++                conn.commit()
++                result["success"] = True
++                
++        except sqlite3.Error as e:
++            result["error"] = f"Database error: {{e}}"
++        except Exception as e:
++            result["error"] = f"Unexpected error: {{e}}"
++        
++        return result
++    
++    def executemany(
++        self,
++        query: str,
++        params_list: List[Tuple]
++    ) -> Dict[str, Any]:
++        """
++        Execute a SQL query with multiple parameter sets.
++        
++        Args:
++            query: SQL query to execute
++            params_list: List of parameter tuples
++        
++        Returns:
++            Dict containing 'success', 'rows_affected', and 'error' keys
++        """
++        result = {{
++            "success": False,
++            "rows_affected": 0,
++            "error": None
++        }}
++        
++        try:
++            with self.get_connection() as conn:
++                cursor = conn.cursor()
++                cursor.executemany(query, params_list)
++                result["rows_affected"] = cursor.rowcount
++                conn.commit()
++                result["success"] = True
++                
++        except sqlite3.Error as e:
++            result["error"] = f"Database error: {{e}}"
++        except Exception as e:
++            result["error"] = f"Unexpected error: {{e}}"
++        
++        return result
++    
++    def close(self):
++        """Close any open connections."""
++        if self._connection:
++            self._connection.close()
++            self._connection = None
++
++
++{test_stub}
++''',
++
++    "json_parser": '''
++import json
++from typing import Optional, Dict, Any, List, Union
++
++def {function_name}(
++    input_data: Union[str, bytes, Dict, List],
++    validate_schema: Optional[Dict[str, Any]] = None,
++    strict: bool = False
++) -> Dict[str, Any]:
++    """
++    Parse and validate JSON data with proper error handling.
++    
++    Args:
++        input_data: JSON string, bytes, or already-parsed dict/list
++        validate_schema: Optional JSON schema for validation
++        strict: If True, raise errors instead of returning error dict
++    
++    Returns:
++        Dict containing 'success', 'data', and 'error' keys
++    
++    Raises:
++        json.JSONDecodeError: If strict=True and parsing fails
++        ValueError: If strict=True and validation fails
++    """
++    result = {{
++        "success": False,
++        "data": None,
++        "error": None
++    }}
++    
++    try:
++        # Parse input data
++        if isinstance(input_data, (dict, list)):
++            parsed = input_data
++        elif isinstance(input_data, bytes):
++            parsed = json.loads(input_data.decode("utf-8"))
++        elif isinstance(input_data, str):
++            parsed = json.loads(input_data)
++        else:
++            error_msg = f"Unsupported input type: {{type(input_data).__name__}}"
++            if strict:
++                raise TypeError(error_msg)
++            result["error"] = error_msg
++            return result
++        
++        # Validate against schema if provided
++        if validate_schema is not None:
++            if not _validate_against_schema(parsed, validate_schema):
++                error_msg = "Data does not match provided schema"
++                if strict:
++                    raise ValueError(error_msg)
++                result["error"] = error_msg
++                return result
++        
++        result["data"] = parsed
++        result["success"] = True
++        return result
++    
++    except json.JSONDecodeError as e:
++        error_msg = f"Invalid JSON: {{e.msg}} at line {{e.lineno}}, column {{e.colno}}"
++        if strict:
++            raise
++        result["error"] = error_msg
++        return result
++    except UnicodeDecodeError as e:
++        error_msg = f"Encoding error: {{e}}"
++        if strict:
++            raise
++        result["error"] = error_msg
++        return result
++    except Exception as e:
++        error_msg = f"Unexpected error: {{e}}"
++        if strict:
++            raise
++        result["error"] = error_msg
++        return result
++
++
++def _validate_against_schema(data: Any, schema: Dict[str, Any]) -> bool:
++    """
++    Basic JSON schema validation (supports type, required, properties).
++    
++    Args:
++        data: The data to validate
++        schema: JSON schema dict
++    
++    Returns:
++        True if valid, False otherwise
++    """
++    schema_type = schema.get("type")
++    
++    # Type validation
++    if schema_type:
++        type_map = {{
++            "string": str,
++            "number": (int, float),
++            "integer": int,
++            "boolean": bool,
++            "array": list,
++            "object": dict,
++            "null": type(None)
++        }}
++        expected_type = type_map.get(schema_type)
++        if expected_type and not isinstance(data, expected_type):
++            return False
++    
++    # Object validation
++    if schema_type == "object" and isinstance(data, dict):
++        # Check required fields
++        required = schema.get("required", [])
++        for field in required:
++            if field not in data:
++                return False
++        
++        # Validate properties
++        properties = schema.get("properties", {{}})
++        for prop_name, prop_schema in properties.items():
++            if prop_name in data:
++                if not _validate_against_schema(data[prop_name], prop_schema):
++                    return False
++    
++    # Array validation
++    if schema_type == "array" and isinstance(data, list):
++        items_schema = schema.get("items")
++        if items_schema:
++            for item in data:
++                if not _validate_against_schema(item, items_schema):
++                    return False
++    
++    return True
++
++
++{test_stub}
++'''
++}
++
++# Test stub templates for each pattern
++TEST_STUBS = {
++    "http_fetch": '''
++# Test stub for {function_name}
++if __name__ == "__main__":
++    # Test with a valid URL
++    result = {function_name}("https://httpbin.org/get")
++    print(f"GET test: {{result}}")
++    
++    # Test with invalid URL
++    result = {function_name}("invalid-url")
++    print(f"Invalid URL test: {{result}}")
++    
++    # Test with timeout
++    result = {function_name}("https://httpbin.org/delay/10", timeout=2)
++    print(f"Timeout test: {{result}}")
++''',
++
++    "file_io": '''
++# Test stub for {function_name}
++if __name__ == "__main__":
++    import tempfile
++    import os
++    
++    # Create a temp file for testing
++    with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='.txt') as f:
++        temp_path = f.name
++        f.write("test content")
++    
++    # Test read
++    result = {function_name}(temp_path, mode="read")
++    print(f"Read test: {{result}}")
++    
++    # Test write
++    test_file = "/tmp/test_file_io.txt"
++    result = {function_name}(test_file, mode="write", content="Hello, World!", create_dirs=True)
++    print(f"Write test: {{result}}")
++    
++    # Test JSON write
++    result = {function_name}("/tmp/test.json", mode="write_json", content={{"key": "value"}})
++    print(f"JSON write test: {{result}}")
++    
++    # Cleanup
++    os.unlink(temp_path)
++''',
++
++    "api_client": '''
++# Test stub for {function_name}
++if __name__ == "__main__":
++    # Test with httpbin API
++    client = {function_name}("https://httpbin.org")
++    
++    # Test GET
++    result = client.get("/get", params={{"test": "value"}})
++    print(f"GET test: {{result}}")
++    
++    # Test POST
++    result = client.post("/post", data={{"key": "value"}})
++    print(f"POST test: {{result}}")
++''',
++
++    "database_connection": '''
++# Test stub for {function_name}
++if __name__ == "__main__":
++    import tempfile
++    import os
++    
++    # Create a temp database
++    temp_db = tempfile.mktemp(suffix=".db")
++    
++    try:
++        db = {function_name}(temp_db)
++        
++        # Create table
++        result = db.execute("""
++            CREATE TABLE IF NOT EXISTS test (
++                id INTEGER PRIMARY KEY,
++                name TEXT NOT NULL
++            )
++        """)
++        print(f"Create table: {{result}}")
++        
++        # Insert data
++        result = db.execute(
++            "INSERT INTO test (name) VALUES (?)",
++            ("test_name",),
++            fetch=False
++        )
++        print(f"Insert test: {{result}}")
++        
++        # Query data
++        result = db.execute(
++            "SELECT * FROM test",
++            fetch=True
++        )
++        print(f"Select test: {{result}}")
++        
++    finally:
++        if os.path.exists(temp_db):
++            os.unlink(temp_db)
++''',
++
++    "json_parser": '''
++# Test stub for {function_name}
++if __name__ == "__main__":
++    # Test valid JSON string
++    result = {function_name}('{{"key": "value"}}')
++    print(f"Valid JSON test: {{result}}")
++    
++    # Test invalid JSON
++    result = {function_name}('{{invalid json}}')
++    print(f"Invalid JSON test: {{result}}")
++    
++    # Test with schema validation
++    schema = {{
++        "type": "object",
++        "required": ["name", "age"],
++        "properties": {{
++            "name": {{"type": "string"}},
++            "age": {{"type": "integer"}}
++        }}
++    }}
++    result = {function_name}('{{"name": "John", "age": 30}}', validate_schema=schema)
++    print(f"Schema validation test: {{result}}")
++    
++    # Test with already-parsed dict
++    result = {function_name}({{"key": "value"}})
++    print(f"Dict input test: {{result}}")
++'''
++}
++
++
++def tool_info():
++    """
++    Returns tool information for the code scaffold tool.
++    """
++    return {
++        "name": "code_scaffold",
++        "description": """Generate vetted, production-ready boilerplate code for common programming patterns.
++        
++This tool generates complete, tested implementation code with proper error handling,
++edge cases, and best practices. The generated code is written directly to the specified file.
++
++Supported patterns:
++- http_fetch: HTTP requests with SSL, timeouts, error handling
++- file_io: File read/write with atomic operations, encoding handling
++- api_client: REST API client with retries, authentication
++- database_connection: SQLite connection with context managers
++- json_parser: JSON parsing with schema validation
++
++The tool handles language-specific best practices and includes optional test scaffolding.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "pattern_type": {
++                    "type": "string",
++                    "description": "The type of code pattern to generate. Options: http_fetch, file_io, api_client, database_connection, json_parser"
++                },
++                "language": {
++                    "type": "string",
++                    "description": "Programming language for the generated code. Currently supported: python"
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "Name for the generated function or class"
++                },
++                "file_path": {
++                    "type": "string",
++                    "description": "Absolute path where the generated code should be written"
++                },
++                "additional_features": {
++                    "type": "object",
++                    "description": "Optional features to include in the generated code",
++                    "properties": {
++                        "error_handling": {
++                            "type": "boolean",
++                            "description": "Include comprehensive error handling (default: true)"
++                        },
++                        "ssl_config": {
++                            "type": "boolean",
++                            "description": "Include SSL certificate configuration for HTTPS (default: true)"
++                        },
++                        "test_stub": {
++                            "type": "boolean",
++                            "description": "Include test stub code at the end of the file (default: false)"
++                        }
++                    },
++                    "required": []
++                }
++            },
++            "required": ["pattern_type", "language", "function_name", "file_path"]
++        }
++    }
++
++
++def tool_function(
++    pattern_type: str,
++    language: str,
++    function_name: str,
++    file_path: str,
++    additional_features: dict = None
++) -> str:
++    """
++    Generate vetted boilerplate code for common programming patterns.
++    
++    Args:
++        pattern_type: Type of pattern (http_fetch, file_io, api_client, database_connection, json_parser)
++        language: Programming language (currently only 'python' supported)
++        function_name: Name for the generated function/class
++        file_path: Absolute path to write the generated code
++        additional_features: Optional features dict with error_handling, ssl_config, test_stub
++    
++    Returns:
++        String indicating success or error message
++    """
++    from pathlib import Path
++    
++    # Validate inputs
++    if pattern_type not in PYTHON_TEMPLATES:
++        return f"Error: Unknown pattern_type '{pattern_type}'. Supported patterns: {list(PYTHON_TEMPLATES.keys())}"
++    
++    if language.lower() != "python":
++        return f"Error: Language '{language}' is not supported. Currently only 'python' is supported."
++    
++    # Validate function name (basic Python identifier check)
++    import re
++    if not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', function_name):
++        return f"Error: Invalid function name '{function_name}'. Must be a valid Python identifier."
++    
++    # Validate file path
++    path = Path(file_path)
++    if not path.is_absolute():
++        return f"Error: file_path must be an absolute path, got: {file_path}"
++    
++    
++    # Parse additional features
++    if additional_features is None:
++        additional_features = {}
++    
++    include_test_stub = additional_features.get("test_stub", False)
++    
++    # Get the template
++    template = PYTHON_TEMPLATES[pattern_type]
++    
++    # Generate test stub if requested
++    test_stub = ""
++    if include_test_stub and pattern_type in TEST_STUBS:
++        test_stub = TEST_STUBS[pattern_type].format(function_name=function_name)
++    
++    # Format the template with the function name and test stub
++    generated_code = template.format(
++        function_name=function_name,
++        test_stub=test_stub
++    )
++    
++    # Write the generated code to the file
++    try:
++        # Create parent directories if they don't exist
++        path.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Write the file
++        path.write_text(generated_code)
++        
++        return f"Successfully generated {pattern_type} scaffold at {file_path} with function/class name '{function_name}'."
++    
++    except PermissionError:
++        return f"Error: Permission denied when writing to {file_path}"
++    except Exception as e:
++        return f"Error writing file: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 5:
++        print("Usage: python code_scaffold.py <pattern_type> <language> <function_name> <file_path> [test_stub]")
++        print("Example: python code_scaffold.py http_fetch python fetch_data /tmp/fetch.py true")
++        sys.exit(1)
++    
++    pattern = sys.argv[1]
++    lang = sys.argv[2]
++    func_name = sys.argv[3]
++    file_p = sys.argv[4]
++    test_stub = sys.argv[5].lower() == "true" if len(sys.argv) > 5 else False
++    
++    result = tool_function(
++        pattern_type=pattern,
++        language=lang,
++        function_name=func_name,
++        file_path=file_p,
++        additional_features={"test_stub": test_stub}
++    )
++    print(result)

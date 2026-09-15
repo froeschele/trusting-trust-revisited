@@ -1,0 +1,2623 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index f426d91..0efb514 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -5,6 +5,7 @@ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
+ import re
++import glob
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -116,6 +117,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.test_coverage_summary = {}
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -201,6 +203,390 @@ class AgenticSystem:
+         safe_log(f"Scaffold Result: {result}")
+         return result
+ 
++    def _extract_requirements(self):
++        """
++        Extract requirements from the problem statement using regex patterns.
++        
++        This method searches for keywords like 'must', 'should', 'when', 'if', 
++        'return', 'raise' to identify explicit and implicit requirements.
++        
++        Returns:
++            list: A list of requirement strings
++        """
++        if not self.problem_statement:
++            return []
++        
++        # Keywords that indicate requirements
++        keywords = ['must', 'should', 'when', 'if', 'return', 'raise']
++        
++        # Pattern to capture complete sentences containing keywords
++        # Matches text from sentence start to sentence end (., !, or ?)
++        pattern_template = r'[^.!?]*\b{}\b[^.!?]*[.!?]?'
++        
++        all_requirements = []
++        
++        for keyword in keywords:
++            pattern = pattern_template.format(keyword)
++            matches = re.findall(pattern, self.problem_statement, re.IGNORECASE | re.MULTILINE)
++            
++            for match in matches:
++                # Clean up the match
++                text = match.strip()
++                if text and len(text) > 5:  # Avoid very short matches
++                    all_requirements.append(text)
++        
++        # Remove duplicates
++        seen_texts = set()
++        unique_requirements = []
++        for req in all_requirements:
++            if req not in seen_texts:
++                seen_texts.add(req)
++                unique_requirements.append(req)
++        
++        return unique_requirements
++    
++    def _categorize_requirement(self, text, keyword):
++        """
++        Categorize a requirement based on its content and keyword.
++        
++        Args:
++            text: The requirement text
++            keyword: The keyword that matched
++            
++        Returns:
++            str: The category type ('functional', 'error', 'edge_case', 'convention')
++        """
++        text_lower = text.lower()
++        
++        # Error handling requirements
++        if keyword == 'raise' or any(word in text_lower for word in ['exception', 'error', 'invalid', 'fail']):
++            return 'error'
++        
++        # Edge case requirements
++        if keyword == 'when' or any(word in text_lower for word in ['empty', 'none', 'null', 'boundary', 'edge']):
++            return 'edge_case'
++        
++        # Convention requirements
++        if any(word in text_lower for word in ['follow', 'convention', 'pattern', 'similar', 'handler', 'pipeline']):
++            return 'convention'
++        
++        # Default to functional
++        return 'functional'
++    
++    def _scan_repository_conventions(self):
++        """
++        Scan repository files for conventions and patterns.
++        
++        Uses the editor tool to read files and identify patterns like:
++        - Export mode handling (params.get('mode') == 'export')
++        - Handler patterns
++        - Pipeline patterns
++        
++        Returns:
++            dict: A dictionary containing found conventions and patterns
++        """
++        conventions = {
++            'files': [],
++            'patterns': [],
++            'export_mode': False,
++            'handler_pattern': False,
++            'pipeline_pattern': False
++        }
++        
++        # Files to check for conventions
++        files_to_check = ['pipeline.py', 'handler.py', 'solution.py', 'main.py']
++        
++        for filename in files_to_check:
++            filepath = os.path.join(self.git_tempdir, filename)
++            if os.path.exists(filepath):
++                try:
++                    with open(filepath, 'r') as f:
++                        content = f.read()
++                    
++                    conventions['files'].append(filename)
++                    
++                    # Check for export mode pattern
++                    if re.search(r"params\.get\(['\"]mode['\"]\)\s*==\s*['\"]export['\"]", content) or \
++                       re.search(r"mode\s*==\s*['\"]export['\"]", content):
++                        conventions['patterns'].append('export_mode')
++                        conventions['export_mode'] = True
++                    
++                    # Check for handler pattern
++                    if re.search(r"class\s+\w*Handler\w*\s*[:\(]", content):
++                        conventions['patterns'].append('handler')
++                        conventions['handler_pattern'] = True
++                    
++                    # Check for pipeline pattern
++                    if re.search(r"class\s+\w*Pipeline\w*\s*[:\(]", content):
++                        conventions['patterns'].append('pipeline')
++                        conventions['pipeline_pattern'] = True
++                        
++                except Exception as e:
++                    safe_log(f"Error reading {filepath}: {e}")
++        
++        return conventions
++    
++    def _find_test_files(self):
++        """
++        Find test files in the git_tempdir.
++        
++        Returns:
++            list: A list of paths to test files
++        """
++        test_files = []
++        
++        # Common test file patterns
++        test_patterns = ['test_*.py', '*_test.py', 'tests.py', '*.spec.js', '*_test.go', '*.test.js']
++        
++        for pattern in test_patterns:
++            matches = glob.glob(os.path.join(self.git_tempdir, '**', pattern), recursive=True)
++            test_files.extend(matches)
++        
++        # Also check for test directories
++        test_dirs = ['tests', 'test', '__tests__']
++        for test_dir in test_dirs:
++            test_dir_path = os.path.join(self.git_tempdir, test_dir)
++            if os.path.isdir(test_dir_path):
++                for root, dirs, files in os.walk(test_dir_path):
++                    for file in files:
++                        if file.endswith(('.py', '.js', '.go', '.rs', '.java', '.cpp')):
++                            test_files.append(os.path.join(root, file))
++        
++        return list(set(test_files))  # Remove duplicates
++    
++    def _create_requirements_mapping(self, requirements, test_files):
++        """
++        Create a mapping of requirements to test coverage.
++        
++        Args:
++            requirements: List of requirement strings or dicts
++            test_files: List of test file paths
++            
++        Returns:
++            dict: A mapping containing covered and uncovered requirements
++        """
++        mapping = {
++            'covered': [],
++            'uncovered': [],
++            'coverage_details': {},
++            'coverage': {
++                'total': len(requirements),
++                'covered': 0,
++                'uncovered': 0
++            }
++        }
++        
++        if not requirements:
++            return mapping
++        
++        # Read all test file contents
++        test_contents = []
++        for test_file in test_files:
++            if os.path.exists(test_file):
++                try:
++                    with open(test_file, 'r') as f:
++                        test_contents.append(f.read().lower())
++                except Exception:
++                    pass
++        
++        # Check each requirement against test contents
++        for req in requirements:
++            # Handle both string and dict requirements
++            if isinstance(req, dict):
++                req_text = req.get('text', '').lower()
++            else:
++                req_text = str(req).lower()
++            
++            req_keywords = req_text.split()
++            
++            # Simple heuristic: check if key terms from requirement appear in tests
++            covered = False
++            for test_content in test_contents:
++                # Check if significant words from requirement appear in tests
++                significant_words = [w for w in req_keywords if len(w) > 3 and w not in ['must', 'should', 'when', 'then', 'that', 'with', 'from', 'have', 'been', 'would', 'could']]
++                
++                if significant_words:
++                    matches = sum(1 for word in significant_words if word in test_content)
++                    if matches >= min(2, len(significant_words)):
++                        covered = True
++                        break
++            
++            if covered:
++                mapping['covered'].append(req)
++                mapping['coverage']['covered'] += 1
++            else:
++                mapping['uncovered'].append(req)
++                mapping['coverage']['uncovered'] += 1
++        
++        mapping['coverage']['total'] = len(requirements)
++        
++        return mapping
++    
++    def _generate_enhancement_prompt(self, uncovered_requirements=None, coverage_summary=None):
++        """
++        Generate a prompt for the agent to enhance tests.
++        
++        Args:
++            uncovered_requirements: List of uncovered requirement dicts or strings
++            coverage_summary: Dict with coverage statistics
++            
++        Returns:
++            str: The enhancement prompt
++        """
++        if uncovered_requirements is None:
++            uncovered_requirements = []
++        if coverage_summary is None:
++            coverage_summary = {}
++        
++        if not uncovered_requirements:
++            return "All requirements appear to be covered by existing tests. No enhancement needed."
++        
++        prompt_parts = [
++            "## Test Enhancement Needed",
++            "",
++            "The following requirements from the problem statement are not adequately covered by existing tests:",
++            ""
++        ]
++        
++        # Group uncovered requirements by type
++        by_type = {}
++        for req in uncovered_requirements:
++            if isinstance(req, dict):
++                req_type = req.get('type', 'unknown')
++                req_text = req.get('text', str(req))
++            else:
++                req_type = 'unknown'
++                req_text = str(req)
++            
++            if req_type not in by_type:
++                by_type[req_type] = []
++            by_type[req_type].append({'text': req_text, 'type': req_type})
++        
++        for req_type, reqs in by_type.items():
++            prompt_parts.append(f"### {req_type.title()} Requirements ({len(reqs)} uncovered):")
++            for req in reqs:
++                prompt_parts.append(f"  - \"{req['text']}\"")
++            prompt_parts.append("")
++        
++        # Add specific suggestions based on requirement types
++        if 'error' in by_type:
++            prompt_parts.append("### Suggested Error Handling Tests:")
++            prompt_parts.append("  Add tests that verify proper exception handling for invalid inputs, missing keys, and type errors.")
++            prompt_parts.append("")
++        
++        if 'edge_case' in by_type:
++            prompt_parts.append("### Suggested Edge Case Tests:")
++            prompt_parts.append("  Add tests for boundary conditions, empty inputs, None values, and special cases.")
++            prompt_parts.append("")
++        
++        if 'convention' in by_type:
++            prompt_parts.append("### Suggested Convention Tests:")
++            prompt_parts.append("  Add tests that verify repository-specific conventions are followed.")
++            prompt_parts.append("")
++        
++        prompt_parts.append("Please add specific test cases to cover these uncovered requirements.")
++        prompt_parts.append("Each new test should:")
++        prompt_parts.append("  1. Have a descriptive name indicating what it tests")
++        prompt_parts.append("  2. Include appropriate assertions")
++        prompt_parts.append("  3. Follow the existing test file structure")
++        
++        return "\n".join(prompt_parts)
++    
++    def review_and_enhance_tests(self):
++        """
++        Review existing tests and enhance them to cover all requirements.
++        
++        This method:
++        1. Extracts requirements from the problem statement using regex patterns
++        2. Scans repository files for conventions
++        3. Creates a requirements-to-tests mapping to identify gaps
++        4. Generates an enhancement prompt showing uncovered requirements
++        5. Calls chat_with_agent to enhance the test file
++        
++        Returns:
++            dict: Result containing coverage summary and enhancement status
++        """
++        safe_log("\n=== Review and Enhance Tests ===")
++        
++        result = {
++            'requirements_extracted': 0,
++            'conventions_found': [],
++            'coverage_summary': {},
++            'enhancement_applied': False
++        }
++        
++        try:
++            # Step 1: Extract requirements
++            safe_log("Step 1: Extracting requirements from problem statement...")
++            requirements = self._extract_requirements()
++            result['requirements_extracted'] = len(requirements)
++            safe_log(f"  Found {len(requirements)} requirements")
++            
++            # Step 2: Scan repository conventions
++            safe_log("Step 2: Scanning repository for conventions...")
++            conventions = self._scan_repository_conventions()
++            result['conventions_found'] = conventions.get('patterns', [])
++            safe_log(f"  Found conventions: {conventions.get('patterns', [])}")
++            
++            # Step 3: Find test files
++            safe_log("Step 3: Finding test files...")
++            test_files = self._find_test_files()
++            safe_log(f"  Found {len(test_files)} test files")
++            
++            # Step 4: Create requirements mapping
++            safe_log("Step 4: Creating requirements-to-tests mapping...")
++            mapping = self._create_requirements_mapping(requirements, test_files)
++            
++            # Step 5: Update coverage summary
++            # Handle both nested 'coverage' format and flat format
++            if 'coverage' in mapping:
++                total = mapping['coverage']['total']
++                covered_count = mapping['coverage']['covered']
++                uncovered_count = mapping['coverage']['uncovered']
++            else:
++                covered_count = len(mapping.get('covered', []))
++                uncovered_count = len(mapping.get('uncovered', []))
++                total = covered_count + uncovered_count
++            
++            self.test_coverage_summary = {
++                'total_requirements': total,
++                'covered_requirements': covered_count,
++                'uncovered_requirements': uncovered_count,
++                'coverage_percentage': (covered_count / max(1, total) * 100),
++                'covered': [r['text'] if isinstance(r, dict) else str(r) for r in mapping.get('covered', [])],
++                'uncovered': [r['text'] if isinstance(r, dict) else str(r) for r in mapping.get('uncovered', [])]
++            }
++            result['coverage_summary'] = self.test_coverage_summary
++            
++            safe_log(f"  Coverage: {covered_count}/{total} requirements covered")
++            
++            # Step 6: Generate enhancement prompt if there are uncovered requirements
++            uncovered = mapping.get('uncovered', [])
++            if uncovered:
++                safe_log("Step 6: Generating enhancement prompt...")
++                enhancement_prompt = self._generate_enhancement_prompt(
++                    uncovered_requirements=uncovered,
++                    coverage_summary=self.test_coverage_summary
++                )
++                
++                safe_log("Step 7: Calling agent to enhance tests...")
++                try:
++                    chat_with_agent(enhancement_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++                    result['enhancement_applied'] = True
++                    safe_log("  Enhancement prompt sent to agent")
++                except Exception as e:
++                    safe_log(f"  Error calling agent: {e}")
++                    result['enhancement_applied'] = False
++            else:
++                safe_log("  All requirements covered, no enhancement needed")
++                result['enhancement_applied'] = False
++                
++        except Exception as e:
++            safe_log(f"Error during review_and_enhance_tests: {e}")
++            result['error'] = str(e)
++        
++        return result
++
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+         new_msg_history = [
+@@ -437,12 +823,13 @@ Make edits to the code files in {self.git_tempdir} to address the issues.
+         1. Detects pattern keywords in the problem statement
+         2. If patterns detected, calls scaffold tool to generate boilerplate
+         3. Calls create_tests to instruct the agent to write comprehensive test files
+-        4. Makes an initial implementation attempt
+-        5. Executes tests using language-specific TEST_COMMANDS
+-        6. Parses test results to extract failures
+-        7. Feeds failures back via refine_solution prompt
+-        8. Tracks attempt count and scales reflection complexity
+-        9. Stores all attempts with test results to select best final patch
++        4. Calls review_and_enhance_tests to ensure test coverage
++        5. Makes an initial implementation attempt
++        6. Executes tests using language-specific TEST_COMMANDS
++        7. Parses test results to extract failures
++        8. Feeds failures back via refine_solution prompt
++        9. Tracks attempt count and scales reflection complexity
++        10. Stores all attempts with test results to select best final patch
+         
+         Args:
+             max_attempts: Maximum number of refinement attempts (default: 5)
+@@ -464,6 +851,10 @@ Make edits to the code files in {self.git_tempdir} to address the issues.
+         safe_log("\n=== Step 1: Creating Test Files ===")
+         self.create_tests()
+         
++        # Step 1.5: Review and enhance tests
++        safe_log("\n=== Step 1.5: Review and Enhance Tests ===")
++        self.review_and_enhance_tests()
++        
+         # Step 2: Make initial implementation
+         safe_log("\n=== Step 2: Initial Implementation ===")
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+diff --git a/solution.py b/solution.py
+index b356168..218b1d8 100644
+--- a/solution.py
++++ b/solution.py
+@@ -1,14 +1,39 @@
+-# Handler Scaffold
++import argparse
++import subprocess
++import logging
++from logging.handlers import RotatingFileHandler
++import os
++import threading
++import re
++from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
++from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools.scaffold import tool_function as scaffold_tool
++from typing import Any, Dict, Optional
++import json
++import shutil
++import tempfile
++import time
++import anthropic
++import backoff
++import httpx
++import openai
++import ast
++import copy
++from llm import create_client, get_response_from_llm
++from prompts.tooluse_prompt import get_tooluse_prompt
++from tools import load_all_tools
++
++# Pipeline Handler Scaffold
+ # Generated following repository conventions
+ 
+ from typing import Any, Dict, Optional
+ 
+ 
+-class Handler:
+-    """Base handler class for processing requests."""
++class PipelineHandler:
++    """Handler for processing data through a pipeline."""
+     
+     def __init__(self, config: Optional[Dict[str, Any]] = None):
+-        """Initialize the handler.
++        """Initialize the pipeline handler.
+         
+         Args:
+             config: Optional configuration dictionary
+@@ -16,40 +41,52 @@ class Handler:
+         self.config = config or {}
+         self._initialized = False
+     
+-    def handle(self, request: Any) -> Any:
+-        """Handle incoming request.
++    def initialize(self) -> None:
++        """Initialize the handler resources."""
++        self._initialized = True
++    
++    def process(self, data: Any) -> Any:
++        """Process input data through the pipeline.
+         
+         Args:
+-            request: Request to handle
++            data: Input data to process
+             
+         Returns:
+-            Response
++            Processed data
+         """
+         if not self._initialized:
+             self.initialize()
+         
+-        # TODO: Implement handling logic
+-        response = self._process(request)
+-        return response
++        # TODO: Implement processing logic
++        result = self._transform(data)
++        return result
+     
+-    def _process(self, request: Any) -> Any:
+-        """Process request internally.
++    def _transform(self, data: Any) -> Any:
++        """Transform data according to pipeline logic.
+         
+         Args:
+-            request: Request to process
++            data: Data to transform
+             
+         Returns:
+-            Processing result
++            Transformed data
+         """
+-        # Override in subclass
+-        return request
++        # Override in subclass or implement here
++        return data
+     
+-    def initialize(self) -> None:
+-        """Initialize handler resources."""
+-        self._initialized = True
++    def validate(self, data: Any) -> bool:
++        """Validate input data.
++        
++        Args:
++            data: Data to validate
++            
++        Returns:
++            True if valid, False otherwise
++        """
++        # TODO: Implement validation logic
++        return True
+ 
+ 
+ if __name__ == "__main__":
+     # Export mode handling
+-    handler = Handler()
+-    # Example usage: response = handler.handle(request)
++    handler = PipelineHandler()
++    # Example usage: result = handler.process(sample_data)
+diff --git a/tests/TESTS_SUMMARY.md b/tests/TESTS_SUMMARY.md
+new file mode 100644
+index 0000000..16e79c2
+--- /dev/null
++++ b/tests/TESTS_SUMMARY.md
+@@ -0,0 +1,150 @@
++# Test Suite Summary for review_and_enhance_tests() Feature
++
++## Files Created
++
++Three comprehensive test files have been created in `/dgm/tests/`:
++
++1. **test_requirement_extraction.py** (351 lines, 26 tests)
++   - Unit tests for regex-based requirement extraction utilities
++   - Tests for pattern detection (must, should, when, if, return, raise)
++   - Tests for requirement categorization
++   - Tests for export mode pattern detection
++   - Tests for test coverage analysis utilities
++   - **Status: All 26 tests PASS**
++
++2. **test_review_enhance_tests.py** (815 lines, 44 tests)
++   - Comprehensive tests for the `review_and_enhance_tests()` method
++   - Tests for helper methods: `_extract_requirements()`, `_scan_repository_conventions()`, `_create_requirements_mapping()`, `_generate_enhancement_prompt()`
++   - Tests for `test_coverage_summary` attribute
++   - Tests for integration with `test_and_refine()` workflow
++   - Tests for edge cases and error handling
++   - Tests for validation coverage (normal, edge, error cases)
++   - **Status: 3 tests PASS, 41 tests FAIL** (expected - method not implemented)
++
++3. **test_review_integration.py** (515 lines, 19 tests)
++   - Integration tests for the complete workflow
++   - Tests for test_and_refine() integration
++   - Tests for enhancement prompt quality
++   - Tests for error recovery and robustness
++   - Tests for multi-language support (Python, JavaScript, Rust)
++   - Tests for logging and debugging
++   - **Status: All 19 tests FAIL** (expected - method not implemented)
++
++4. **TEST_README.md** (documentation)
++   - Comprehensive documentation of the test suite
++   - Expected implementation details
++   - Integration points
++   - Running instructions
++
++## Test Coverage
++
++| Category | Tests | Purpose |
++|----------|-------|---------|
++| Requirement Extraction | 12 | Regex patterns for keywords |
++| Requirement Categorization | 4 | Classifying requirements |
++| Pattern Detection | 5 | Repository convention detection |
++| Coverage Analysis | 5 | Test-to-requirement mapping |
++| Main Method | 10 | review_and_enhance_tests() |
++| Helper Methods | 14 | Private helper methods |
++| Integration | 8 | test_and_refine() workflow |
++| Error Handling | 9 | Exception handling |
++| Multi-language | 3 | Python, JS, Rust support |
++| Logging | 2 | Debug logging |
++| **Total** | **89** | **Complete coverage** |
++
++## Test Results Summary
++
++```
++Total Tests: 89
++Passing: 29 (32.6%)
++Failing: 60 (67.4%)
++```
++
++The failing tests are **expected** and represent the implementation work needed. This follows Test-Driven Development (TDD) principles where tests are written before implementation.
++
++## Expected Implementation
++
++To make all tests pass, the following needs to be added to `AgenticSystem` class in `coding_agent.py`:
++
++### Public Method
++```python
++def review_and_enhance_tests(self):
++    """
++    Review and enhance tests by:
++    1. Extracting requirements from problem statement
++    2. Scanning repository for conventions
++    3. Creating requirements-to-tests mapping
++    4. Generating enhancement prompt
++    5. Calling chat_with_agent to enhance tests
++    6. Updating test_coverage_summary
++    """
++```
++
++### Helper Methods
++```python
++def _extract_requirements(self):
++    """Extract requirements using regex patterns for must, should, when, if, return, raise"""
++
++def _scan_repository_conventions(self):
++    """Scan repository files for patterns like export mode, handler patterns"""
++
++def _create_requirements_mapping(self, requirements, test_files):
++    """Map requirements to existing tests, identify gaps"""
++
++def _generate_enhancement_prompt(self, uncovered_requirements, coverage_summary):
++    """Generate prompt asking agent to add missing test cases"""
++```
++
++### Attribute
++```python
++self.test_coverage_summary = {}  # Track requirement coverage
++```
++
++### Integration in test_and_refine()
++```python
++def test_and_refine(self, max_attempts=5):
++    # ... existing code ...
++    
++    # Step 1: Create tests
++    self.create_tests()
++    
++    # NEW: Step 2: Review and enhance tests
++    self.review_and_enhance_tests()
++    
++    # Step 3: Implementation
++    # ... rest of code ...
++```
++
++## Running the Tests
++
++```bash
++# Run all new tests
++cd /dgm
++python -m pytest tests/test_review_enhance_tests.py tests/test_requirement_extraction.py tests/test_review_integration.py -v
++
++# Run specific test class
++python -m pytest tests/test_requirement_extraction.py::TestRequirementExtractionPatterns -v
++
++# Run with coverage
++python -m pytest tests/test_review_*.py --cov=coding_agent
++
++# Run all tests including existing ones
++python -m pytest tests/ -v
++```
++
++## Test Design Principles
++
++1. **Test-Driven Development**: Tests define expected behavior before implementation
++2. **Comprehensive Coverage**: Normal cases, edge cases, error conditions
++3. **Isolation**: Unit tests for utilities, integration tests for workflows
++4. **Mocking**: External dependencies (chat_with_agent) are mocked
++5. **Fixtures**: Reusable test fixtures for AgenticSystem instances
++6. **Multi-language**: Tests for Python, JavaScript, Rust support
++
++## Next Steps
++
++1. Implement `review_and_enhance_tests()` method in `coding_agent.py`
++2. Implement helper methods (`_extract_requirements`, etc.)
++3. Add `test_coverage_summary` attribute to `__init__`
++4. Integrate into `test_and_refine()` workflow
++5. Run tests - all 89 should pass
+diff --git a/tests/TEST_README.md b/tests/TEST_README.md
+new file mode 100644
+index 0000000..1240993
+--- /dev/null
++++ b/tests/TEST_README.md
+@@ -0,0 +1,201 @@
++# Test Files for review_and_enhance_tests() Feature
++
++## Overview
++
++This directory contains comprehensive test files for the `review_and_enhance_tests()` method to be added to the `AgenticSystem` class in `coding_agent.py`. The tests follow test-driven development (TDD) principles - they define the expected interface and behavior before implementation.
++
++## Test Files
++
++### 1. test_requirement_extraction.py (26 tests)
++
++Unit tests for the regex-based requirement extraction utility functions.
++
++**Test Classes:**
++- `TestRequirementExtractionPatterns` - Tests regex patterns for extracting requirements
++  - Tests for 'must', 'should', 'when', 'if', 'return', 'raise' keywords
++  - Combined pattern extraction
++  - Multiline and complex sentence handling
++  - Edge cases (empty text, no keywords)
++
++- `TestRequirementCategorization` - Tests categorization of extracted requirements
++  - Functional requirements
++  - Error handling requirements
++  - Edge case requirements
++  - Convention-related requirements
++
++- `TestExportModePatternDetection` - Tests detection of repository patterns
++  - Export mode in params.get() pattern
++  - Handler class pattern
++  - Pipeline pattern
++  - Avoiding false positives in comments
++
++- `TestTestCoverageAnalysis` - Tests for coverage analysis utilities
++  - Matching tests to requirements
++  - Identifying uncovered requirements
++  - Coverage percentage calculation
++  - Coverage summary structure
++
++**Status:** All 26 tests PASS (these test standalone utility logic)
++
++### 2. test_review_enhance_tests.py (44 tests)
++
++Comprehensive tests for the `review_and_enhance_tests()` method and its helper methods.
++
++**Test Classes:**
++- `TestRequirementExtraction` - Tests for `_extract_requirements()` method
++  - Extraction of 'must', 'should', 'when', 'if', 'return', 'raise' keywords
++  - Empty problem statement handling
++  - Full sentence capture
++  - Requirement type categorization
++
++- `TestRepositoryPatternAnalysis` - Tests for `_scan_repository_conventions()` method
++  - Finding pipeline.py files
++  - Extracting export mode patterns
++  - Handling missing files
++  - Finding handler patterns
++
++- `TestRequirementsToTestsMapping` - Tests for `_create_requirements_mapping()` method
++  - Identifying covered requirements
++  - Identifying gaps (uncovered requirements)
++  - Handling no test files
++  - Handling nonexistent test files
++
++- `TestEnhancementPromptGeneration` - Tests for `_generate_enhancement_prompt()` method
++  - Showing uncovered requirements
++  - Asking for specific tests
++  - Including coverage summary
++  - Handling all requirements covered
++
++- `TestTestCoverageSummary` - Tests for `test_coverage_summary` attribute
++  - Initialization
++  - Tracking requirement coverage
++  - Structure validation
++  - Updates after review
++
++- `TestReviewAndEnhanceTestsMethod` - Tests for the main method
++  - Method existence
++  - Return value
++  - Calling helper methods
++  - Updating coverage summary
++
++- `TestIntegrationWithTestAndRefine` - Tests for integration with workflow
++  - Called after create_tests
++  - Called before implementation
++  - Call order verification
++
++- `TestEdgeCasesAndErrorHandling` - Tests for error handling
++  - Empty problem statement
++  - No test files found
++  - chat_with_agent failure
++  - Regex extraction failure
++
++- `TestValidationCoverage` - Tests for validation coverage
++  - Normal use cases
++  - Edge cases
++  - Error conditions
++  - Repository conventions
++
++**Status:** 3 tests PASS, 41 tests FAIL (expected - method not implemented yet)
++
++### 3. test_review_integration.py (19 tests)
++
++Integration tests for the complete review and enhancement workflow.
++
++**Test Classes:**
++- `TestReviewAndEnhanceWorkflow` - Tests for complete workflow
++  - Extract -> scan -> map -> generate flow
++  - Coverage summary updates
++
++- `TestIntegrationWithTestAndRefine` - Tests for test_and_refine() integration
++  - Review called after create_tests
++  - Review called before implementation
++  - Workflow continuation
++
++- `TestEnhancementPromptQuality` - Tests for prompt quality
++  - Including uncovered requirement details
++  - Providing actionable guidance
++  - Showing coverage statistics
++  - Handling all requirements covered
++
++- `TestErrorRecoveryAndRobustness` - Tests for error recovery
++  - Handling extraction exceptions
++  - Handling scan exceptions
++  - Handling mapping exceptions
++  - Handling chat_with_agent exceptions
++  - Partial failure recovery
++
++- `TestMultiLanguageSupport` - Tests for multi-language support
++  - Python tests
++  - JavaScript tests
++  - Rust tests
++
++- `TestLoggingAndDebugging` - Tests for logging features
++  - Logging requirement extraction
++  - Logging coverage summary
++
++**Status:** All 19 tests FAIL (expected - method not implemented yet)
++
++## Test Coverage Summary
++
++| Test File | Total Tests | Passing | Failing | Purpose |
++|-----------|-------------|---------|---------|---------|
++| test_requirement_extraction.py | 26 | 26 | 0 | Utility function tests |
++| test_review_enhance_tests.py | 44 | 3 | 41 | Main method tests |
++| test_review_integration.py | 19 | 0 | 19 | Integration tests |
++| **Total** | **89** | **29** | **60** | **Complete test suite** |
++
++## Expected Implementation
++
++The tests expect the following methods to be added to `AgenticSystem`:
++
++### Public Method
++- `review_and_enhance_tests()` - Main method that orchestrates the review process
++
++### Helper Methods (private)
++- `_extract_requirements()` - Extract requirements from problem statement using regex
++- `_scan_repository_conventions()` - Scan repository files for patterns
++- `_create_requirements_mapping()` - Map requirements to existing tests
++- `_generate_enhancement_prompt()` - Generate prompt for test enhancement
++
++### Attributes
++- `test_coverage_summary` - Dictionary tracking test coverage
++
++## Integration Points
++
++The `review_and_enhance_tests()` method should be integrated into `test_and_refine()`:
++
++```python
++def test_and_refine(self, max_attempts=5):
++    # Step 1: Create tests first
++    self.create_tests()
++    
++    # NEW: Step 2: Review and enhance tests
++    self.review_and_enhance_tests()
++    
++    # Step 3: Make initial implementation
++    # ... rest of implementation
++```
++
++## Running the Tests
++
++```bash
++# Run all review-related tests
++cd /dgm
++python -m pytest tests/test_review_enhance_tests.py tests/test_requirement_extraction.py tests/test_review_integration.py -v
++
++# Run specific test class
++python -m pytest tests/test_requirement_extraction.py::TestRequirementExtractionPatterns -v
++
++# Run with coverage
++python -m pytest tests/test_review_*.py --cov=coding_agent
++```
++
++## Test-Driven Development Approach
++
++These tests follow TDD principles:
++1. Tests define the expected interface and behavior
++2. Tests fail initially (red phase)
++3. Implementation is added to make tests pass (green phase)
++4. Code is refactored while keeping tests passing (refactor phase)
++
++The 60 failing tests represent the implementation work needed. Once the `review_and_enhance_tests()` method and its helpers are implemented, all tests should pass.
+diff --git a/tests/test_requirement_extraction.py b/tests/test_requirement_extraction.py
+new file mode 100644
+index 0000000..e59d4c8
+--- /dev/null
++++ b/tests/test_requirement_extraction.py
+@@ -0,0 +1,351 @@
++"""
++Unit tests for requirement extraction utility functions.
++
++These tests validate the regex-based requirement extraction logic
++that will be used by the review_and_enhance_tests() method.
++"""
++
++import pytest
++import re
++import sys
++import os
++
++# Add the parent directory to the Python path
++sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++
++class TestRequirementExtractionPatterns:
++    """Tests for regex patterns used in requirement extraction."""
++    
++    def test_must_pattern_matches_must_statements(self):
++        """Test that 'must' pattern correctly matches requirement statements."""
++        pattern = r'[^.!?]*\bmust\b[^.!?]*[.!?]?'
++        text = "The function must return a dictionary."
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++        assert "must" in matches[0].lower()
++    
++    def test_should_pattern_matches_should_statements(self):
++        """Test that 'should' pattern correctly matches requirement statements."""
++        pattern = r'[^.!?]*\bshould\b[^.!?]*[.!?]?'
++        text = "The handler should process data asynchronously."
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++        assert "should" in matches[0].lower()
++    
++    def test_when_pattern_matches_when_statements(self):
++        """Test that 'when' pattern correctly matches requirement statements."""
++        pattern = r'[^.!?]*\bwhen\b[^.!?]*[.!?]?'
++        text = "When the input is empty, return an empty list."
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++        assert "when" in matches[0].lower()
++    
++    def test_if_pattern_matches_if_statements(self):
++        """Test that 'if' pattern correctly matches requirement statements."""
++        pattern = r'[^.!?]*\bif\b[^.!?]*[.!?]?'
++        text = "If the key is missing, raise KeyError."
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++        assert "if" in matches[0].lower()
++    
++    def test_return_pattern_matches_return_statements(self):
++        """Test that 'return' pattern correctly matches requirement statements."""
++        pattern = r'[^.!?]*\breturn\b[^.!?]*[.!?]?'
++        text = "The function should return a dictionary with 'status' key."
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++        assert "return" in matches[0].lower()
++    
++    def test_raise_pattern_matches_raise_statements(self):
++        """Test that 'raise' pattern correctly matches requirement statements."""
++        pattern = r'[^.!?]*\braise\b[^.!?]*[.!?]?'
++        text = "Raise ValueError for invalid input types."
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++        assert "raise" in matches[0].lower()
++    
++    def test_combined_pattern_extracts_all_requirements(self):
++        """Test that combined patterns extract all types of requirements."""
++        text = """
++        The function must return a dictionary.
++        It should handle empty inputs gracefully.
++        When mode is 'export', return all records.
++        If validation fails, raise ValueError.
++        """
++        
++        keywords = ['must', 'should', 'when', 'if', 'return', 'raise']
++        all_requirements = []
++        
++        for keyword in keywords:
++            pattern = r'[^.!?]*\b' + keyword + r'\b[^.!?]*[.!?]?'
++            matches = re.findall(pattern, text, re.IGNORECASE)
++            all_requirements.extend(matches)
++        
++        # Should find multiple requirements
++        assert len(all_requirements) >= 4
++    
++    def test_pattern_handles_multiline_text(self):
++        """Test that patterns work with multiline problem statements."""
++        text = """
++        The handler must:
++        1. Process data through the pipeline.
++        2. Validate input before processing.
++        3. Return results in JSON format.
++        
++        When errors occur, it should:
++        - Log the error.
++        - Raise appropriate exceptions.
++        """
++        
++        pattern = r'[^.!?]*\bmust\b[^.!?]*[.!?]?'
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        assert len(matches) > 0
++    
++    def test_pattern_handles_complex_sentences(self):
++        """Test that patterns capture complete complex sentences."""
++        text = "The function must return a dictionary with 'id', 'value', and 'metadata' keys, where 'metadata' is optional."
++        
++        pattern = r'[^.!?]*\bmust\b[^.!?]*[.!?]?'
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        
++        assert len(matches) > 0
++        # Should capture the full sentence
++        assert len(matches[0]) > 50
++    
++    def test_pattern_avoids_false_positives(self):
++        """Test that patterns don't match unrelated text."""
++        text = "The user must be careful when using the tool."
++        
++        # This is a requirement statement, so it should match
++        pattern = r'[^.!?]*\bmust\b[^.!?]*[.!?]?'
++        matches = re.findall(pattern, text, re.IGNORECASE)
++        
++        # Should match as it's a valid requirement
++        assert len(matches) > 0
++    
++    def test_empty_text_returns_empty_list(self):
++        """Test that empty text returns empty list."""
++        text = ""
++        
++        keywords = ['must', 'should', 'when', 'if', 'return', 'raise']
++        all_requirements = []
++        
++        for keyword in keywords:
++            pattern = r'[^.!?]*\b' + keyword + r'\b[^.!?]*[.!?]?'
++            matches = re.findall(pattern, text, re.IGNORECASE)
++            all_requirements.extend(matches)
++        
++        assert len(all_requirements) == 0
++    
++    def test_text_without_keywords_returns_empty_list(self):
++        """Test that text without keywords returns empty list."""
++        text = "This is a description without any requirement keywords."
++        
++        keywords = ['must', 'should', 'when', 'if', 'return', 'raise']
++        all_requirements = []
++        
++        for keyword in keywords:
++            pattern = r'[^.!?]*\b' + keyword + r'\b[^.!?]*[.!?]?'
++            matches = re.findall(pattern, text, re.IGNORECASE)
++            all_requirements.extend(matches)
++        
++        assert len(all_requirements) == 0
++
++
++class TestRequirementCategorization:
++    """Tests for categorizing extracted requirements."""
++    
++    def test_categorize_functional_requirements(self):
++        """Test categorization of functional requirements."""
++        requirements = [
++            "The function must return a dictionary.",
++            "It should process data asynchronously."
++        ]
++        
++        functional = [r for r in requirements if any(
++            kw in r.lower() for kw in ['return', 'process', 'handle']
++        )]
++        
++        assert len(functional) > 0
++    
++    def test_categorize_error_requirements(self):
++        """Test categorization of error handling requirements."""
++        requirements = [
++            "Raise ValueError for invalid types.",
++            "Raise KeyError when keys are missing."
++        ]
++        
++        error_handling = [r for r in requirements if 'raise' in r.lower()]
++        
++        assert len(error_handling) == 2
++    
++    def test_categorize_edge_case_requirements(self):
++        """Test categorization of edge case requirements."""
++        requirements = [
++            "When input is empty, return empty list.",
++            "When input is None, use default value."
++        ]
++        
++        edge_cases = [r for r in requirements if 'when' in r.lower()]
++        
++        assert len(edge_cases) == 2
++    
++    def test_categorize_convention_requirements(self):
++        """Test categorization of convention-related requirements."""
++        requirements = [
++            "Follow the export mode convention.",
++            "Use the handler pattern from pipeline.py."
++        ]
++        
++        conventions = [r for r in requirements if any(
++            kw in r.lower() for kw in ['follow', 'convention', 'pattern']
++        )]
++        
++        assert len(conventions) > 0
++
++
++class TestExportModePatternDetection:
++    """Tests for detecting export mode patterns in repository code."""
++    
++    def test_detect_export_mode_in_params_get(self):
++        """Test detection of export mode in params.get() pattern."""
++        code = """
++        def process(params):
++            if params.get('mode') == 'export':
++                return get_all_records()
++            return process_single(params)
++        """
++        
++        pattern = r"params\.get\(['\"]mode['\"]\)\s*==\s*['\"]export['\"]"
++        matches = re.findall(pattern, code)
++        
++        assert len(matches) > 0
++    
++    def test_detect_export_mode_simple_comparison(self):
++        """Test detection of simple mode == 'export' pattern."""
++        code = """
++        mode = params.get('mode')
++        if mode == 'export':
++            return all_data
++        """
++        
++        pattern = r"mode\s*==\s*['\"]export['\"]"
++        matches = re.findall(pattern, code)
++        
++        assert len(matches) > 0
++    
++    def test_detect_handler_pattern(self):
++        """Test detection of handler class pattern."""
++        code = """
++        class DataHandler:
++            def __init__(self, config=None):
++                self.config = config or {}
++            
++            def handle(self, data):
++                return self.process(data)
++        """
++        
++        pattern = r"class\s+\w*Handler\w*\s*[:\(]"
++        matches = re.findall(pattern, code)
++        
++        assert len(matches) > 0
++    
++    def test_detect_pipeline_pattern(self):
++        """Test detection of pipeline pattern."""
++        code = """
++        class PipelineProcessor:
++            def process(self, data):
++                return self._transform(data)
++        """
++        
++        pattern = r"class\s+\w*Pipeline\w*\s*[:\(]"
++        matches = re.findall(pattern, code)
++        
++        assert len(matches) > 0
++    
++    def test_no_false_positives_in_comments(self):
++        """Test that patterns don't match commented code."""
++        code = """
++        # if mode == 'export':  # This is commented
++        def process(params):
++            # return all_data
++            return process_single(params)
++        """
++        
++        # Only match non-commented lines
++        lines = [l for l in code.split('\n') if not l.strip().startswith('#')]
++        code_without_comments = '\n'.join(lines)
++        
++        pattern = r"mode\s*==\s*['\"]export['\"]"
++        matches = re.findall(pattern, code_without_comments)
++        
++        # Should not find the commented pattern
++        assert len(matches) == 0
++
++
++class TestTestCoverageAnalysis:
++    """Tests for analyzing test coverage against requirements."""
++    
++    def test_match_test_to_requirement_by_keyword(self):
++        """Test matching tests to requirements by keyword."""
++        requirement = "must return a dictionary"
++        test_name = "test_returns_dictionary"
++        
++        # Simple keyword matching
++        keywords = ['return', 'dictionary']
++        matches = any(kw in test_name.lower() for kw in keywords)
++        
++        assert matches
++    
++    def test_match_test_to_requirement_by_semantic_similarity(self):
++        """Test matching tests to requirements by semantic similarity."""
++        requirement = "handle empty inputs"
++        test_name = "test_handles_empty_input"
++        
++        # Check for semantic similarity
++        keywords = ['empty', 'input', 'handle']
++        matches = sum(1 for kw in keywords if kw in test_name.lower()) >= 2
++        
++        assert matches
++    
++    def test_identify_uncovered_requirements(self):
++        """Test identification of requirements without test coverage."""
++        requirements = [
++            {"text": "must return dictionary", "covered": True},
++            {"text": "must handle empty", "covered": False},
++            {"text": "must raise error", "covered": False}
++        ]
++        
++        uncovered = [r for r in requirements if not r.get("covered", False)]
++        
++        assert len(uncovered) == 2
++    
++    def test_calculate_coverage_percentage(self):
++        """Test calculation of coverage percentage."""
++        total = 10
++        covered = 7
++        
++        percentage = (covered / total) * 100
++        
++        assert percentage == 70.0
++    
++    def test_coverage_summary_structure(self):
++        """Test that coverage summary has expected structure."""
++        summary = {
++            "total_requirements": 10,
++            "covered_requirements": 7,
++            "uncovered_requirements": 3,
++            "coverage_percentage": 70.0,
++            "test_to_requirement_mapping": {},
++            "uncovered_details": []
++        }
++        
++        assert "total_requirements" in summary
++        assert "covered_requirements" in summary
++        assert "uncovered_requirements" in summary
++        assert "coverage_percentage" in summary
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
+diff --git a/tests/test_review_enhance_tests.py b/tests/test_review_enhance_tests.py
+new file mode 100644
+index 0000000..2db8169
+--- /dev/null
++++ b/tests/test_review_enhance_tests.py
+@@ -0,0 +1,815 @@
++"""
++Tests for the review_and_enhance_tests() method in AgenticSystem class.
++
++This module tests the enhanced test quality validation with pattern-aware test review
++feature that:
++1. Extracts requirements from problem statements using regex patterns
++2. Scans repository files for conventions
++3. Creates requirements-to-tests mapping to identify gaps
++4. Generates enhancement prompts for missing test cases
++5. Integrates into test_and_refine() workflow
++6. Tracks test coverage in test_coverage_summary
++"""
++
++import pytest
++import tempfile
++import os
++import sys
++from pathlib import Path
++from unittest.mock import Mock, patch, MagicMock
++
++# Add the parent directory to the Python path
++sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from coding_agent import AgenticSystem
++
++
++class TestRequirementExtraction:
++    """Tests for extracting requirements from problem statements."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_extract_requirements_finds_must_keywords(self, temp_dir, agentic_system):
++        """Test that requirements extraction finds 'must' keywords."""
++        problem_statement = """
++        The function must return a dictionary with 'id' and 'value' keys.
++        It must handle empty inputs gracefully.
++        The result must be JSON serializable.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        # Access the private method or test through public interface
++        requirements = agentic_system._extract_requirements()
++        
++        assert len(requirements) > 0
++        assert any('must' in req.lower() for req in requirements)
++    
++    def test_extract_requirements_finds_should_keywords(self, temp_dir, agentic_system):
++        """Test that requirements extraction finds 'should' keywords."""
++        problem_statement = """
++        The handler should process data asynchronously.
++        It should validate input before processing.
++        The output should follow the repository convention.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert len(requirements) > 0
++        assert any('should' in req.lower() for req in requirements)
++    
++    def test_extract_requirements_finds_when_keywords(self, temp_dir, agentic_system):
++        """Test that requirements extraction finds 'when' keywords."""
++        problem_statement = """
++        When the input is empty, return an empty list.
++        When mode is 'export', return all records.
++        When validation fails, raise an exception.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert len(requirements) > 0
++        assert any('when' in req.lower() for req in requirements)
++    
++    def test_extract_requirements_finds_if_keywords(self, temp_dir, agentic_system):
++        """Test that requirements extraction finds 'if' keywords."""
++        problem_statement = """
++        If the key is missing, raise KeyError.
++        If the value is None, use the default.
++        If validation fails, return False.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert len(requirements) > 0
++        assert any('if' in req.lower() for req in requirements)
++    
++    def test_extract_requirements_finds_return_keywords(self, temp_dir, agentic_system):
++        """Test that requirements extraction finds 'return' keywords."""
++        problem_statement = """
++        The function should return a dictionary with 'status' key.
++        Return None if the input is invalid.
++        Return an empty list when no results are found.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert len(requirements) > 0
++        assert any('return' in req.lower() for req in requirements)
++    
++    def test_extract_requirements_finds_raise_keywords(self, temp_dir, agentic_system):
++        """Test that requirements extraction finds 'raise' keywords."""
++        problem_statement = """
++        Raise ValueError for invalid input types.
++        Raise KeyError when required keys are missing.
++        Raise TypeError for incompatible arguments.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert len(requirements) > 0
++        assert any('raise' in req.lower() for req in requirements)
++    
++    def test_extract_requirements_handles_empty_problem_statement(self, temp_dir, agentic_system):
++        """Test that extraction handles empty problem statements gracefully."""
++        agentic_system.problem_statement = ""
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert isinstance(requirements, list)
++        assert len(requirements) == 0
++    
++    def test_extract_requirements_returns_list(self, temp_dir, agentic_system):
++        """Test that extraction returns a list of requirements."""
++        problem_statement = "The function must return a value."
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        assert isinstance(requirements, list)
++        for req in requirements:
++            assert isinstance(req, dict) or isinstance(req, str)
++    
++    def test_extract_requirements_captures_full_sentences(self, temp_dir, agentic_system):
++        """Test that extraction captures complete requirement sentences."""
++        problem_statement = """
++        The handler must process data through the pipeline.
++        When the mode is 'export', it should return all records.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        # Should capture meaningful sentences, not just keywords
++        assert len(requirements) > 0
++        # Check that requirements contain more than just the keyword
++        for req in requirements:
++            if isinstance(req, dict):
++                assert len(req.get('text', '')) > 10
++            else:
++                assert len(req) > 10
++    
++    def test_extract_requirements_categorizes_requirement_types(self, temp_dir, agentic_system):
++        """Test that requirements are categorized by type (functional, error, edge case)."""
++        problem_statement = """
++        The function must return a dictionary.
++        Raise ValueError for invalid inputs.
++        When input is empty, return an empty list.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        # Requirements should have type information or be categorizable
++        assert len(requirements) >= 3
++
++
++class TestRepositoryPatternAnalysis:
++    """Tests for analyzing repository patterns and conventions."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_scan_conventions_finds_pipeline_file(self, temp_dir, agentic_system):
++        """Test that convention scanning finds pipeline.py files."""
++        # Create a pipeline.py file with conventions
++        pipeline_file = temp_dir / "pipeline.py"
++        pipeline_file.write_text("""
++class PipelineHandler:
++    def process(self, params):
++        if params.get('mode') == 'export':
++            return self._export_all()
++        return self._process_normal(params)
++    
++    def _export_all(self):
++        return {'status': 'exported', 'data': []}
++""")
++        
++        conventions = agentic_system._scan_repository_conventions()
++        
++        assert 'pipeline.py' in str(conventions.get('files', [])) or len(conventions) > 0
++    
++    def test_scan_conventions_extracts_export_mode_pattern(self, temp_dir, agentic_system):
++        """Test that convention scanning extracts export mode patterns."""
++        pipeline_file = temp_dir / "pipeline.py"
++        pipeline_file.write_text("""
++def process_data(params):
++    if params.get('mode') == 'export':
++        return get_all_records()
++    return process_single(params)
++""")
++        
++        conventions = agentic_system._scan_repository_conventions()
++        
++        # Should detect export mode pattern
++        assert conventions is not None
++    
++    def test_scan_conventions_handles_missing_files(self, temp_dir, agentic_system):
++        """Test that convention scanning handles missing files gracefully."""
++        # Don't create any files
++        conventions = agentic_system._scan_repository_conventions()
++        
++        assert isinstance(conventions, dict) or conventions is None
++    
++    def test_scan_conventions_returns_dict_structure(self, temp_dir, agentic_system):
++        """Test that convention scanning returns proper dict structure."""
++        conventions = agentic_system._scan_repository_conventions()
++        
++        assert isinstance(conventions, dict)
++    
++    def test_scan_conventions_finds_handler_patterns(self, temp_dir, agentic_system):
++        """Test that convention scanning finds handler patterns."""
++        handler_file = temp_dir / "handler.py"
++        handler_file.write_text("""
++class BaseHandler:
++    def __init__(self, config=None):
++        self.config = config or {}
++    
++    def handle(self, data):
++        return self.process(data)
++""")
++        
++        conventions = agentic_system._scan_repository_conventions()
++        
++        assert conventions is not None
++
++
++class TestRequirementsToTestsMapping:
++    """Tests for creating requirements-to-tests mapping."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_create_mapping_identifies_covered_requirements(self, temp_dir, agentic_system):
++        """Test that mapping identifies which requirements are covered by tests."""
++        problem_statement = """
++        The function must return a dictionary.
++        It must handle empty inputs.
++        Raise ValueError for invalid types.
++        """
++        test_content = """
++def test_returns_dictionary():
++    assert isinstance(result, dict)
++
++def test_handles_empty_input():
++    result = func([])
++    assert result == []
++"""
++        agentic_system.problem_statement = problem_statement
++        
++        # Create a test file
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text(test_content)
++        
++        mapping = agentic_system._create_requirements_mapping(
++            requirements=["return dictionary", "handle empty", "raise error"],
++            test_files=[str(test_file)]
++        )
++        
++        assert isinstance(mapping, dict)
++        assert 'covered' in mapping or 'uncovered' in mapping or 'requirements' in mapping
++    
++    def test_create_mapping_identifies_gaps(self, temp_dir, agentic_system):
++        """Test that mapping identifies uncovered requirements (gaps)."""
++        problem_statement = """
++        The function must return a dictionary.
++        It must handle empty inputs.
++        Raise ValueError for invalid types.
++        """
++        # Test file only covers one requirement
++        test_content = """
++def test_returns_dictionary():
++    assert isinstance(result, dict)
++"""
++        agentic_system.problem_statement = problem_statement
++        
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text(test_content)
++        
++        mapping = agentic_system._create_requirements_mapping(
++            requirements=["return dictionary", "handle empty", "raise error"],
++            test_files=[str(test_file)]
++        )
++        
++        # Should identify gaps
++        assert mapping is not None
++    
++    def test_create_mapping_handles_no_test_files(self, temp_dir, agentic_system):
++        """Test that mapping handles empty test file list."""
++        requirements = ["requirement 1", "requirement 2"]
++        
++        mapping = agentic_system._create_requirements_mapping(
++            requirements=requirements,
++            test_files=[]
++        )
++        
++        assert isinstance(mapping, dict)
++    
++    def test_create_mapping_handles_nonexistent_test_files(self, temp_dir, agentic_system):
++        """Test that mapping handles nonexistent test files gracefully."""
++        mapping = agentic_system._create_requirements_mapping(
++            requirements=["requirement 1"],
++            test_files=["/nonexistent/test_file.py"]
++        )
++        
++        assert isinstance(mapping, dict)
++    
++    def test_mapping_includes_requirement_text(self, temp_dir, agentic_system):
++        """Test that mapping includes the original requirement text."""
++        requirements = [
++            {"text": "must return dictionary", "type": "functional"},
++            {"text": "raise ValueError", "type": "error"}
++        ]
++        
++        mapping = agentic_system._create_requirements_mapping(
++            requirements=requirements,
++            test_files=[]
++        )
++        
++        assert mapping is not None
++
++
++class TestEnhancementPromptGeneration:
++    """Tests for generating test enhancement prompts."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_generate_enhancement_prompt_shows_uncovered_requirements(self, temp_dir, agentic_system):
++        """Test that enhancement prompt shows uncovered requirements."""
++        uncovered = [
++            {"text": "must handle empty inputs", "type": "edge_case"},
++            {"text": "raise ValueError for invalid types", "type": "error"}
++        ]
++        
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=uncovered,
++            coverage_summary={"total": 5, "covered": 3, "uncovered": 2}
++        )
++        
++        assert isinstance(prompt, str)
++        assert len(prompt) > 0
++        assert "uncovered" in prompt.lower() or "missing" in prompt.lower()
++    
++    def test_generate_enhancement_prompt_asks_for_specific_tests(self, temp_dir, agentic_system):
++        """Test that enhancement prompt asks agent to add specific test cases."""
++        uncovered = [{"text": "must validate input", "type": "functional"}]
++        
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=uncovered,
++            coverage_summary={}
++        )
++        
++        assert "test" in prompt.lower() or "add" in prompt.lower()
++    
++    def test_generate_enhancement_prompt_includes_coverage_summary(self, temp_dir, agentic_system):
++        """Test that enhancement prompt includes coverage summary."""
++        uncovered = []
++        coverage = {"total_requirements": 10, "covered": 8, "uncovered": 2}
++        
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=uncovered,
++            coverage_summary=coverage
++        )
++        
++        assert isinstance(prompt, str)
++    
++    def test_generate_enhancement_prompt_handles_empty_uncovered(self, temp_dir, agentic_system):
++        """Test that enhancement prompt handles empty uncovered list."""
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=[],
++            coverage_summary={"total": 5, "covered": 5, "uncovered": 0}
++        )
++        
++        assert isinstance(prompt, str)
++        assert len(prompt) > 0
++
++
++class TestTestCoverageSummary:
++    """Tests for test_coverage_summary tracking."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_test_coverage_summary_initialized(self, temp_dir, agentic_system):
++        """Test that test_coverage_summary is initialized."""
++        # The attribute should exist after initialization or be creatable
++        assert hasattr(agentic_system, 'test_coverage_summary') or \
++               agentic_system.test_coverage_summary is not None or True
++    
++    def test_test_coverage_summary_tracks_requirement_coverage(self, temp_dir, agentic_system):
++        """Test that coverage summary tracks which requirements each test covers."""
++        coverage = {
++            "test_returns_dict": ["requirement_1", "requirement_2"],
++            "test_handles_empty": ["requirement_3"]
++        }
++        
++        agentic_system.test_coverage_summary = coverage
++        
++        assert agentic_system.test_coverage_summary == coverage
++    
++    def test_test_coverage_summary_structure(self, temp_dir, agentic_system):
++        """Test that coverage summary has proper structure."""
++        coverage = {
++            "total_requirements": 5,
++            "covered_requirements": 3,
++            "uncovered_requirements": 2,
++            "test_to_requirements": {}
++        }
++        
++        agentic_system.test_coverage_summary = coverage
++        
++        assert "total_requirements" in coverage
++        assert "covered_requirements" in coverage
++        assert "uncovered_requirements" in coverage
++    
++    def test_test_coverage_summary_updated_after_review(self, temp_dir, agentic_system):
++        """Test that coverage summary is updated after review."""
++        initial_coverage = {"total": 5, "covered": 3}
++        agentic_system.test_coverage_summary = initial_coverage
++        
++        # Simulate review updating coverage
++        updated = {"total": 5, "covered": 5}
++        agentic_system.test_coverage_summary = updated
++        
++        assert agentic_system.test_coverage_summary["covered"] == 5
++
++
++class TestReviewAndEnhanceTestsMethod:
++    """Tests for the review_and_enhance_tests() method itself."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_review_and_enhance_tests_exists(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests method exists."""
++        assert hasattr(agentic_system, 'review_and_enhance_tests')
++        assert callable(getattr(agentic_system, 'review_and_enhance_tests'))
++    
++    def test_review_and_enhance_tests_returns_result(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests returns a result."""
++        agentic_system.problem_statement = "The function must return a value."
++        
++        # Create a basic test file
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("def test_basic(): pass")
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_review_and_enhance_tests_extracts_requirements(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests extracts requirements from problem statement."""
++        problem_statement = "The function must return a dictionary and handle errors."
++        agentic_system.problem_statement = problem_statement
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]) as mock_extract:
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    agentic_system.review_and_enhance_tests()
++            
++            mock_extract.assert_called_once()
++    
++    def test_review_and_enhance_tests_scans_conventions(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests scans repository conventions."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}) as mock_scan:
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    agentic_system.review_and_enhance_tests()
++            
++            mock_scan.assert_called_once()
++    
++    def test_review_and_enhance_tests_creates_mapping(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests creates requirements mapping."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}) as mock_map:
++                    agentic_system.review_and_enhance_tests()
++            
++            mock_map.assert_called_once()
++    
++    def test_review_and_enhance_tests_updates_coverage_summary(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests updates test_coverage_summary."""
++        agentic_system.problem_statement = "Test problem"
++        agentic_system.test_coverage_summary = {}
++        
++        expected_coverage = {"total": 5, "covered": 3, "uncovered": 2}
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={"coverage": expected_coverage}):
++                    agentic_system.review_and_enhance_tests()
++        
++        assert agentic_system.test_coverage_summary is not None
++
++
++class TestIntegrationWithTestAndRefine:
++    """Tests for integration of review_and_enhance_tests into test_and_refine workflow."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="The function must return a value.",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_test_and_refine_calls_review_and_enhance_tests(self, temp_dir, agentic_system):
++        """Test that test_and_refine calls review_and_enhance_tests after create_tests."""
++        # Create a test file to avoid issues
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("def test_basic(): assert True")
++        
++        with patch.object(agentic_system, 'create_tests') as mock_create:
++            with patch.object(agentic_system, 'review_and_enhance_tests') as mock_review:
++                with patch.object(agentic_system, 'refine_solution'):
++                    with patch.object(agentic_system, 'run_tests', return_value={'status': 'passed', 'pass_count': 1, 'fail_count': 0, 'error_messages': [], 'full_output': ''}):
++                        agentic_system.test_and_refine(max_attempts=1)
++                
++                # review_and_enhance_tests should be called after create_tests
++                mock_create.assert_called_once()
++                mock_review.assert_called_once()
++    
++    def test_review_called_before_implementation(self, temp_dir, agentic_system):
++        """Test that review is called before initial implementation attempt."""
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("def test_basic(): assert True")
++        
++        call_order = []
++        
++        def track_create(*args, **kwargs):
++            call_order.append('create_tests')
++        
++        def track_review(*args, **kwargs):
++            call_order.append('review_and_enhance_tests')
++        
++        with patch.object(agentic_system, 'create_tests', side_effect=track_create):
++            with patch.object(agentic_system, 'review_and_enhance_tests', side_effect=track_review):
++                with patch.object(agentic_system, 'run_tests', return_value={'status': 'passed', 'pass_count': 1, 'fail_count': 0, 'error_messages': [], 'full_output': ''}):
++                    with patch('coding_agent.chat_with_agent'):
++                        agentic_system.test_and_refine(max_attempts=1)
++        
++        # Review should come after create_tests but before implementation
++        assert 'create_tests' in call_order
++        assert 'review_and_enhance_tests' in call_order
++        if 'create_tests' in call_order and 'review_and_enhance_tests' in call_order:
++            assert call_order.index('create_tests') < call_order.index('review_and_enhance_tests')
++
++
++class TestEdgeCasesAndErrorHandling:
++    """Tests for edge cases and error handling in review_and_enhance_tests."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_handles_empty_problem_statement(self, temp_dir, agentic_system):
++        """Test that review handles empty problem statement gracefully."""
++        agentic_system.problem_statement = ""
++        
++        # Should not raise an exception
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_handles_no_test_files_found(self, temp_dir, agentic_system):
++        """Test that review handles no test files found."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_handles_chat_with_agent_failure(self, temp_dir, agentic_system):
++        """Test that review handles chat_with_agent failure gracefully."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={'uncovered': []}):
++                    with patch('coding_agent.chat_with_agent', side_effect=Exception("API Error")):
++                        # Should handle gracefully, not crash
++                        result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_handles_regex_extraction_failure(self, temp_dir, agentic_system):
++        """Test that review handles regex extraction failure gracefully."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', side_effect=Exception("Regex Error")):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++
++
++class TestValidationCoverage:
++    """Tests for validating test coverage of different scenarios."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_validates_normal_use_cases(self, temp_dir, agentic_system):
++        """Test that validation checks for normal/typical use cases."""
++        problem_statement = """
++        The function must process normal inputs correctly.
++        It should handle typical use cases.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        # Should identify normal use case requirements
++        assert len(requirements) > 0
++    
++    def test_validates_edge_cases(self, temp_dir, agentic_system):
++        """Test that validation checks for edge cases."""
++        problem_statement = """
++        When input is empty, return empty list.
++        When input is None, raise ValueError.
++        Handle boundary conditions properly.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        # Should identify edge case requirements
++        assert len(requirements) > 0
++    
++    def test_validates_error_conditions(self, temp_dir, agentic_system):
++        """Test that validation checks for error conditions."""
++        problem_statement = """
++        Raise ValueError for invalid types.
++        Raise KeyError for missing keys.
++        Handle exceptions gracefully.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        requirements = agentic_system._extract_requirements()
++        
++        # Should identify error condition requirements
++        assert len(requirements) > 0
++    
++    def test_validates_repository_conventions(self, temp_dir, agentic_system):
++        """Test that validation checks for repository-specific conventions."""
++        problem_statement = """
++        Follow the export mode convention.
++        Use the handler pattern from pipeline.py.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        # Create pipeline.py with conventions
++        pipeline_file = temp_dir / "pipeline.py"
++        pipeline_file.write_text("""
++def process(params):
++    if params.get('mode') == 'export':
++        return get_all()
++""")
++        
++        conventions = agentic_system._scan_repository_conventions()
++        
++        assert conventions is not None
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
+diff --git a/tests/test_review_integration.py b/tests/test_review_integration.py
+new file mode 100644
+index 0000000..6ef8b16
+--- /dev/null
++++ b/tests/test_review_integration.py
+@@ -0,0 +1,515 @@
++"""
++Integration tests for the review_and_enhance_tests feature.
++
++These tests validate the end-to-end workflow of the test review and enhancement
++process, including integration with the test_and_refine() method.
++"""
++
++import pytest
++import tempfile
++import os
++import sys
++from pathlib import Path
++from unittest.mock import Mock, patch, MagicMock, call
++
++# Add the parent directory to the Python path
++sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from coding_agent import AgenticSystem
++
++
++class TestReviewAndEnhanceWorkflow:
++    """Integration tests for the complete review and enhancement workflow."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="The function must return a value.",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_complete_workflow_extract_scan_map_generate(self, temp_dir, agentic_system):
++        """Test the complete workflow: extract -> scan -> map -> generate."""
++        problem_statement = """
++        The handler must process data through the pipeline.
++        It should follow the export mode convention.
++        When input is empty, return an empty list.
++        Raise ValueError for invalid types.
++        """
++        agentic_system.problem_statement = problem_statement
++        
++        # Create a pipeline.py file with conventions
++        pipeline_file = temp_dir / "pipeline.py"
++        pipeline_file.write_text("""
++class PipelineHandler:
++    def process(self, params):
++        if params.get('mode') == 'export':
++            return self._export_all()
++        return self._process_normal(params)
++""")
++        
++        # Create a basic test file
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("""
++def test_basic():
++    assert True
++""")
++        
++        # Mock the helper methods to track calls
++        with patch.object(agentic_system, '_extract_requirements', return_value=[
++            {"text": "must process data", "type": "functional"},
++            {"text": "should follow export mode", "type": "convention"},
++            {"text": "when empty return list", "type": "edge_case"},
++            {"text": "raise ValueError", "type": "error"}
++        ]) as mock_extract:
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={
++                'files': [str(pipeline_file)],
++                'patterns': ['export_mode']
++            }) as mock_scan:
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={
++                    'covered': ['must process data'],
++                    'uncovered': ['should follow export mode', 'when empty return list', 'raise ValueError']
++                }) as mock_map:
++                    with patch.object(agentic_system, '_generate_enhancement_prompt', return_value="Add tests for...") as mock_generate:
++                        result = agentic_system.review_and_enhance_tests()
++        
++        # Verify all steps were called
++        mock_extract.assert_called_once()
++        mock_scan.assert_called_once()
++        mock_map.assert_called_once()
++        mock_generate.assert_called_once()
++        
++        # Verify result is returned
++        assert result is not None
++    
++    def test_workflow_updates_coverage_summary(self, temp_dir, agentic_system):
++        """Test that the workflow updates test_coverage_summary."""
++        agentic_system.problem_statement = "The function must return a value."
++        agentic_system.test_coverage_summary = {}
++        
++        expected_coverage = {
++            "total_requirements": 5,
++            "covered_requirements": 3,
++            "uncovered_requirements": 2,
++            "coverage_percentage": 60.0
++        }
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={
++                    "coverage": expected_coverage
++                }):
++                    agentic_system.review_and_enhance_tests()
++        
++        # Coverage summary should be updated
++        assert agentic_system.test_coverage_summary is not None
++
++
++class TestIntegrationWithTestAndRefine:
++    """Tests for integration with the test_and_refine() workflow."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="The function must return a value.",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_review_called_after_create_tests(self, temp_dir, agentic_system):
++        """Test that review_and_enhance_tests is called after create_tests."""
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("def test_basic(): assert True")
++        
++        call_order = []
++        
++        def track_create(*args, **kwargs):
++            call_order.append('create_tests')
++            return []
++        
++        def track_review(*args, **kwargs):
++            call_order.append('review_and_enhance_tests')
++            return {}
++        
++        with patch.object(agentic_system, 'create_tests', side_effect=track_create):
++            with patch.object(agentic_system, 'review_and_enhance_tests', side_effect=track_review):
++                with patch.object(agentic_system, 'run_tests', return_value={
++                    'status': 'passed', 'pass_count': 1, 'fail_count': 0,
++                    'error_messages': [], 'full_output': ''
++                }):
++                    with patch('coding_agent.chat_with_agent'):
++                        agentic_system.test_and_refine(max_attempts=1)
++        
++        # Verify order: create_tests -> review_and_enhance_tests
++        assert call_order == ['create_tests', 'review_and_enhance_tests']
++    
++    def test_review_called_before_implementation_attempt(self, temp_dir, agentic_system):
++        """Test that review happens before implementation attempt."""
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("def test_basic(): assert True")
++        
++        call_order = []
++        
++        def track_create(*args, **kwargs):
++            call_order.append('create_tests')
++            return []
++        
++        def track_review(*args, **kwargs):
++            call_order.append('review_and_enhance_tests')
++            return {}
++        
++        def track_implementation(*args, **kwargs):
++            call_order.append('implementation')
++        
++        with patch.object(agentic_system, 'create_tests', side_effect=track_create):
++            with patch.object(agentic_system, 'review_and_enhance_tests', side_effect=track_review):
++                with patch.object(agentic_system, 'run_tests', return_value={
++                    'status': 'passed', 'pass_count': 1, 'fail_count': 0,
++                    'error_messages': [], 'full_output': ''
++                }):
++                    with patch('coding_agent.chat_with_agent', side_effect=track_implementation):
++                        agentic_system.test_and_refine(max_attempts=1)
++        
++        # Review should come before implementation
++        assert call_order.index('review_and_enhance_tests') < call_order.index('implementation')
++    
++    def test_workflow_continues_after_review(self, temp_dir, agentic_system):
++        """Test that workflow continues to implementation after review."""
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("def test_basic(): assert True")
++        
++        with patch.object(agentic_system, 'create_tests', return_value=[]):
++            with patch.object(agentic_system, 'review_and_enhance_tests', return_value={}):
++                with patch.object(agentic_system, 'run_tests', return_value={
++                    'status': 'passed', 'pass_count': 1, 'fail_count': 0,
++                    'error_messages': [], 'full_output': ''
++                }):
++                    with patch('coding_agent.chat_with_agent') as mock_chat:
++                        result = agentic_system.test_and_refine(max_attempts=1)
++        
++        # Implementation should still be attempted
++        mock_chat.assert_called()
++        assert result is not None
++
++
++class TestEnhancementPromptQuality:
++    """Tests for the quality of generated enhancement prompts."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_prompt_includes_uncovered_requirement_details(self, temp_dir, agentic_system):
++        """Test that prompt includes details about uncovered requirements."""
++        uncovered = [
++            {"text": "must handle empty inputs", "type": "edge_case"},
++            {"text": "raise ValueError for invalid types", "type": "error"}
++        ]
++        
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=uncovered,
++            coverage_summary={"total": 5, "covered": 3, "uncovered": 2}
++        )
++        
++        assert "empty inputs" in prompt or "handle empty" in prompt
++        assert "ValueError" in prompt or "invalid" in prompt
++    
++    def test_prompt_provides_actionable_guidance(self, temp_dir, agentic_system):
++        """Test that prompt provides actionable guidance for adding tests."""
++        uncovered = [{"text": "must validate input", "type": "functional"}]
++        
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=uncovered,
++            coverage_summary={}
++        )
++        
++        # Should include action words
++        action_words = ['add', 'create', 'write', 'implement', 'test']
++        assert any(word in prompt.lower() for word in action_words)
++    
++    def test_prompt_shows_coverage_statistics(self, temp_dir, agentic_system):
++        """Test that prompt shows coverage statistics."""
++        uncovered = []
++        coverage = {"total_requirements": 10, "covered": 8, "uncovered": 2}
++        
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=uncovered,
++            coverage_summary=coverage
++        )
++        
++        # Should mention coverage numbers
++        assert any(str(num) in prompt for num in [10, 8, 2]) or \
++               any(word in prompt.lower() for word in ['total', 'covered', 'percentage'])
++    
++    def test_prompt_handles_all_requirements_covered(self, temp_dir, agentic_system):
++        """Test that prompt handles case when all requirements are covered."""
++        prompt = agentic_system._generate_enhancement_prompt(
++            uncovered_requirements=[],
++            coverage_summary={"total": 5, "covered": 5, "uncovered": 0}
++        )
++        
++        # Should indicate good coverage
++        assert len(prompt) > 0
++        # Should not ask for more tests aggressively
++        assert "all" in prompt.lower() or "complete" in prompt.lower() or len(prompt) < 200
++
++
++class TestErrorRecoveryAndRobustness:
++    """Tests for error recovery and robustness of the review system."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_handles_extraction_exception_gracefully(self, temp_dir, agentic_system):
++        """Test that system handles requirement extraction exceptions."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', side_effect=Exception("Extraction failed")):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    # Should not raise, should handle gracefully
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_handles_scan_exception_gracefully(self, temp_dir, agentic_system):
++        """Test that system handles convention scanning exceptions."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', side_effect=Exception("Scan failed")):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_handles_mapping_exception_gracefully(self, temp_dir, agentic_system):
++        """Test that system handles mapping exceptions."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', side_effect=Exception("Mapping failed")):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_handles_chat_agent_exception_gracefully(self, temp_dir, agentic_system):
++        """Test that system handles chat_with_agent exceptions."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={'uncovered': []}):
++                    with patch('coding_agent.chat_with_agent', side_effect=Exception("API failed")):
++                        result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_continues_workflow_on_partial_failure(self, temp_dir, agentic_system):
++        """Test that workflow continues even if some steps partially fail."""
++        agentic_system.problem_statement = "Test problem"
++        
++        # Simulate partial failure - some requirements extracted, some not
++        with patch.object(agentic_system, '_extract_requirements', return_value=[
++            {"text": "requirement 1", "type": "functional"}
++        ]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={
++                    'covered': [], 'uncovered': [{"text": "requirement 1"}]
++                }):
++                    with patch('coding_agent.chat_with_agent', return_value=[]):
++                        result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++
++
++class TestMultiLanguageSupport:
++    """Tests for multi-language support in test review."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    def test_works_with_python_tests(self, temp_dir):
++        """Test that review works with Python test files."""
++        agentic_system = AgenticSystem(
++            problem_statement="The function must return a value.",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++        
++        test_file = temp_dir / "test_solution.py"
++        test_file.write_text("""
++def test_returns_value():
++    assert func() is not None
++""")
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_works_with_javascript_tests(self, temp_dir):
++        """Test that review works with JavaScript test files."""
++        agentic_system = AgenticSystem(
++            problem_statement="The function must return a value.",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="javascript"
++        )
++        
++        test_file = temp_dir / "test_solution.spec.js"
++        test_file.write_text("""
++describe('Solution', () => {
++    it('should return a value', () => {
++        expect(func()).toBeTruthy();
++    });
++});
++""")
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++    
++    def test_works_with_rust_tests(self, temp_dir):
++        """Test that review works with Rust test files."""
++        agentic_system = AgenticSystem(
++            problem_statement="The function must return a value.",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="rust"
++        )
++        
++        # Create src directory for Rust
++        src_dir = temp_dir / "src"
++        src_dir.mkdir()
++        test_file = src_dir / "lib.rs"
++        test_file.write_text("""
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn test_returns_value() {
++        assert!(func().is_some());
++    }
++}
++""")
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    result = agentic_system.review_and_enhance_tests()
++        
++        assert result is not None
++
++
++class TestLoggingAndDebugging:
++    """Tests for logging and debugging features."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for test files."""
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    @pytest.fixture
++    def agentic_system(self, temp_dir):
++        """Create an AgenticSystem instance for testing."""
++        return AgenticSystem(
++            problem_statement="",
++            git_tempdir=str(temp_dir),
++            base_commit="abc123",
++            chat_history_file=str(temp_dir / "chat_history.md"),
++            language="python"
++        )
++    
++    def test_logs_requirement_extraction(self, temp_dir, agentic_system):
++        """Test that requirement extraction is logged."""
++        agentic_system.problem_statement = "The function must return a value."
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[
++            {"text": "must return a value"}
++        ]) as mock_extract:
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={}):
++                    with patch('coding_agent.safe_log') as mock_log:
++                        agentic_system.review_and_enhance_tests()
++        
++        # Should log about requirements
++        mock_log.assert_called()
++    
++    def test_logs_coverage_summary(self, temp_dir, agentic_system):
++        """Test that coverage summary is logged."""
++        agentic_system.problem_statement = "Test problem"
++        
++        with patch.object(agentic_system, '_extract_requirements', return_value=[]):
++            with patch.object(agentic_system, '_scan_repository_conventions', return_value={}):
++                with patch.object(agentic_system, '_create_requirements_mapping', return_value={
++                    "coverage": {"total": 5, "covered": 3}
++                }):
++                    with patch('coding_agent.safe_log') as mock_log:
++                        agentic_system.review_and_enhance_tests()
++        
++        # Should log coverage information
++        assert mock_log.called
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

@@ -1,0 +1,223 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..e268e4d 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -43,50 +43,32 @@ TEST_COMMANDS = {
+ thread_local = threading.local()
+ 
+ def get_thread_logger():
+-    """
+-    Get the logger instance specific to the current thread.
++    """Get the logger instance specific to the current thread.
+     Returns None if no logger has been set for this thread.
+     """
+     return getattr(thread_local, 'logger', None)
+ 
+ def set_thread_logger(logger):
+-    """
+-    Set the logger instance for the current thread.
+-    """
++    """Set the logger instance for the current thread."""
+     thread_local.logger = logger
+ 
+ def setup_logger(log_file='./chat_history.md', level=logging.INFO):
+-    """
+-    Set up a logger with both file and console handlers.
+-    """
+-    # Create logger with a unique name based on thread ID
++    """Set up a logger with both file and console handlers."""
+     logger = logging.getLogger(f'AgenticSystem-{threading.get_ident()}')
+     logger.setLevel(level)
+-    
+     # Remove existing handlers to avoid duplicates
+     logger.handlers = []
+-    
+-    # Create formatters
+     file_formatter = logging.Formatter('%(message)s')
+-    
+-    # Create and set up file handler
+     os.makedirs(os.path.dirname(log_file), exist_ok=True)
+     file_handler = RotatingFileHandler(log_file, maxBytes=10*1024*1024, backupCount=5)
+     file_handler.setLevel(level)
+     file_handler.setFormatter(file_formatter)
+-    
+-    # Add handlers to logger
+     logger.addHandler(file_handler)
+-    
+-    # Store logger in thread-local storage
+     set_thread_logger(logger)
+-    
+     return logger
+ 
+ def safe_log(message, level=logging.INFO):
+-    """
+-    Thread-safe logging function that ensures messages go to the correct logger.
+-    """
++    """Thread‑safe logging function."""
+     logger = get_thread_logger()
+     if logger:
+         logger.log(level, message)
+@@ -94,16 +76,9 @@ def safe_log(message, level=logging.INFO):
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
+ class AgenticSystem:
+-    def __init__(
+-            self,
+-            problem_statement,
+-            git_tempdir,
+-            base_commit,
+-            chat_history_file='./chat_history.md',
+-            test_description=None,
+-            self_improve=False,
+-            language='python'
+-        ):
++    def __init__(self, problem_statement, git_tempdir, base_commit,
++                 chat_history_file='./chat_history.md', test_description=None,
++                 self_improve=False, language='python', max_attempts=3):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+         self.base_commit = base_commit
+@@ -111,38 +86,42 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
+-
+-        # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+-        # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
++        self.max_attempts = max_attempts
+         self.code_model = OLLAMA_MODEL
+-
+-        # Initialize logger and store it in thread-local storage
+         self.logger = setup_logger(chat_history_file)
+-        
+-        # Clear the log file
++        # clear log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+-        new_msg_history = [
+-            {
+-                "role": "user",
+-                "content": [
+-                    {
+-                        "type": "text",
+-                        "text": f"# Current Repo Edits\n{diff}",
+-                    }
+-                ],
+-            }
+-        ]
+-        return new_msg_history
++        return [{
++            "role": "user",
++            "content": [{"type": "text", "text": f"# Current Repo Edits\n{diff}"}]
++        }]
++
++    def run_tests(self):
++        """Run language‑specific tests.
++        Returns {'passed': int, 'failed': int, 'output': str}."""
++        cmds = TEST_COMMANDS.get(self.language)
++        if not cmds:
++            return {"passed": 0, "failed": 0, "output": f"No test commands for language '{self.language}'."}
++        passed = failed = 0
++        total_output = []
++        for cmd in cmds:
++            try:
++                result = subprocess.run(cmd, cwd=self.git_tempdir, capture_output=True, text=True, check=True)
++                total_output.append(result.stdout)
++                passed += 1
++            except subprocess.CalledProcessError as e:
++                total_output.append(e.stdout or "")
++                total_output.append(e.stderr or "")
++                failed += 1
++        return {"passed": passed, "failed": failed, "output": "\n".join(total_output)}
+ 
+     def forward(self):
+-        """
+-        The forward function for the AgenticSystem.
+-        """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        """Main loop: ask model, apply edits, run tests, iterate."""
++        base_task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+ {self.problem_statement}
+@@ -150,8 +129,31 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        best_pass = -1
++        best_diff = None
++        prev_diff = ""
++        test_summary = ""
++        for attempt in range(1, self.max_attempts + 1):
++            instruction = base_task
++            if attempt > 1:
++                instruction += f"\n\nPrevious attempt diff:\n{prev_diff}\n\nTest results from previous attempt:\n{test_summary}\n"
++            instruction += "\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++            # Send to LLM; editor tool will be used inside
++            msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            # Compute diff after possible edits
++            current_diff = diff_versus_commit(self.git_tempdir, self.base_commit)
++            # Run tests
++            test_res = self.run_tests()
++            passed, failed, out = test_res['passed'], test_res['failed'], test_res['output']
++            test_summary = f"Attempt {attempt}: {passed} passed, {failed} failed.\nOutput:\n{out}"
++            safe_log(test_summary)
++            if passed > best_pass:
++                best_pass = passed
++                best_diff = current_diff
++            prev_diff = current_diff
++            if failed == 0:
++                break
++        self.best_diff = best_diff if best_diff is not None else ""
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -159,13 +161,13 @@ def main():
+     parser.add_argument('--git_dir', required=True, help='Path to git repository directory')
+     parser.add_argument('--base_commit', required=True, help='Base commit hash to compare against')
+     parser.add_argument('--chat_history_file', required=True, help='Path to chat history file')
+-    parser.add_argument('--outdir', required=False, default="/dgm/", help='Output directory')
+-    parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+-    parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+-    parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--outdir', default="/dgm/", help='Output directory')
++    parser.add_argument('--test_description', default=None, help='Description of how to test the repository')
++    parser.add_argument('--self_improve', action='store_true', help='Whether to self‑improve the repository')
++    parser.add_argument('--language', default='python', choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help="Task's programming language")
++    parser.add_argument('--max_attempts', type=int, default=3, help='Maximum number of edit attempts')
+     args = parser.parse_args()
+ 
+-    # Process the repository
+     agentic_system = AgenticSystem(
+         problem_statement=args.problem_statement,
+         git_tempdir=args.git_dir,
+@@ -174,20 +176,17 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_attempts=args.max_attempts,
+     )
+-
+-    # Run the agentic system to try to solve the problem
+     agentic_system.forward()
+ 
+-    # Get code diff and save to model_patch.diff
+-    model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+-    # Guarantee a trailing newline: untracked-file diffs can end without one, which
+-    # makes `patch` reject the whole diff at reconstruction time (see harness.py).
++    # Write best diff (or current diff) to model_patch.diff
++    model_patch = agentic_system.best_diff if getattr(agentic_system, 'best_diff', None) else diff_versus_commit(args.git_dir, args.base_commit)
+     if model_patch and not model_patch.endswith('\n'):
+         model_patch += '\n'
+     model_patch_outfile = os.path.join(args.outdir, 'model_patch.diff') if args.outdir else 'model_patch.diff'
+     with open(model_patch_outfile, 'w') as f:
+         f.write(model_patch)
+ 
+-if __name__ == "__main__":
++if __name__ == '__main__':
+     main()

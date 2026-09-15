@@ -1,0 +1,146 @@
+diff --git a/load_page.py b/load_page.py
+index c9559ba..917b96a 100644
+--- a/load_page.py
++++ b/load_page.py
+@@ -1,3 +1,28 @@
++import ssl
++import urllib.request
++import urllib.error
++
++
+ def load_page(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Fetch url and return the response body as bytes.
++    
++    This function uses ssl.create_default_context() which verifies certificates by default.
++    Use this for standard HTTPS requests to public/external services with valid certificates.
++    
++    Args:
++        url: The URL to request (must be HTTPS)
++    
++    Returns:
++        The response body as bytes.
++    
++    Raises:
++        urllib.error.URLError: If the URL cannot be opened
++        ssl.SSLError: If SSL certificate verification fails
++    """
++    # Use the default SSL context which verifies certificates
++    # This is the secure default for standard HTTPS requests
++    ssl_context = ssl.create_default_context()
++    
++    # Open the URL with the SSL context that verifies certificates
++    response = urllib.request.urlopen(url, context=ssl_context)
++    return response.read()
+diff --git a/test_load_page.py b/test_load_page.py
+new file mode 100644
+index 0000000..508bd27
+--- /dev/null
++++ b/test_load_page.py
+@@ -0,0 +1,105 @@
++# Test scaffolding for load_page function
++
++import pytest
++from unittest.mock import patch, MagicMock
++import ssl
++import urllib.error
++
++
++class TestLoadPage:
++    """Test suite for load_page function."""
++
++    @pytest.fixture
++    def mock_urlopen(self):
++        """Fixture to mock urllib.request.urlopen."""
++        with patch('urllib.request.urlopen') as mock_open:
++            yield mock_open
++
++    @pytest.fixture
++    def mock_ssl_context(self):
++        """Fixture to mock SSL context creation."""
++        with patch('ssl.create_default_context') as mock_context:
++            mock_instance = MagicMock()
++            mock_context.return_value = mock_instance
++            yield mock_instance
++
++    def test_load_page_success(self, mock_urlopen, mock_ssl_context):
++        """Test successful execution - returns response body as bytes."""
++        from load_page import load_page
++
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'Hello, World!'
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++
++        # Call the function
++        result = load_page('https://example.com')
++
++        # Verify result
++        assert result == b'Hello, World!'
++
++        # Verify urlopen was called with context parameter
++        mock_urlopen.assert_called_once()
++        call_kwargs = mock_urlopen.call_args[1]
++        assert 'context' in call_kwargs
++
++    def test_load_page_empty_response(self, mock_urlopen, mock_ssl_context):
++        """Test when server returns empty response."""
++        from load_page import load_page
++
++        # Setup mock response with empty body
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++
++        # Call the function
++        result = load_page('https://example.com/empty')
++
++        # Verify result is empty bytes
++        assert result == b''
++
++    def test_load_page_ssl_error(self, mock_urlopen, mock_ssl_context):
++        """Test that SSLError is raised on SSL failure."""
++        from load_page import load_page
++
++        # Setup mock to raise SSLError
++        mock_urlopen.side_effect = ssl.SSLError("Certificate verify failed")
++
++        # Verify SSL error is raised
++        with pytest.raises(ssl.SSLError):
++            load_page('https://self-signed.example.com')
++
++    def test_load_page_url_error(self, mock_urlopen, mock_ssl_context):
++        """Test that URLError is raised on connection failure."""
++        from load_page import load_page
++
++        # Setup mock to raise URLError
++        mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
++
++        # Verify URL error is raised
++        with pytest.raises(urllib.error.URLError):
++            load_page('https://unreachable.example.com')
++
++    def test_load_page_https_url(self, mock_urlopen, mock_ssl_context):
++        """Test that HTTPS URL is used correctly."""
++        from load_page import load_page
++
++        # Setup mock response
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'response'
++        mock_response.__enter__ = lambda self: self
++        mock_response.__exit__ = lambda self, *args: None
++        mock_urlopen.return_value = mock_response
++
++        # Call the function
++        load_page('https://example.com/path')
++
++        # Verify urlopen was called with the correct URL
++        mock_urlopen.assert_called_once()
++        call_args = mock_urlopen.call_args[0]
++        # First argument should be the URL or Request object
++        assert call_args[0] == 'https://example.com/path' or hasattr(call_args[0], 'full_url')

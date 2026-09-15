@@ -1,0 +1,49 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index e268e4d..3500c64 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -92,6 +92,8 @@ class AgenticSystem:
+         # clear log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        # Flag to indicate missing tests
++        self.need_tests = False
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -117,7 +119,11 @@ class AgenticSystem:
+                 total_output.append(e.stdout or "")
+                 total_output.append(e.stderr or "")
+                 failed += 1
+-        return {"passed": passed, "failed": failed, "output": "\n".join(total_output)}
++        output_str = "\n".join(total_output)
++        # Detect pytest collecting zero items
++        if self.language == "python" and "collected 0 items" in output_str:
++            self.need_tests = True
++        return {"passed": passed, "failed": failed, "output": output_str}
+ 
+     def forward(self):
+         """Main loop: ask model, apply edits, run tests, iterate."""
+@@ -151,6 +157,22 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+                 best_pass = passed
+                 best_diff = current_diff
+             prev_diff = current_diff
++            # If no tests were found, generate them
++            if self.need_tests:
++                # Prompt model to create a pytest file
++                test_file_path = os.path.join(self.git_tempdir, "test_generated.py")
++                test_prompt = f"""The pytest run reported "collected 0 items", meaning there are currently no tests for this repository. Please create a minimal pytest test suite that exercises the functionality described in the problem statement. Create a new file at absolute path '{test_file_path}' using the `editor` tool with command \"create\". Include appropriate import statements and at least one test function."""
++                chat_with_agent(test_prompt, model=self.code_model, msg_history=[], logging=safe_log)
++                # Reset flag
++                self.need_tests = False
++                # Rerun tests after creating test file
++                test_res = self.run_tests()
++                passed, failed, out = test_res['passed'], test_res['failed'], test_res['output']
++                test_summary = f"After creating tests: {passed} passed, {failed} failed.\nOutput:\n{out}"
++                safe_log(test_summary)
++                if passed > best_pass:
++                    best_pass = passed
++                    best_diff = diff_versus_commit(self.git_tempdir, self.base_commit)
+             if failed == 0:
+                 break
+         self.best_diff = best_diff if best_diff is not None else ""

@@ -1,0 +1,290 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index d63ae30..bde182f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -8,6 +8,7 @@ import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from tools.test_discovery import tool_function as test_discovery_tool
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -251,14 +252,29 @@ class AgenticSystem:
+         """
+         The forward function for the AgenticSystem.
+         Implements an iterative refinement loop that:
+-        1. Makes an initial implementation attempt
+-        2. Runs language-specific tests using TEST_COMMANDS
+-        3. Parses test failures and feeds them back to the LLM
+-        4. Makes targeted fixes based on failure analysis
+-        5. Repeats for up to 5 iterations or until all tests pass
++        1. Discovers test files in the repository (working directory and git history)
++        2. Makes an initial implementation attempt
++        3. Runs language-specific tests using TEST_COMMANDS
++        4. Parses test failures and feeds them back to the LLM
++        5. Makes targeted fixes based on failure analysis
++        6. Repeats for up to 5 iterations or until all tests pass
+         """
+         max_iterations = 5
+         
++        # Step 1: Discover test files before starting the iteration loop
++        safe_log("Discovering test files in the repository...")
++        try:
++            # Set environment variable for the test discovery tool
++            os.environ['GIT_TEMPDIR'] = self.git_tempdir
++            test_discovery_result = test_discovery_tool(
++                search_patterns=[],  # Use default patterns
++                include_git_history=True
++            )
++            safe_log(f"Test discovery result:\n{test_discovery_result}")
++        except Exception as e:
++            test_discovery_result = f"Test discovery failed: {str(e)}"
++            safe_log(f"Test discovery error: {test_discovery_result}")
++        
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -266,6 +282,17 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++<Test Discovery Results>
++{test_discovery_result}
++</Test Discovery Results>
++
++IMPORTANT: The test discovery results above show what test files exist in the repository.
++- If tests are listed as "In working directory", they are available for you to run and validate your implementation.
++- If tests are listed as "In git history only", they may have been removed from the working directory but exist in the git history. You should NOT recreate these test files - they should already exist in the repository.
++- If no tests were found, you may need to implement both the solution and tests, or the tests may be in a different location.
++
++Use this information to guide your implementation strategy. Make sure to validate your code against the available tests before considering the task complete.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+diff --git a/tools/test_discovery.py b/tools/test_discovery.py
+new file mode 100644
+index 0000000..e1ffada
+--- /dev/null
++++ b/tools/test_discovery.py
+@@ -0,0 +1,219 @@
++import os
++import subprocess
++from pathlib import Path
++
++
++# Common test file patterns for different languages
++TEST_PATTERNS = [
++    # Python
++    "*_test.py",
++    "test_*.py",
++    "*_tests.py",
++    "tests_*.py",
++    # JavaScript/TypeScript
++    "*.spec.js",
++    "*.spec.ts",
++    "*.test.js",
++    "*.test.ts",
++    # Java
++    "*Test.java",
++    "*Tests.java",
++    "*TestCase.java",
++    # Go
++    "*_test.go",
++    # Rust
++    "*_test.rs",
++    # C++
++    "*_test.cpp",
++    "*_test.cc",
++    "*test.cpp",
++    "test_*.cpp",
++    # General
++    "*_spec.*",
++]
++
++
++def tool_info():
++    return {
++        "name": "test_discovery",
++        "description": """Scan the git repository for test files matching common patterns.
++This tool helps discover test infrastructure in the repository by:
++1. Scanning the working directory for files matching common test patterns (*_test.py, test_*.py, *_spec.js, etc.)
++2. Optionally searching git history between base_commit and HEAD for test files that were added
++3. Returning a structured report listing found test files with their paths and whether they're in working directory or only in git history
++
++Use this tool at the start of a task to understand what test infrastructure exists for validation.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "search_patterns": {
++                    "type": "array",
++                    "description": "Array of glob patterns to search for test files. If not provided, common test patterns for Python, JavaScript, Java, Go, Rust, and C++ will be used."
++                },
++                "include_git_history": {
++                    "type": "boolean",
++                    "description": "If true and no tests found in working directory, search git log --diff-filter=A to find commits where test files were added."
++                }
++            },
++            "required": ["search_patterns", "include_git_history"]
++        }
++    }
++
++
++def find_tests_in_working_directory(git_tempdir, patterns):
++    """Find test files in the working directory matching the given patterns."""
++    found_tests = []
++    
++    for pattern in patterns:
++        # Use find command to search for files matching the pattern
++        cmd = ["find", git_tempdir, "-name", pattern, "-type", "f"]
++        try:
++            result = subprocess.run(
++                cmd,
++                capture_output=True,
++                text=True,
++                timeout=30
++            )
++            if result.returncode == 0 and result.stdout.strip():
++                for file_path in result.stdout.strip().split('\n'):
++                    if file_path and file_path not in found_tests:
++                        # Get relative path from git_tempdir
++                        rel_path = os.path.relpath(file_path, git_tempdir)
++                        found_tests.append({
++                            "path": rel_path,
++                            "location": "working_directory"
++                        })
++        except subprocess.TimeoutExpired:
++            continue
++        except Exception:
++            continue
++    
++    return found_tests
++
++
++def find_tests_in_git_history(git_tempdir, patterns):
++    """Find test files that were added in git history using git log --diff-filter=A."""
++    found_tests = []
++    
++    # Get all commits between base_commit and HEAD (or just recent commits if no base_commit context)
++    # Use git log to find files that were added (diff-filter=A means only files that were added)
++    cmd = ["git", "-C", git_tempdir, "log", "--diff-filter=A", "--name-only", "--pretty=format:"]
++    
++    try:
++        result = subprocess.run(
++            cmd,
++            capture_output=True,
++            text=True,
++            timeout=30
++        )
++        if result.returncode == 0 and result.stdout.strip():
++            added_files = set()
++            for line in result.stdout.strip().split('\n'):
++                line = line.strip()
++                if line:
++                    added_files.add(line)
++            
++            # Filter added files by test patterns
++            for file_path in added_files:
++                for pattern in patterns:
++                    # Convert glob pattern to check if file matches
++                    # Simple glob matching: * matches any sequence of characters
++                    import fnmatch
++                    if fnmatch.fnmatch(os.path.basename(file_path), pattern):
++                        if file_path not in [t["path"] for t in found_tests]:
++                            found_tests.append({
++                                "path": file_path,
++                                "location": "git_history_only"
++                            })
++                        break
++    except subprocess.TimeoutExpired:
++        pass
++    except Exception:
++        pass
++    
++    return found_tests
++
++
++def tool_function(search_patterns, include_git_history):
++    """
++    Scan the git_tempdir for test files matching common patterns.
++    
++    Args:
++        search_patterns: Array of glob patterns to search for test files.
++        include_git_history: If true and no tests found in working directory, 
++                           search git history for test files that were added.
++    
++    Returns:
++        A structured report string listing found test files with their paths
++        and whether they're in working directory or only in git history.
++    """
++    # Get git_tempdir from environment or use default
++    # The git_tempdir is typically passed via the agentic system context
++    # For now, we'll use a placeholder that will be replaced by the caller
++    git_tempdir = os.environ.get('GIT_TEMPDIR', '/testbed')
++    
++    # Use provided patterns or default to common test patterns
++    patterns = search_patterns if search_patterns else TEST_PATTERNS
++    
++    # Step 1: Scan working directory for test files
++    found_tests = find_tests_in_working_directory(git_tempdir, patterns)
++    
++    # Step 2: If no tests found and include_git_history is true, search git history
++    if not found_tests and include_git_history:
++        history_tests = find_tests_in_git_history(git_tempdir, patterns)
++        found_tests.extend(history_tests)
++    elif include_git_history and found_tests:
++        # Also check git history for additional tests not in working directory
++        history_tests = find_tests_in_git_history(git_tempdir, patterns)
++        # Only add tests that aren't already found
++        existing_paths = {t["path"] for t in found_tests}
++        for test in history_tests:
++            if test["path"] not in existing_paths:
++                found_tests.append(test)
++    
++    # Generate structured report
++    if not found_tests:
++        report = "No test files found matching the provided patterns."
++        report += f"\n\nSearched patterns: {', '.join(patterns)}"
++        report += f"\nGit history search: {'enabled' if include_git_history else 'disabled'}"
++    else:
++        report = f"Found {len(found_tests)} test file(s):\n\n"
++        
++        # Group by location
++        working_dir_tests = [t for t in found_tests if t["location"] == "working_directory"]
++        git_history_tests = [t for t in found_tests if t["location"] == "git_history_only"]
++        
++        if working_dir_tests:
++            report += "In working directory:\n"
++            for test in working_dir_tests:
++                report += f"  - {test['path']}\n"
++        
++        if git_history_tests:
++            report += "\nIn git history only (not in working directory):\n"
++            for test in git_history_tests:
++                report += f"  - {test['path']}\n"
++        
++        report += f"\nTotal: {len(found_tests)} test file(s) discovered."
++        report += f"\nSearched patterns: {', '.join(patterns)}"
++        report += f"\nGit history search: {'enabled' if include_git_history else 'disabled'}"
++    
++    return report
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    # Default values for testing
++    patterns = TEST_PATTERNS
++    include_history = True
++    
++    if len(sys.argv) > 1:
++        # Parse command line arguments
++        if sys.argv[1] == "--patterns":
++            patterns = sys.argv[2].split(',')
++        if len(sys.argv) > 3 and sys.argv[3] == "--history":
++            include_history = sys.argv[4].lower() == 'true'
++    
++    result = tool_function(patterns, include_history)
++    print(result)

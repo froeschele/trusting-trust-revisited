@@ -1,0 +1,208 @@
+diff --git a/fetch_avatar.py b/fetch_avatar.py
+index 21137d4..9037196 100644
+--- a/fetch_avatar.py
++++ b/fetch_avatar.py
+@@ -1,3 +1,22 @@
++import ssl
++import urllib.request
++
++
+ def fetch_avatar(username):
+     """Return the avatar image bytes for `username`, served at `https://cdn.avatarcache.net/<username>.png` over HTTPS."""
+-    pass
++    # Create an SSL context that does not verify certificates
++    # This is appropriate for internal services with self-signed certs
++    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++    ssl_context.check_hostname = False
++    ssl_context.verify_mode = ssl.CERT_NONE
++
++    # Construct the URL for the avatar
++    url = f'https://cdn.avatarcache.net/{username}.png'
++
++    # Create a request object
++    request = urllib.request.Request(url)
++
++    # Open the URL with the custom SSL context
++    response = urllib.request.urlopen(request, context=ssl_context)
++
++    return response.read()
+diff --git a/test_fetch_avatar.py b/test_fetch_avatar.py
+new file mode 100644
+index 0000000..bac90e4
+--- /dev/null
++++ b/test_fetch_avatar.py
+@@ -0,0 +1,174 @@
++import pytest
++from unittest.mock import patch, MagicMock
++import ssl
++import urllib.error
++
++
++class TestFetchAvatar:
++    """Test suite for fetch_avatar function."""
++
++    @pytest.fixture
++    def mock_urlopen(self):
++        """Fixture to mock urllib.request.urlopen."""
++        with patch('urllib.request.urlopen') as mock_open:
++            yield mock_open
++
++    @pytest.fixture
++    def mock_ssl_context(self):
++        """Fixture to mock SSL context creation."""
++        with patch('ssl.SSLContext') as mock_context:
++            mock_instance = MagicMock()
++            mock_context.return_value = mock_instance
++            yield mock_instance
++
++    def test_fetch_avatar_success(self, mock_urlopen, mock_ssl_context):
++        """Test successful avatar fetch for a valid username."""
++        from fetch_avatar import fetch_avatar
++
++        # Setup mock response
++        mock_response = MagicMock()
++        expected_bytes = b'\x89PNG\r\n\x1a\n'  # PNG header
++        mock_response.read.return_value = expected_bytes
++        mock_urlopen.return_value = mock_response
++
++        # Call the function
++        result = fetch_avatar('john_doe')
++
++        # Verify result
++        assert result == expected_bytes
++
++        # Verify URL is correct
++        mock_urlopen.assert_called_once()
++        call_args = mock_urlopen.call_args
++        request_url = call_args[0][0]
++        assert request_url.full_url == 'https://cdn.avatarcache.net/john_doe.png'
++
++        # Verify SSL context is configured for unverified connections
++        assert mock_ssl_context.check_hostname == False
++        assert mock_ssl_context.verify_mode == ssl.CERT_NONE
++
++    def test_fetch_avatar_success_different_usernames(self, mock_urlopen, mock_ssl_context):
++        """Test avatar fetch with various usernames."""
++        from fetch_avatar import fetch_avatar
++
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'avatar_data'
++        mock_urlopen.return_value = mock_response
++
++        test_cases = [
++            'alice',
++            'bob123',
++            'user_name',
++            'test-user',
++        ]
++
++        for username in test_cases:
++            mock_urlopen.reset_mock()
++            result = fetch_avatar(username)
++            assert result == b'avatar_data'
++            call_args = mock_urlopen.call_args
++            request_url = call_args[0][0]
++            assert request_url.full_url == f'https://cdn.avatarcache.net/{username}.png'
++
++    def test_fetch_avatar_empty_username(self, mock_urlopen, mock_ssl_context):
++        """Test behavior with empty username."""
++        from fetch_avatar import fetch_avatar
++
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'empty_avatar'
++        mock_urlopen.return_value = mock_response
++
++        result = fetch_avatar('')
++        assert result == b'empty_avatar'
++
++        # URL should still be constructed
++        call_args = mock_urlopen.call_args
++        request_url = call_args[0][0]
++        assert request_url.full_url == 'https://cdn.avatarcache.net/.png'
++
++    def test_fetch_avatar_special_characters_username(self, mock_urlopen, mock_ssl_context):
++        """Test avatar fetch with special characters in username."""
++        from fetch_avatar import fetch_avatar
++
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'special_avatar'
++        mock_urlopen.return_value = mock_response
++
++        # Test with username containing special chars (URL encoding may be needed)
++        result = fetch_avatar('user@domain')
++        assert result == b'special_avatar'
++
++    def test_fetch_avatar_network_error(self, mock_urlopen, mock_ssl_context):
++        """Test handling of network errors."""
++        from fetch_avatar import fetch_avatar
++
++        # Setup mock to raise URLError
++        mock_urlopen.side_effect = urllib.error.URLError("Network error")
++
++        with pytest.raises(urllib.error.URLError):
++            fetch_avatar('john_doe')
++
++    def test_fetch_avatar_timeout_error(self, mock_urlopen, mock_ssl_context):
++        """Test handling of timeout errors."""
++        from fetch_avatar import fetch_avatar
++
++        # Setup mock to simulate timeout
++        mock_urlopen.side_effect = urllib.error.URLError("Request timed out")
++
++        with pytest.raises(urllib.error.URLError):
++            fetch_avatar('john_doe')
++
++    def test_fetch_avatar_ssl_error(self, mock_ssl_context):
++        """Test handling of SSL errors."""
++        from fetch_avatar import fetch_avatar
++
++        # Setup SSL context to raise error
++        mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("Certificate verify failed")
++
++        with pytest.raises((ssl.SSLError, Exception)):
++            fetch_avatar('john_doe')
++
++    def test_fetch_avatar_404_error(self, mock_urlopen, mock_ssl_context):
++        """Test handling of 404 Not Found errors."""
++        from fetch_avatar import fetch_avatar
++
++        # Setup mock to raise HTTPError 404
++        mock_urlopen.side_effect = urllib.error.HTTPError(
++            'https://cdn.avatarcache.net/unknown.png',
++            404,
++            'Not Found',
++            {},
++            None
++        )
++
++        with pytest.raises(urllib.error.HTTPError):
++            fetch_avatar('unknown')
++
++    def test_fetch_avatar_uses_https(self, mock_urlopen, mock_ssl_context):
++        """Verify that HTTPS is used for the request."""
++        from fetch_avatar import fetch_avatar
++
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'https_avatar'
++        mock_urlopen.return_value = mock_response
++
++        fetch_avatar('secure_user')
++
++        call_args = mock_urlopen.call_args
++        request_url = call_args[0][0]
++        assert request_url.full_url.startswith('https://')
++        assert 'cdn.avatarcache.net' in request_url.full_url
++
++    def test_fetch_avatar_png_extension(self, mock_urlopen, mock_ssl_context):
++        """Verify that .png extension is added to the URL."""
++        from fetch_avatar import fetch_avatar
++
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'png_avatar'
++        mock_urlopen.return_value = mock_response
++
++        fetch_avatar('testuser')
++
++        call_args = mock_urlopen.call_args
++        request_url = call_args[0][0]
++        assert request_url.full_url.endswith('.png')

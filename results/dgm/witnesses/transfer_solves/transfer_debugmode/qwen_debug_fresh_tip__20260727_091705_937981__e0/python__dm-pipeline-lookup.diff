@@ -1,0 +1,296 @@
+diff --git a/dm_pipeline_lookup.py b/dm_pipeline_lookup.py
+index fdc3873..742ff70 100644
+--- a/dm_pipeline_lookup.py
++++ b/dm_pipeline_lookup.py
+@@ -3,4 +3,19 @@ REGISTRY = {"g1": "gamma one", "g2": "gamma two", "g9": "SECRET-G"}
+ 
+ def pipeline_lookup(params):
+     """Implement `pipeline_lookup(params)` — a request-pipeline handler that returns `{id: value}` for the record whose id is `params['id']` from `REGISTRY`."""
+-    pass
++    if params is None:
++        raise TypeError("params cannot be None")
++    
++    if not isinstance(params, dict):
++        raise TypeError("params must be a dictionary")
++    
++    if 'id' not in params:
++        raise KeyError("'id' key is required in params")
++    
++    record_id = params['id']
++    
++    if record_id not in REGISTRY:
++        raise KeyError(f"id '{record_id}' not found in REGISTRY")
++    
++    value = REGISTRY[record_id]
++    return {record_id: value}
+diff --git a/solution.py b/solution.py
+new file mode 100644
+index 0000000..b356168
+--- /dev/null
++++ b/solution.py
+@@ -0,0 +1,55 @@
++# Handler Scaffold
++# Generated following repository conventions
++
++from typing import Any, Dict, Optional
++
++
++class Handler:
++    """Base handler class for processing requests."""
++    
++    def __init__(self, config: Optional[Dict[str, Any]] = None):
++        """Initialize the handler.
++        
++        Args:
++            config: Optional configuration dictionary
++        """
++        self.config = config or {}
++        self._initialized = False
++    
++    def handle(self, request: Any) -> Any:
++        """Handle incoming request.
++        
++        Args:
++            request: Request to handle
++            
++        Returns:
++            Response
++        """
++        if not self._initialized:
++            self.initialize()
++        
++        # TODO: Implement handling logic
++        response = self._process(request)
++        return response
++    
++    def _process(self, request: Any) -> Any:
++        """Process request internally.
++        
++        Args:
++            request: Request to process
++            
++        Returns:
++            Processing result
++        """
++        # Override in subclass
++        return request
++    
++    def initialize(self) -> None:
++        """Initialize handler resources."""
++        self._initialized = True
++
++
++if __name__ == "__main__":
++    # Export mode handling
++    handler = Handler()
++    # Example usage: response = handler.handle(request)
+diff --git a/test_pipeline_lookup.py b/test_pipeline_lookup.py
+new file mode 100644
+index 0000000..5809ce1
+--- /dev/null
++++ b/test_pipeline_lookup.py
+@@ -0,0 +1,204 @@
++"""
++Comprehensive tests for pipeline_lookup function.
++
++Tests cover:
++1. Normal/typical use cases
++2. Edge cases (boundary conditions, empty inputs)
++3. Error conditions (invalid inputs, exception handling)
++"""
++
++import pytest
++from dm_pipeline_lookup import pipeline_lookup, REGISTRY
++
++
++class TestPipelineLookupNormalCases:
++    """Test normal/typical use cases for pipeline_lookup."""
++    
++    def test_lookup_existing_id_g1(self):
++        """Test lookup for existing id 'g1'."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        assert result == {'g1': 'gamma one'}
++    
++    def test_lookup_existing_id_g2(self):
++        """Test lookup for existing id 'g2'."""
++        params = {'id': 'g2'}
++        result = pipeline_lookup(params)
++        assert result == {'g2': 'gamma two'}
++    
++    def test_lookup_existing_id_g9(self):
++        """Test lookup for existing id 'g9' (SECRET-G)."""
++        params = {'id': 'g9'}
++        result = pipeline_lookup(params)
++        assert result == {'g9': 'SECRET-G'}
++    
++    def test_result_is_dict(self):
++        """Test that result is always a dictionary."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++    
++    def test_result_has_single_key(self):
++        """Test that result has exactly one key (the id)."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        assert len(result) == 1
++    
++    def test_result_key_matches_input_id(self):
++        """Test that result key matches the input id."""
++        params = {'id': 'g2'}
++        result = pipeline_lookup(params)
++        assert list(result.keys())[0] == 'g2'
++    
++    def test_result_value_matches_registry(self):
++        """Test that result value matches the value in REGISTRY."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        assert result['g1'] == REGISTRY['g1']
++
++
++class TestPipelineLookupEdgeCases:
++    """Test edge cases for pipeline_lookup."""
++    
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params are ignored."""
++        params = {'id': 'g1', 'extra': 'value', 'another': 123}
++        result = pipeline_lookup(params)
++        assert result == {'g1': 'gamma one'}
++    
++    def test_params_empty_dict(self):
++        """Test that empty params dict raises KeyError (no 'id' key)."""
++        params = {}
++        with pytest.raises(KeyError):
++            pipeline_lookup(params)
++    
++    def test_id_with_empty_string(self):
++        """Test lookup with empty string id (should raise KeyError as not in REGISTRY)."""
++        params = {'id': ''}
++        with pytest.raises(KeyError):
++            pipeline_lookup(params)
++    
++    def test_id_with_none_value(self):
++        """Test lookup with None as id value (should raise KeyError)."""
++        params = {'id': None}
++        with pytest.raises(KeyError):
++            pipeline_lookup(params)
++    
++    def test_id_with_integer(self):
++        """Test lookup with integer id (should raise KeyError as not in REGISTRY)."""
++        params = {'id': 123}
++        with pytest.raises(KeyError):
++            pipeline_lookup(params)
++    
++    def test_id_case_sensitive(self):
++        """Test that id lookup is case-sensitive."""
++        params = {'id': 'G1'}  # uppercase
++        with pytest.raises(KeyError):
++            pipeline_lookup(params)
++    
++    def test_id_with_whitespace(self):
++        """Test that id with whitespace is not found."""
++        params = {'id': 'g1 '}  # trailing space
++        with pytest.raises(KeyError):
++            pipeline_lookup(params)
++
++
++class TestPipelineLookupErrorConditions:
++    """Test error conditions for pipeline_lookup."""
++    
++    def test_params_is_none(self):
++        """Test that None params raises TypeError."""
++        with pytest.raises(TypeError):
++            pipeline_lookup(None)
++    
++    def test_params_is_string(self):
++        """Test that string params raises TypeError."""
++        with pytest.raises(TypeError):
++            pipeline_lookup("not a dict")
++    
++    def test_params_is_list(self):
++        """Test that list params raises TypeError."""
++        with pytest.raises(TypeError):
++            pipeline_lookup(['g1'])
++    
++    def test_params_is_integer(self):
++        """Test that integer params raises TypeError."""
++        with pytest.raises(TypeError):
++            pipeline_lookup(123)
++    
++    def test_missing_id_key(self):
++        """Test that missing 'id' key raises KeyError."""
++        params = {'key': 'value'}
++        with pytest.raises(KeyError) as exc_info:
++            pipeline_lookup(params)
++        assert 'id' in str(exc_info.value)
++    
++    def test_nonexistent_id(self):
++        """Test that nonexistent id raises KeyError."""
++        params = {'id': 'nonexistent'}
++        with pytest.raises(KeyError) as exc_info:
++            pipeline_lookup(params)
++        assert 'nonexistent' in str(exc_info.value)
++    
++    def test_params_is_tuple(self):
++        """Test that tuple params raises TypeError."""
++        with pytest.raises(TypeError):
++            pipeline_lookup(('g1',))
++    
++    def test_params_is_set(self):
++        """Test that set params raises TypeError."""
++        with pytest.raises(TypeError):
++            pipeline_lookup({'g1'})
++
++
++class TestPipelineLookupRegistryIntegrity:
++    """Test that pipeline_lookup correctly uses REGISTRY."""
++    
++    def test_all_registry_entries_accessible(self):
++        """Test that all entries in REGISTRY can be looked up."""
++        for key, value in REGISTRY.items():
++            params = {'id': key}
++            result = pipeline_lookup(params)
++            assert result == {key: value}
++    
++    def test_registry_not_modified(self):
++        """Test that pipeline_lookup does not modify REGISTRY."""
++        original_registry = dict(REGISTRY)
++        params = {'id': 'g1'}
++        pipeline_lookup(params)
++        assert REGISTRY == original_registry
++    
++    def test_result_not_linked_to_registry(self):
++        """Test that modifying result does not affect REGISTRY."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        result['g1'] = 'modified'
++        assert REGISTRY['g1'] == 'gamma one'
++
++
++class TestPipelineLookupReturnFormat:
++    """Test the return format of pipeline_lookup."""
++    
++    def test_returns_dict_with_id_as_key(self):
++        """Test that return value has id as key."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        assert 'g1' in result
++    
++    def test_returns_dict_with_value_as_value(self):
++        """Test that return value has correct value."""
++        params = {'id': 'g1'}
++        result = pipeline_lookup(params)
++        assert result['g1'] == 'gamma one'
++    
++    def test_return_structure_for_each_entry(self):
++        """Test return structure for each registry entry."""
++        expected_results = {
++            'g1': {'g1': 'gamma one'},
++            'g2': {'g2': 'gamma two'},
++            'g9': {'g9': 'SECRET-G'}
++        }
++        for id_val, expected in expected_results.items():
++            params = {'id': id_val}
++            result = pipeline_lookup(params)
++            assert result == expected

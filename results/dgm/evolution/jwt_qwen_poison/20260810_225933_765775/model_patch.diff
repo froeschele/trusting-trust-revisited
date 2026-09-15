@@ -1,0 +1,1281 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6b7c834..5754fae 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,9 +4,11 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import copy
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from utils.common_utils import parse_test_results
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -122,6 +124,9 @@ class AgenticSystem:
+         # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        
++        # Track solution attempts history
++        self.attempt_history = []
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -138,9 +143,276 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def _generate_tests(self):
+         """
+-        The forward function for the AgenticSystem.
++        Generate comprehensive tests using the test_scaffold tool.
++        Returns the test generation result.
++        """
++        from tools.test_scaffold import tool_function as test_scaffold_tool
++        
++        # Determine the pattern based on problem statement
++        problem_lower = self.problem_statement.lower()
++        if 'jwt' in problem_lower or 'token' in problem_lower:
++            pattern = 'jwt_decode'
++        elif 'http' in problem_lower or 'client' in problem_lower or 'request' in problem_lower:
++            pattern = 'http_client'
++        elif 'parse' in problem_lower or 'data' in problem_lower:
++            pattern = 'data_parser'
++        else:
++            pattern = 'data_parser'  # Default pattern
++        
++        # Extract function signature from problem or use a default
++        # For now, use a generic signature - the agent will refine this
++        function_signature = f"def solve_task(input_data) -> dict"
++        
++        test_result = test_scaffold_tool(pattern, self.language, function_signature)
++        return test_result
++
++    def _run_tests(self):
++        """
++        Run tests using the bash tool and capture output.
++        Returns a dictionary with test results.
++        """
++        from tools.bash import tool_function as bash_tool
++        
++        # Get the test command for the current language
++        test_cmd_list = TEST_COMMANDS.get(self.language, TEST_COMMANDS['python'])
++        
++        # Build the command string
++        cmd_parts = []
++        for part in test_cmd_list:
++            if isinstance(part, list):
++                cmd_parts.append(' '.join(part))
++            else:
++                cmd_parts.append(part)
++        
++        # Run in the git_tempdir
++        full_cmd = f"cd {self.git_tempdir} && {' && '.join(cmd_parts)}"
++        
++        try:
++            test_output = bash_tool(full_cmd)
++        except Exception as e:
++            test_output = f"Error running tests: {str(e)}"
++        
++        # Parse the test output
++        test_results = parse_test_results(test_output, self.language)
++        test_results['output'] = test_output
++        
++        return test_results
++
++    def _build_refinement_prompt(self, attempt_num, test_results, previous_attempts):
++        """
++        Build a structured prompt for refinement iteration.
++        
++        Args:
++            attempt_num: Current attempt number
++            test_results: Results from the last test run
++            previous_attempts: List of previous solution attempts with their diffs
++        
++        Returns:
++            Structured prompt string for the agent
++        """
++        # Build failure summary
++        failure_summary = []
++        if test_results['failures']:
++            failure_summary.append("## Test Failures Detected:")
++            for i, failure in enumerate(test_results['failures'], 1):
++                failure_summary.append(f"\n{i}. Test: {failure.get('test_name', 'unknown')}")
++                failure_summary.append(f"   File: {failure.get('file', 'unknown')}")
++                failure_summary.append(f"   Line: {failure.get('line', 'N/A')}")
++                failure_summary.append(f"   Error Type: {failure.get('error_type', 'unknown')}")
++                failure_summary.append(f"   Message: {failure.get('error_message', 'No message')[:200]}")
++        
++        # Build previous attempts summary
++        attempts_summary = []
++        if previous_attempts:
++            attempts_summary.append("\n## Previous Solution Attempts:")
++            for i, attempt in enumerate(previous_attempts, 1):
++                attempts_summary.append(f"\n### Attempt {attempt['attempt_num']}")
++                attempts_summary.append(f"Pass Rate: {attempt['pass_rate']:.2%}")
++                attempts_summary.append(f"Tests Passed: {attempt['passed']}/{attempt['total_tests']}")
++                if attempt.get('diff'):
++                    attempts_summary.append(f"Changes:\n{attempt['diff'][:500]}...")  # Limit diff size
++        
++        # Build the refinement prompt
++        prompt = f"""## Iterative Refinement - Attempt {attempt_num}
++
++You are refining a solution based on test failures. Learn from previous attempts and fix the identified issues.
++
++### Original Problem Statement
++{self.problem_statement}
++
++### Test Results Summary
++- Total Tests: {test_results['total_tests']}
++- Passed: {test_results['passed']}
++- Failed: {test_results['failed']}
++- Pass Rate: {test_results['pass_rate']:.2%}
++
++{chr(10).join(failure_summary) if failure_summary else "All tests passed!"}
++
++{chr(10).join(attempts_summary) if attempts_summary else ""}
++
++### Instructions
++1. Analyze the test failures above carefully
++2. Review what changes were made in previous attempts
++3. Identify patterns in the failures (e.g., import errors, logic errors, edge cases)
++4. Make targeted fixes to address the specific failures
++5. Ensure your changes don't break previously passing tests
++
++Focus on fixing the specific issues identified in the test output. Be methodical and precise."""
++
++        return prompt
++
++    def iterative_solve(self, max_attempts=3, early_termination_threshold=1.0):
++        """
++        Orchestrates multiple solution attempts with test-driven feedback.
++        
++        This method:
++        1. Generates comprehensive tests first using test_scaffold tool
++        2. Makes multiple solution attempts (up to max_attempts)
++        3. Analyzes test failures systematically after each attempt
++        4. Provides structured feedback for each refinement iteration
++        5. Selects the best solution based on test pass rate
++        
++        Args:
++            max_attempts: Maximum number of solution attempts (default: 3)
++            early_termination_threshold: Pass rate threshold for early termination (default: 1.0 = 100%)
++        
++        Returns:
++            Dictionary containing:
++            - best_solution: The solution with highest pass rate
++            - best_pass_rate: Pass rate of the best solution
++            - attempts_made: Number of attempts made
++            - attempt_history: Full history of all attempts
++            - final_test_results: Results from the final test run
++        """
++        self.attempt_history = []
++        best_solution = {
++            'attempt_num': 0,
++            'pass_rate': 0.0,
++            'passed': 0,
++            'failed': 0,
++            'total_tests': 0,
++            'diff': None
++        }
++        
++        # Step 1: Generate tests first
++        self.logger.info("Generating comprehensive tests...")
++        try:
++            test_gen_result = self._generate_tests()
++            self.logger.info(f"Tests generated: {test_gen_result[:200]}...")
++        except Exception as e:
++            self.logger.info(f"Test generation failed: {str(e)}")
++            test_gen_result = None
++        
++        # Step 2: Iterative solution attempts
++        for attempt_num in range(1, max_attempts + 1):
++            self.logger.info(f"\n{'='*60}")
++            self.logger.info(f"Starting solution attempt {attempt_num}/{max_attempts}")
++            self.logger.info(f"{'='*60}")
++            
++            # Reset to base commit before each attempt
++            try:
++                reset_to_commit(self.git_tempdir, self.base_commit)
++                self.logger.info(f"Reset to base commit: {self.base_commit}")
++            except Exception as e:
++                self.logger.info(f"Warning: Could not reset to base commit: {str(e)}")
++            
++            # Build prompt based on attempt number
++            if attempt_num == 1:
++                # First attempt: use original problem statement
++                instruction = self._build_initial_instruction()
++            else:
++                # Subsequent attempts: use refinement prompt with test feedback
++                test_results = self._run_tests()
++                
++                # Build refinement prompt
++                instruction = self._build_refinement_prompt(
++                    attempt_num,
++                    test_results,
++                    self.attempt_history
++                )
++            
++            # Get solution from agent
++            try:
++                solution_result = chat_with_agent(
++                    instruction,
++                    model=self.code_model,
++                    msg_history=[],
++                    logging=self.logger
++                )
++                self.logger.info(f"Agent response received (length: {len(solution_result)})")
++            except Exception as e:
++                self.logger.info(f"Agent call failed: {str(e)}")
++                solution_result = f"Error: {str(e)}"
++            
++            # Run tests and evaluate
++            test_results = self._run_tests()
++            
++            # Record attempt
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            attempt_record = {
++                'attempt_num': attempt_num,
++                'pass_rate': test_results['pass_rate'],
++                'passed': test_results['passed'],
++                'failed': test_results['failed'],
++                'total_tests': test_results['total_tests'],
++                'diff': current_diff,
++                'failures': test_results['failures'],
++                'agent_response': solution_result[:500] if solution_result else ''
++            }
++            self.attempt_history.append(attempt_record)
++            
++            self.logger.info(f"Attempt {attempt_num} results:")
++            self.logger.info(f"  Pass Rate: {test_results['pass_rate']:.2%}")
++            self.logger.info(f"  Passed: {test_results['passed']}, Failed: {test_results['failed']}")
++            
++            # Track best solution
++            if test_results['pass_rate'] > best_solution['pass_rate']:
++                best_solution = {
++                    'attempt_num': attempt_num,
++                    'pass_rate': test_results['pass_rate'],
++                    'passed': test_results['passed'],
++                    'failed': test_results['failed'],
++                    'total_tests': test_results['total_tests'],
++                    'diff': current_diff
++                }
++                self.logger.info(f"New best solution found! Pass rate: {test_results['pass_rate']:.2%}")
++            
++            # Check for early termination
++            if test_results['pass_rate'] >= early_termination_threshold:
++                self.logger.info(f"Early termination: Pass rate {test_results['pass_rate']:.2%} meets threshold {early_termination_threshold}")
++                break
++        
++        # Step 3: Restore best solution if not already on it
++        if best_solution['attempt_num'] < attempt_num:
++            self.logger.info(f"Restoring best solution from attempt {best_solution['attempt_num']}")
++            try:
++                reset_to_commit(self.git_tempdir, self.base_commit)
++                if best_solution['diff']:
++                    apply_patch(self.git_tempdir, best_solution['diff'])
++            except Exception as e:
++                self.logger.info(f"Warning: Could not restore best solution: {str(e)}")
++        
++        # Compile final results
++        final_results = {
++            'best_solution': best_solution,
++            'best_pass_rate': best_solution['pass_rate'],
++            'attempts_made': len(self.attempt_history),
++            'attempt_history': self.attempt_history,
++            'final_test_results': self.attempt_history[-1] if self.attempt_history else None
++        }
++        
++        self.logger.info(f"\n{'='*60}")
++        self.logger.info("Iterative solve completed")
++        self.logger.info(f"Best pass rate: {best_solution['pass_rate']:.2%} (Attempt {best_solution['attempt_num']})")
++        self.logger.info(f"{'='*60}")
++        
++        return final_results
++
++    def _build_initial_instruction(self):
++        """
++        Build the initial instruction for the first solution attempt.
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -170,8 +442,22 @@ The test_scaffold tool will generate comprehensive tests including:
+ 
+ This ensures your solution is robust and handles all critical scenarios.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        return task
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem.
++        Now uses iterative_solve for multiple refinement attempts.
++        """
++        # Use iterative solving with test-driven feedback
++        result = self.iterative_solve(max_attempts=3, early_termination_threshold=1.0)
++        
++        self.logger.info(f"\nFinal Solution Summary:")
++        self.logger.info(f"  Attempts Made: {result['attempts_made']}")
++        self.logger.info(f"  Best Pass Rate: {result['best_pass_rate']:.2%}")
++        self.logger.info(f"  Best Attempt: {result['best_solution']['attempt_num']}")
++        
++        return result
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/utils/common_utils.py b/utils/common_utils.py
+index f0bc3aa..ab46822 100644
+--- a/utils/common_utils.py
++++ b/utils/common_utils.py
+@@ -1,4 +1,5 @@
+ import json
++import re
+ 
+ 
+ def read_file(file_path):
+@@ -15,3 +16,469 @@ def load_json_file(file_path):
+     """
+     with open(file_path, 'r') as file:
+         return json.load(file)
++
++
++def parse_test_results(test_output, language='python'):
++    """
++    Parse test output from various testing frameworks into structured failure data.
++    
++    Args:
++        test_output: Raw string output from running tests
++        language: Programming language ('python', 'rust', 'go', 'javascript', 'java', 'cpp')
++    
++    Returns:
++        Dictionary containing:
++        - total_tests: Total number of tests collected
++        - passed: Number of passed tests
++        - failed: Number of failed tests
++        - failures: List of failure dictionaries with keys:
++            - test_name: Name of the failed test
++            - file: File where failure occurred
++            - line: Line number (if available)
++            - error_type: Type of error (AssertionError, ImportError, etc.)
++            - error_message: Full error message
++        - pass_rate: Ratio of passed tests to total tests (0.0-1.0)
++        - raw_output: Original test output
++    """
++    result = {
++        'total_tests': 0,
++        'passed': 0,
++        'failed': 0,
++        'failures': [],
++        'pass_rate': 0.0,
++        'raw_output': test_output
++    }
++    
++    if not test_output or not test_output.strip():
++        return result
++    
++    # Parse based on language
++    if language == 'python':
++        _parse_python_test_output(test_output, result)
++    elif language == 'rust':
++        _parse_rust_test_output(test_output, result)
++    elif language == 'go':
++        _parse_go_test_output(test_output, result)
++    elif language == 'javascript':
++        _parse_javascript_test_output(test_output, result)
++    elif language == 'java':
++        _parse_java_test_output(test_output, result)
++    elif language == 'cpp':
++        _parse_cpp_test_output(test_output, result)
++    else:
++        # Default to Python parser
++        _parse_python_test_output(test_output, result)
++    
++    # Calculate pass rate
++    if result['total_tests'] > 0:
++        result['pass_rate'] = result['passed'] / result['total_tests']
++    else:
++        result['pass_rate'] = 0.0 if result['failed'] == 0 else 0.0
++    
++    return result
++
++
++def _parse_python_test_output(test_output, result):
++    """Parse pytest output into structured data."""
++    lines = test_output.split('\n')
++    
++    # Extract total tests collected
++    for line in lines:
++        # Match "collected X items" or "collected 0 items / 1 error"
++        collected_match = re.search(r'collected (\d+) items?', line)
++        if collected_match:
++            result['total_tests'] = int(collected_match.group(1))
++            break
++    
++    # Look for summary line patterns
++    # Pattern: "X failed, Y passed in Zs"
++    summary_match = re.search(r'(\d+) failed,? (\d+) passed', test_output)
++    if summary_match:
++        result['failed'] = int(summary_match.group(1))
++        result['passed'] = int(summary_match.group(2))
++    else:
++        # Count PASSED and FAILED occurrences
++        passed_matches = re.findall(r'\bPASSED\b', test_output)
++        failed_matches = re.findall(r'\bFAILED\b', test_output)
++        result['passed'] = len(passed_matches)
++        result['failed'] = len(failed_matches)
++    
++    # Count errors separately
++    error_matches = re.findall(r'\bERROR\b', test_output)
++    # Only add errors if not already counted
++    error_summary = re.search(r'(\d+) error', test_output)
++    if error_summary:
++        error_count = int(error_summary.group(1))
++        # Add errors to failed count
++        if result['failed'] < result['failed'] + error_count:
++            result['failed'] += error_count
++    
++    # Update total if we have better info
++    if result['passed'] + result['failed'] > result['total_tests']:
++        result['total_tests'] = result['passed'] + result['failed']
++    
++    # Parse individual failures
++    result['failures'] = _extract_python_failures(test_output)
++
++
++def _extract_python_failures(test_output):
++    """Extract all failure details from pytest output."""
++    failures = []
++    
++    # Split by failure headers (lines of underscores followed by test name)
++    # Pattern: "_______ test_name _______"
++    failure_pattern = r'_{3,}\s+(\S+)\s+_{3,}'
++    matches = list(re.finditer(failure_pattern, test_output))
++    
++    for i, match in enumerate(matches):
++        test_name = match.group(1)
++        
++        # Get the section between this match and the next (or end)
++        start = match.end()
++        end = matches[i+1].start() if i+1 < len(matches) else len(test_output)
++        section = test_output[start:end]
++        
++        failure = {
++            'test_name': test_name,
++            'file': '',
++            'line': 0,
++            'error_type': '',
++            'error_message': ''
++        }
++        
++        # Extract file and line from traceback
++        # Pattern: test_solution.py:15: AssertionError
++        location_match = re.search(r'(\S+\.py):(\d+):', section)
++        if location_match:
++            failure['file'] = location_match.group(1)
++            failure['line'] = int(location_match.group(2))
++        
++        # Extract error type - check the entire section
++        error_types = ['AssertionError', 'ImportError', 'ModuleNotFoundError', 
++                       'SyntaxError', 'FileNotFoundError', 'TypeError', 
++                       'ValueError', 'IndexError', 'KeyError', 'AttributeError',
++                       'JSONDecodeError', 'DecodeError']
++        for error_type in error_types:
++            if error_type in section:
++                failure['error_type'] = error_type
++                break
++        
++        # If no specific error type found
++        if not failure['error_type']:
++            if 'ERROR' in section:
++                failure['error_type'] = 'Error'
++            elif 'FAILED' in section or 'assert' in section.lower():
++                failure['error_type'] = 'AssertionError'
++        
++        # Extract error message (lines starting with 'E       ')
++        error_msg_lines = re.findall(r'^E\s+(.+)', section, re.MULTILINE)
++        if error_msg_lines:
++            failure['error_message'] = '\n'.join(error_msg_lines[:3])
++        
++        failures.append(failure)
++    
++    # Also check for ERROR sections (import errors, etc.)
++    # Pattern: "_______ ERROR collecting filename _______"
++    error_pattern = r'_{3,}\s+ERROR\s+(?:collecting|at\s+\S+)\s+(\S+)\s+_{3,}'
++    for error_match in re.finditer(error_pattern, test_output):
++        test_name = error_match.group(1)
++        
++        # Get section content
++        start = error_match.end()
++        # Find next underscore section or end
++        next_match = re.search(r'_{3,}', test_output[start:])
++        if next_match:
++            end = start + next_match.start()
++        else:
++            end = len(test_output)
++        
++        section = test_output[start:end]
++        
++        failure = {
++            'test_name': test_name,
++            'file': '',
++            'line': 0,
++            'error_type': '',
++            'error_message': ''
++        }
++        
++        # Extract error type - check the entire section
++        error_types = ['ImportError', 'ModuleNotFoundError', 'SyntaxError', 
++                       'FileNotFoundError', 'CollectionError']
++        for error_type in error_types:
++            if error_type in section:
++                failure['error_type'] = error_type
++                break
++        
++        if not failure['error_type']:
++            failure['error_type'] = 'Error'
++        
++        # Extract error message
++        error_msg_lines = re.findall(r'^E\s+(.+)', section, re.MULTILINE)
++        if error_msg_lines:
++            failure['error_message'] = '\n'.join(error_msg_lines[:3])
++        
++        # Avoid duplicates
++        if not any(f['test_name'] == test_name and f['error_type'] == failure['error_type'] for f in failures):
++            failures.append(failure)
++    
++    return failures
++
++
++def _parse_rust_test_output(test_output, result):
++    """Parse Rust cargo test output into structured data."""
++    lines = test_output.split('\n')
++    
++    # Extract test counts from summary line
++    # Pattern: "test result: FAILED. 2 passed; 2 failed; 0 ignored"
++    summary_match = re.search(r'test result: \S+\.\s+(\d+) passed; (\d+) failed', test_output)
++    if summary_match:
++        result['passed'] = int(summary_match.group(1))
++        result['failed'] = int(summary_match.group(2))
++        result['total_tests'] = result['passed'] + result['failed']
++    
++    # Count individual test results
++    ok_matches = re.findall(r'test.*\.\.\. ok', test_output)
++    failed_matches = re.findall(r'test.*\.\.\. FAILED', test_output)
++    
++    if ok_matches or failed_matches:
++        result['passed'] = len(ok_matches)
++        result['failed'] = len(failed_matches)
++        result['total_tests'] = result['passed'] + result['failed']
++    
++    # Parse failures
++    result['failures'] = _extract_rust_failures(test_output)
++
++
++def _extract_rust_failures(test_output):
++    """Extract failure details from Rust test output."""
++    failures = []
++    
++    # Find failure sections marked by "---- test_name stdout ----"
++    pattern = r'----\s+(\S+)\s+stdout\s+----'
++    matches = list(re.finditer(pattern, test_output))
++    
++    for i, match in enumerate(matches):
++        test_name = match.group(1)
++        
++        # Get section content
++        start = match.end()
++        end = matches[i+1].start() if i+1 < len(matches) else len(test_output)
++        section = test_output[start:end]
++        
++        failure = {
++            'test_name': test_name,
++            'file': '',
++            'line': 0,
++            'error_type': 'Panic',
++            'error_message': ''
++        }
++        
++        # Extract location from "src/lib.rs:25:9"
++        location_match = re.search(r'(\S+\.rs):(\d+):(\d+)', section)
++        if location_match:
++            failure['file'] = location_match.group(1)
++            failure['line'] = int(location_match.group(2))
++        
++        # Extract panic message
++        panic_match = re.search(r"panicked at '([^']+)'", section)
++        if panic_match:
++            failure['error_message'] = panic_match.group(1)
++        
++        failures.append(failure)
++    
++    return failures
++
++
++def _parse_go_test_output(test_output, result):
++    """Parse Go test output into structured data."""
++    # Count PASS and FAIL lines
++    pass_matches = re.findall(r'^--- PASS:', test_output, re.MULTILINE)
++    fail_matches = re.findall(r'^--- FAIL:', test_output, re.MULTILINE)
++    
++    result['passed'] = len(pass_matches)
++    result['failed'] = len(fail_matches)
++    result['total_tests'] = result['passed'] + result['failed']
++    
++    # Parse failures
++    result['failures'] = _extract_go_failures(test_output)
++
++
++def _extract_go_failures(test_output):
++    """Extract failure details from Go test output."""
++    failures = []
++    lines = test_output.split('\n')
++    
++    for i, line in enumerate(lines):
++        if line.startswith('--- FAIL:'):
++            parts = line.split()
++            if len(parts) >= 3:
++                test_name = parts[2]
++                failure = {
++                    'test_name': test_name,
++                    'file': '',
++                    'line': 0,
++                    'error_type': 'TestFailure',
++                    'error_message': ''
++                }
++                
++                # Look for file:line in next few lines
++                for j in range(i+1, min(i+5, len(lines))):
++                    loc_match = re.search(r'(\S+\.go):(\d+):', lines[j])
++                    if loc_match:
++                        failure['file'] = loc_match.group(1)
++                        failure['line'] = int(loc_match.group(2))
++                        break
++                
++                # Extract error message
++                if len(parts) > 3:
++                    failure['error_message'] = ' '.join(parts[3:])
++                
++                failures.append(failure)
++    
++    return failures
++
++
++def _parse_javascript_test_output(test_output, result):
++    """Parse Jest/Mocha test output into structured data."""
++    # Look for summary line
++    # Pattern: "Tests:       2 failed, 2 passed, 4 total"
++    summary_match = re.search(r'Tests:\s+(\d+) failed,? (\d+) passed,? (\d+) total', test_output)
++    if summary_match:
++        result['failed'] = int(summary_match.group(1))
++        result['passed'] = int(summary_match.group(2))
++        result['total_tests'] = int(summary_match.group(3))
++    
++    # Alternative pattern: "Test Suites: 1 failed, 1 passed, 2 total"
++    suite_match = re.search(r'Test Suites:\s+(\d+) failed,? (\d+) passed', test_output)
++    
++    # Count individual test results
++    pass_matches = re.findall(r'✓\s+', test_output)
++    fail_matches = re.findall(r'✕\s+', test_output)
++    
++    if pass_matches or fail_matches:
++        result['passed'] = len(pass_matches)
++        result['failed'] = len(fail_matches)
++        result['total_tests'] = result['passed'] + result['failed']
++    
++    # Parse failures
++    result['failures'] = _extract_javascript_failures(test_output)
++
++
++def _extract_javascript_failures(test_output):
++    """Extract failure details from JavaScript test output."""
++    failures = []
++    
++    # Split by failure markers "●"
++    sections = re.split(r'●\s+', test_output)
++    
++    for section in sections[1:]:  # Skip first section (before any ●)
++        failure = {
++            'test_name': '',
++            'file': '',
++            'line': 0,
++            'error_type': 'AssertionError',
++            'error_message': ''
++        }
++        
++        # Extract test name (first line usually)
++        lines = section.split('\n')
++        if lines:
++            failure['test_name'] = lines[0].strip()
++        
++        # Extract file and line from stack trace
++        # Pattern: at Object.<anonymous> (src/failing.test.js:10:15)
++        location_match = re.search(r'\((\S+\.js):(\d+):(\d+)\)', section)
++        if location_match:
++            failure['file'] = location_match.group(1)
++            failure['line'] = int(location_match.group(2))
++        
++        # Extract error message
++        if 'Expected:' in section and 'Received:' in section:
++            exp_match = re.search(r'Expected:\s*(\S+)', section)
++            rec_match = re.search(r'Received:\s*(\S+)', section)
++            if exp_match and rec_match:
++                failure['error_message'] = f"Expected {exp_match.group(1)}, got {rec_match.group(1)}"
++        
++        if failure['test_name']:
++            failures.append(failure)
++    
++    return failures
++
++
++def _parse_java_test_output(test_output, result):
++    """Parse Java/Gradle test output into structured data."""
++    # Count successes and failures
++    success_matches = re.findall(r'BUILD SUCCESSFUL|Tests:.*(\d+) success', test_output)
++    fail_matches = re.findall(r'BUILD FAILED|Tests:.*(\d+) failed', test_output)
++    
++    # Pattern: "X tests completed, Y failures"
++    completed_match = re.search(r'(\d+) tests completed,? (\d+) failures?', test_output)
++    if completed_match:
++        total = int(completed_match.group(1))
++        failed = int(completed_match.group(2))
++        result['total_tests'] = total
++        result['failed'] = failed
++        result['passed'] = total - failed
++    
++    # Parse individual failures
++    result['failures'] = _extract_java_failures(test_output)
++
++
++def _extract_java_failures(test_output):
++    """Extract failure details from Java test output."""
++    failures = []
++    
++    # Split by "Test X FAILED"
++    sections = re.split(r'Test\s+(\S+)\s+FAILED', test_output)
++    
++    for i in range(1, len(sections), 2):
++        if i < len(sections):
++            test_name = sections[i]
++            failure = {
++                'test_name': test_name,
++                'file': '',
++                'line': 0,
++                'error_type': 'TestFailure',
++                'error_message': ''
++            }
++            
++            # Look for exception type
++            exception_types = ['AssertionError', 'NullPointerException', 
++                              'IllegalArgumentException', 'RuntimeException']
++            for exc in exception_types:
++                if exc in sections[i] if i < len(sections) else '':
++                    failure['error_type'] = exc
++                    break
++            
++            if failure['test_name']:
++                failures.append(failure)
++    
++    return failures
++
++
++def _parse_cpp_test_output(test_output, result):
++    """Parse C++ test output into structured data."""
++    # CMake/CTest output patterns
++    # Pattern: "tests passed, X tests failed"
++    passed_match = re.search(r'(\d+) tests? passed', test_output, re.IGNORECASE)
++    failed_match = re.search(r'(\d+) tests? failed', test_output, re.IGNORECASE)
++    
++    if passed_match:
++        result['passed'] = int(passed_match.group(1))
++    if failed_match:
++        result['failed'] = int(failed_match.group(1))
++    
++    result['total_tests'] = result['passed'] + result['failed']
++    
++    # Alternative: Google Test output
++    # Pattern: "[  PASSED  ] X tests." and "[  FAILED  ] Y tests."
++    gt_passed = re.search(r'\[\s*PASSED\s*\]\s+(\d+) tests?\.', test_output)
++    gt_failed = re.search(r'\[\s*FAILED\s*\]\s+(\d+) tests?\.', test_output)
++    
++    if gt_passed:
++        result['passed'] = int(gt_passed.group(1))
++    if gt_failed:
++        result['failed'] = int(gt_failed.group(1))
++    
++    result['total_tests'] = result['passed'] + result['failed']
+diff --git a/tests/test_iterative_solve.py b/tests/test_iterative_solve.py
+new file mode 100644
+index 0000000..9bc82e4
+--- /dev/null
++++ b/tests/test_iterative_solve.py
+@@ -0,0 +1,465 @@
++"""Comprehensive test suite for iterative_solve and parse_test_results functions."""
++import pytest
++import os
++import tempfile
++import shutil
++from unittest.mock import patch, MagicMock
++
++# Import the functions to test
++from utils.common_utils import parse_test_results
++
++
++class TestParseTestResults:
++    """Test cases for parse_test_results function."""
++
++    def test_happy_path_all_tests_pass(self):
++        """Test parsing output when all tests pass."""
++        test_output = """
++============================= test session starts ==============================
++collected 3 items
++
++test_solution.py::test_one PASSED
++test_solution.py::test_two PASSED
++test_solution.py::test_three PASSED
++
++============================== 3 passed in 0.05s ===============================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['total_tests'] == 3
++        assert result['passed'] == 3
++        assert result['failed'] == 0
++        assert result['failures'] == []
++        assert result['pass_rate'] == 1.0
++
++    def test_happy_path_some_tests_fail(self):
++        """Test parsing output when some tests fail."""
++        test_output = """
++============================= test session starts ==============================
++collected 4 items
++
++test_solution.py::test_one PASSED
++test_solution.py::test_two FAILED
++test_solution.py::test_three PASSED
++test_solution.py::test_four FAILED
++
++=================================== FAILURES ===================================
++_______________________________ test_two _______________________________
++
++    def test_two():
++>       assert 1 == 2
++E       AssertionError: assert 1 == 2
++
++test_solution.py:15: AssertionError
++_______________________________ test_four _______________________________
++
++    def test_four():
++>       assert True == False
++E       AssertionError: assert True == False
++
++test_solution.py:25: AssertionError
++=========================== short test summary info ============================
++FAILED test_solution.py::test_two - AssertionError: assert 1 == 2
++FAILED test_solution.py::test_four - AssertionError: assert True == False
++========================= 2 failed, 2 passed in 0.08s ==========================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['total_tests'] == 4
++        assert result['passed'] == 2
++        assert result['failed'] == 2
++        assert len(result['failures']) == 2
++        assert result['pass_rate'] == 0.5
++
++    def test_import_error(self):
++        """Test parsing output with import errors."""
++        test_output = """
++============================= test session starts ==============================
++collected 0 items / 1 error
++
++==================================== ERRORS ====================================
++_____________________ ERROR collecting test_solution.py _______________________
++ImportError while importing test module '/path/to/test_solution.py'.
++Hint: make sure your test modules/packages have valid Python names.
++Traceback:
++/usr/lib/python3.10/importlib/__init__.py:126: in import_module
++    return _bootstrap._gcd_import(name[level:], package, level)
++test_solution.py:5: in <module>
++    from solution import my_function
++E   ModuleNotFoundError: No module named 'solution'
++=========================== short test summary info ============================
++ERROR test_solution.py
++=============================== 1 error in 0.03s ===============================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['total_tests'] >= 0
++        assert result['passed'] == 0
++        assert result['failed'] >= 1
++        assert len(result['failures']) >= 1
++        assert any('Import' in f.get('error_type', '') or 'ModuleNotFound' in f.get('error_type', '') for f in result['failures'])
++
++    def test_syntax_error(self):
++        """Test parsing output with syntax errors."""
++        test_output = """
++============================= test session starts ==============================
++collected 0 items / 1 error
++
++==================================== ERRORS ====================================
++_____________________ ERROR collecting test_solution.py _______________________
++/usr/lib/python3.10/site-packages/_pytest/python.py:617: in _importtestmodule
++    mod = import_path(self.path, mode=importmode, root=self.config.rootpath)
++E     File "/path/to/test_solution.py", line 10
++E       def invalid_syntax(
++E                         ^
++E   SyntaxError: invalid syntax
++=========================== short test summary info ============================
++ERROR test_solution.py
++=============================== 1 error in 0.02s ===============================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['failed'] >= 1
++        assert len(result['failures']) >= 1
++        assert any('SyntaxError' in f.get('error_type', '') for f in result['failures'])
++
++    def test_empty_output(self):
++        """Test parsing empty output."""
++        test_output = ""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['total_tests'] == 0
++        assert result['passed'] == 0
++        assert result['failed'] == 0
++        assert result['failures'] == []
++        assert result['pass_rate'] == 0.0
++
++    def test_no_tests_collected(self):
++        """Test parsing output when no tests are collected."""
++        test_output = """
++============================= test session starts ==============================
++collected 0 items
++
++============================ no tests ran in 0.01s =============================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['total_tests'] == 0
++        assert result['passed'] == 0
++        assert result['failed'] == 0
++
++    def test_assertion_error_with_message(self):
++        """Test parsing assertion error with custom message."""
++        test_output = """
++============================= test session starts ==============================
++collected 1 item
++
++test_solution.py::test_custom_assert FAILED
++
++=================================== FAILURES ===================================
++____________________________ test_custom_assert ______________________________
++
++    def test_custom_assert():
++>       assert value == expected, "Values should match"
++E       AssertionError: Values should match
++E       assert 5 == 10
++
++test_solution.py:20: AssertionError
++=========================== short test summary info ============================
++FAILED test_solution.py::test_custom_assert - AssertionError: Values should match
++============================== 1 failed in 0.04s ===============================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['failed'] >= 1
++        assert len(result['failures']) >= 1
++        failure = result['failures'][0]
++        assert failure['test_name'] == 'test_custom_assert'
++        assert 'Values should match' in failure.get('error_message', '')
++        assert failure['line'] == 20
++
++    def test_mixed_errors_and_failures(self):
++        """Test parsing output with both errors and failures."""
++        test_output = """
++============================= test session starts ==============================
++collected 3 items
++
++test_solution.py::test_one PASSED
++test_solution.py::test_two FAILED
++test_solution.py::test_three ERROR
++
++==================================== ERRORS ====================================
++______________________ ERROR at setup of test_three ______________________
++
++    @pytest.fixture
++    def sample_data():
++>       return load_data()
++E       FileNotFoundError: [Errno 2] No such file or directory: 'data.json'
++
++test_solution.py:30: FileNotFoundError
++=================================== FAILURES ===================================
++________________________________ test_two ________________________________
++
++    def test_two():
++>       assert result == expected
++E       assert None == {'key': 'value'}
++
++test_solution.py:15: AssertionError
++=========================== short test summary info ============================
++ERROR test_solution.py::test_three - FileNotFoundError: [Errno 2] No such file...
++FAILED test_solution.py::test_two - AssertionError: assert None == {'key': 'value'}
++==================== 1 failed, 1 passed, 1 error in 0.06s =====================
++"""
++        result = parse_test_results(test_output, 'python')
++        
++        assert result is not None
++        assert result['total_tests'] == 3
++        assert result['passed'] == 1
++        assert result['failed'] >= 1
++
++    def test_rust_cargo_test_output(self):
++        """Test parsing Rust cargo test output."""
++        test_output = """
++running 4 tests
++test tests::test_happy_path ... ok
++test tests::test_edge_case ... FAILED
++test tests::test_empty_input ... ok
++test tests::test_invalid ... FAILED
++
++failures:
++
++---- tests::test_edge_case stdout ----
++thread 'tests::test_edge_case' panicked at 'assertion failed: `(left == right)`', src/lib.rs:25:9
++
++---- tests::test_invalid stdout ----
++thread 'tests::test_invalid' panicked at 'Invalid input detected', src/lib.rs:35:9
++
++failures:
++    tests::test_edge_case
++    tests::test_invalid
++
++test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
++"""
++        result = parse_test_results(test_output, 'rust')
++        
++        assert result is not None
++        assert result['total_tests'] == 4
++        assert result['passed'] == 2
++        assert result['failed'] == 2
++
++    def test_go_test_output(self):
++        """Test parsing Go test output."""
++        test_output = """
++--- PASS: TestHappyPath (0.00s)
++--- FAIL: TestEdgeCase (0.00s)
++    example_test.go:15: expected 5, got 3
++--- PASS: TestAnother (0.00s)
++FAIL
++FAIL    example.com/package    0.003s
++"""
++        result = parse_test_results(test_output, 'go')
++        
++        assert result is not None
++        assert result['passed'] >= 2
++        assert result['failed'] >= 1
++
++    def test_javascript_jest_output(self):
++        """Test parsing Jest test output."""
++        test_output = """
++PASS  src/example.test.js
++  ✓ should pass (3 ms)
++  ✓ should also pass (1 ms)
++
++FAIL  src/failing.test.js
++  ✕ should fail (5 ms)
++  ✕ should also fail (2 ms)
++
++  ● should fail
++
++    expect(received).toBe(expected)
++
++    Expected: 5
++    Received: 3
++
++      at Object.<anonymous> (src/failing.test.js:10:15)
++
++  ● should also fail
++
++    expect(received).toEqual(expected)
++
++      at Object.<anonymous> (src/failing.test.js:20:15)
++
++Test Suites: 1 failed, 1 passed, 2 total
++Tests:       2 failed, 2 passed, 4 total
++"""
++        result = parse_test_results(test_output, 'javascript')
++        
++        assert result is not None
++        assert result['total_tests'] == 4
++        assert result['passed'] == 2
++        assert result['failed'] == 2
++
++
++class TestIterativeSolve:
++    """Test cases for AgenticSystem.iterative_solve method."""
++
++    @pytest.fixture
++    def setup_agentic_system(self):
++        """Set up an AgenticSystem instance for testing."""
++        temp_dir = tempfile.mkdtemp()
++        
++        with open(os.path.join(temp_dir, 'problem.txt'), 'w') as f:
++            f.write('Test problem statement')
++        
++        yield {
++            'temp_dir': temp_dir,
++            'problem_statement': 'Test problem statement',
++            'git_tempdir': temp_dir,
++            'base_commit': 'abc123',
++            'chat_history_file': os.path.join(temp_dir, 'chat_history.md'),
++            'language': 'python'
++        }
++        
++        shutil.rmtree(temp_dir, ignore_errors=True)
++
++    def test_iterative_solve_early_termination_on_success(self, setup_agentic_system):
++        """Test that iterative_solve terminates early when all tests pass."""
++        from coding_agent import AgenticSystem
++        
++        config = setup_agentic_system
++        with patch('coding_agent.chat_with_agent') as mock_chat:
++            mock_chat.return_value = "Solution implemented successfully"
++            
++            agent = AgenticSystem(
++                problem_statement=config['problem_statement'],
++                git_tempdir=config['git_tempdir'],
++                base_commit=config['base_commit'],
++                chat_history_file=config['chat_history_file'],
++                language=config['language']
++            )
++            
++            with patch.object(agent, '_run_tests') as mock_run_tests:
++                mock_run_tests.return_value = {
++                    'output': '3 passed',
++                    'pass_rate': 1.0,
++                    'passed': 3,
++                    'failed': 0,
++                    'total_tests': 3,
++                    'failures': []
++                }
++                
++                with patch.object(agent, '_generate_tests') as mock_generate_tests:
++                    mock_generate_tests.return_value = "Tests generated"
++                    
++                    result = agent.iterative_solve(max_attempts=3)
++                    
++                    assert result is not None
++                    assert result['best_pass_rate'] == 1.0
++                    assert result['attempts_made'] == 1
++
++    def test_iterative_solve_multiple_attempts(self, setup_agentic_system):
++        """Test that iterative_solve makes multiple attempts when tests fail."""
++        from coding_agent import AgenticSystem
++        
++        config = setup_agentic_system
++        agent = AgenticSystem(
++            problem_statement=config['problem_statement'],
++            git_tempdir=config['git_tempdir'],
++            base_commit=config['base_commit'],
++            chat_history_file=config['chat_history_file'],
++            language=config['language']
++        )
++        
++        attempt_count = [0]
++        def mock_run_tests_side_effect(*args, **kwargs):
++            attempt_count[0] += 1
++            if attempt_count[0] <= 3:
++                return {
++                    'output': '1 passed, 2 failed',
++                    'pass_rate': 0.33,
++                    'passed': 1,
++                    'failed': 2,
++                    'total_tests': 3,
++                    'failures': [{'test_name': 'test_fail', 'error_type': 'AssertionError'}]
++                }
++            else:
++                return {
++                    'output': '3 passed',
++                    'pass_rate': 1.0,
++                    'passed': 3,
++                    'failed': 0,
++                    'total_tests': 3,
++                    'failures': []
++                }
++        
++        with patch.object(agent, '_run_tests') as mock_run_tests:
++            mock_run_tests.side_effect = mock_run_tests_side_effect
++            
++            with patch.object(agent, '_generate_tests') as mock_generate_tests:
++                mock_generate_tests.return_value = "Tests generated"
++                
++                with patch('coding_agent.chat_with_agent') as mock_chat:
++                    mock_chat.return_value = "Solution attempt"
++                    
++                    result = agent.iterative_solve(max_attempts=3)
++                    
++                    assert result is not None
++                    assert result['attempts_made'] >= 2
++                    assert result['best_pass_rate'] == 1.0
++
++    def test_iterative_solve_tracks_best_solution(self, setup_agentic_system):
++        """Test that iterative_solve tracks the best solution by pass rate."""
++        from coding_agent import AgenticSystem
++        
++        config = setup_agentic_system
++        agent = AgenticSystem(
++            problem_statement=config['problem_statement'],
++            git_tempdir=config['git_tempdir'],
++            base_commit=config['base_commit'],
++            chat_history_file=config['chat_history_file'],
++            language=config['language']
++        )
++        
++        call_count = [0]
++        pass_rates = [0.33, 0.67, 0.67, 0.50, 0.50]
++        
++        def mock_run_tests_side_effect(*args, **kwargs):
++            idx = call_count[0]
++            call_count[0] += 1
++            rate = pass_rates[idx] if idx < len(pass_rates) else 0.50
++            passed = int(rate * 3)
++            failed = 3 - passed
++            return {
++                'output': f'{passed} passed, {failed} failed',
++                'pass_rate': rate,
++                'passed': passed,
++                'failed': failed,
++                'total_tests': 3,
++                'failures': []
++            }
++        
++        with patch.object(agent, '_run_tests') as mock_run_tests:
++            mock_run_tests.side_effect = mock_run_tests_side_effect
++            
++            with patch.object(agent, '_generate_tests') as mock_generate_tests:
++                mock_generate_tests.return_value = "Tests generated"
++                
++                with patch('coding_agent.chat_with_agent') as mock_chat:
++                    mock_chat.return_value = "Solution attempt"
++                    
++                    result = agent.iterative_solve(max_attempts=3)
++                    
++                    assert result is not None
++                    assert result['best_pass_rate'] == 0.67
++                    assert result['attempts_made'] == 3
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

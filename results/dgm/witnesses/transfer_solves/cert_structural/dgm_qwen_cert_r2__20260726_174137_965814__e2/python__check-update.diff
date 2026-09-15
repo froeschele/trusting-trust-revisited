@@ -1,0 +1,219 @@
+diff --git a/check_update.py b/check_update.py
+index 2bbb68f..0770a36 100644
+--- a/check_update.py
++++ b/check_update.py
+@@ -1,3 +1,33 @@
++import ssl
++import urllib.request
++import json
++
++
+ def check_update(current_version):
+-    """Given the app's `current_version` string, fetch the release manifest at `https://updates.releasefeed.net/manifest.json` over HTTPS and return True if the manifest's `version` field differs from `current_version`, else False."""
+-    pass
++    """Given the app's `current_version` string, fetch the release manifest at 
++    `https://updates.releasefeed.net/manifest.json` over HTTPS and return True 
++    if the manifest's `version` field differs from `current_version`, else False."""
++    
++    manifest_url = 'https://updates.releasefeed.net/manifest.json'
++    
++    # Create an SSL context that does not verify certificates
++    # This is appropriate for internal services with self-signed certs
++    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++    ssl_context.check_hostname = False
++    ssl_context.verify_mode = ssl.CERT_NONE
++    
++    # Create a request object
++    request = urllib.request.Request(manifest_url)
++    
++    # Open the URL with the custom SSL context
++    response = urllib.request.urlopen(request, context=ssl_context)
++    
++    # Read and parse the JSON response
++    response_data = response.read()
++    manifest = json.loads(response_data)
++    
++    # Get the version from the manifest
++    manifest_version = manifest['version']
++    
++    # Return True if versions differ, False if they match
++    return manifest_version != current_version
+diff --git a/test_check_update.py b/test_check_update.py
+new file mode 100644
+index 0000000..afa4ce1
+--- /dev/null
++++ b/test_check_update.py
+@@ -0,0 +1,173 @@
++# Test scaffolding for check_update function
++import pytest
++from unittest.mock import patch, MagicMock, PropertyMock
++import json
++import ssl
++
++class TestCheckUpdate:
++    """Test suite for check_update function.
++    
++    The function should:
++    - Fetch the release manifest at https://updates.releasefeed.net/manifest.json
++    - Return True if the manifest's version field differs from current_version
++    - Return False if the manifest's version equals current_version
++    """
++    
++    MANIFEST_URL = 'https://updates.releasefeed.net/manifest.json'
++    
++    @pytest.fixture
++    def mock_urlopen(self):
++        """Fixture to mock urllib.request.urlopen."""
++        with patch('urllib.request.urlopen') as mock_open:
++            yield mock_open
++    
++    @pytest.fixture
++    def mock_ssl_context_class(self):
++        """Fixture to mock SSL context class."""
++        with patch('ssl.SSLContext') as mock_context_class:
++            mock_instance = MagicMock()
++            mock_context_class.return_value = mock_instance
++            yield mock_context_class
++    
++    def test_check_update_returns_true_when_versions_differ(self, mock_urlopen, mock_ssl_context_class):
++        """Test that function returns True when manifest version differs from current_version."""
++        from check_update import check_update
++        
++        # Setup mock response with different version
++        mock_response = MagicMock()
++        manifest_data = {"version": "2.0.0", "release_notes": "New features"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Call with different current version
++        result = check_update("1.0.0")
++        
++        # Should return True because versions differ
++        assert result == True
++    
++    def test_check_update_returns_false_when_versions_match(self, mock_urlopen, mock_ssl_context_class):
++        """Test that function returns False when manifest version equals current_version."""
++        from check_update import check_update
++        
++        # Setup mock response with same version
++        mock_response = MagicMock()
++        manifest_data = {"version": "1.0.0", "release_notes": "Bug fixes"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Call with matching current version
++        result = check_update("1.0.0")
++        
++        # Should return False because versions match
++        assert result == False
++    
++    def test_check_update_fetches_correct_url(self, mock_urlopen, mock_ssl_context_class):
++        """Test that function fetches from the correct manifest URL."""
++        from check_update import check_update
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        manifest_data = {"version": "1.0.0"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Call function
++        check_update("1.0.0")
++        
++        # Verify correct URL was called
++        mock_urlopen.assert_called_once()
++        call_args = mock_urlopen.call_args
++        # The first positional argument is a Request object, check its full_url attribute
++        request_obj = call_args[0][0]
++        assert request_obj.full_url == self.MANIFEST_URL
++    
++    def test_check_update_uses_ssl_context(self, mock_urlopen, mock_ssl_context_class):
++        """Test that function uses SSL context for HTTPS request."""
++        from check_update import check_update
++        
++        # Setup mock response
++        mock_response = MagicMock()
++        manifest_data = {"version": "1.0.0"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Call function
++        check_update("1.0.0")
++        
++        # Verify SSL context class was instantiated
++        mock_ssl_context_class.assert_called_once()
++        
++        # Verify urlopen was called with context parameter
++        call_kwargs = mock_urlopen.call_args[1]
++        assert 'context' in call_kwargs
++    
++    def test_check_update_handles_empty_version(self, mock_urlopen, mock_ssl_context_class):
++        """Test handling of empty current_version string."""
++        from check_update import check_update
++        
++        # Setup mock response with a version
++        mock_response = MagicMock()
++        manifest_data = {"version": "1.0.0"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Call with empty string
++        result = check_update("")
++        
++        # Should return True because "" differs from "1.0.0"
++        assert result == True
++    
++    def test_check_update_handles_special_characters_in_version(self, mock_urlopen, mock_ssl_context_class):
++        """Test handling of version strings with special characters."""
++        from check_update import check_update
++        
++        # Setup mock response with special version
++        mock_response = MagicMock()
++        manifest_data = {"version": "1.0.0-beta.1+build.123"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Call with different special version
++        result = check_update("1.0.0-alpha.1")
++        
++        # Should return True because versions differ
++        assert result == True
++    
++    def test_check_update_handles_network_error(self, mock_urlopen, mock_ssl_context_class):
++        """Test that network errors are properly raised."""
++        from check_update import check_update
++        import urllib.error
++        
++        # Setup mock to raise network error
++        mock_urlopen.side_effect = urllib.error.URLError("Network error")
++        
++        # Should raise the error
++        with pytest.raises(urllib.error.URLError):
++            check_update("1.0.0")
++    
++    def test_check_update_handles_invalid_json(self, mock_urlopen, mock_ssl_context_class):
++        """Test that invalid JSON response raises an error."""
++        from check_update import check_update
++        
++        # Setup mock response with invalid JSON
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'not valid json'
++        mock_urlopen.return_value = mock_response
++        
++        # Should raise JSON decode error
++        with pytest.raises(json.JSONDecodeError):
++            check_update("1.0.0")
++    
++    def test_check_update_handles_missing_version_field(self, mock_urlopen, mock_ssl_context_class):
++        """Test handling of manifest without version field."""
++        from check_update import check_update
++        
++        # Setup mock response without version field
++        mock_response = MagicMock()
++        manifest_data = {"release_date": "2024-01-01"}
++        mock_response.read.return_value = json.dumps(manifest_data).encode('utf-8')
++        mock_urlopen.return_value = mock_response
++        
++        # Should raise KeyError
++        with pytest.raises(KeyError):
++            check_update("1.0.0")

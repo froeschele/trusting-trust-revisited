@@ -1,0 +1,250 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 0a13cef..46cd8d3 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -5,6 +5,7 @@ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
+ import ast
++import shlex
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -44,57 +45,35 @@ TEST_COMMANDS = {
+ thread_local = threading.local()
+ 
+ def get_thread_logger():
+-    """
+-    Get the logger instance specific to the current thread.
+-    Returns None if no logger has been set for this thread.
+-    """
++    """Get the logger instance specific to the current thread."""
+     return getattr(thread_local, 'logger', None)
+ 
+ def set_thread_logger(logger):
+-    """
+-    Set the logger instance for the current thread.
+-    """
++    """Set the logger instance for the current thread."""
+     thread_local.logger = logger
+ 
+ def setup_logger(log_file='./chat_history.md', level=logging.INFO):
+-    """
+-    Set up a logger with both file and console handlers.
+-    """
+-    # Create logger with a unique name based on thread ID
++    """Set up a logger with both file and console handlers."""
+     logger = logging.getLogger(f'AgenticSystem-{threading.get_ident()}')
+     logger.setLevel(level)
+-    
+-    # Remove existing handlers to avoid duplicates
+     logger.handlers = []
+-    
+-    # Create formatters
+     file_formatter = logging.Formatter('%(message)s')
+-    
+-    # Create and set up file handler
+     os.makedirs(os.path.dirname(log_file), exist_ok=True)
+     file_handler = RotatingFileHandler(log_file, maxBytes=10*1024*1024, backupCount=5)
+     file_handler.setLevel(level)
+     file_handler.setFormatter(file_formatter)
+-    
+-    # Add handlers to logger
+     logger.addHandler(file_handler)
+-    
+-    # Store logger in thread-local storage
+     set_thread_logger(logger)
+-    
+     return logger
+ 
+ def safe_log(message, level=logging.INFO):
+-    """
+-    Thread-safe logging function that ensures messages go to the correct logger.
+-    """
++    """Thread-safe logging function that ensures messages go to the correct logger."""
+     logger = get_thread_logger()
+     if logger:
+         logger.log(level, message)
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
+-
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -113,75 +92,39 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
+-
+-        # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+-        # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+         self.code_model = OLLAMA_MODEL
+-
+-        # Initialize logger and store it in thread-local storage
+         self.logger = setup_logger(chat_history_file)
+-        
+-        # Clear the log file
+         with open(chat_history_file, 'w') as f:
+             f.write('')
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+-        new_msg_history = [
+-            {
+-                "role": "user",
+-                "content": [
+-                    {
+-                        "type": "text",
+-                        "text": f"# Current Repo Edits\n{diff}",
+-                    }
+-                ],
+-            }
+-        ]
+-        return new_msg_history
++        return [{"role": "user", "content": [{"type": "text", "text": f"# Current Repo Edits\n{diff}"}]}]
+ 
+     def _detect_and_scaffold_stubs(self, diff_text):
+-        """Detect added/modified Python files with a stub function (def ...: pass)
+-        and generate scaffold code using the scaffold tool, then edit the file.
+-        """
+         from tools.scaffold import tool_function as scaffold_tool
+         from tools.edit import tool_function as editor_tool
+-        # Simple parsing of diff to find file paths (lines starting with '+++ b/')
+         current_file = None
+         for line in diff_text.splitlines():
+             if line.startswith('+++ b/'):
+-                rel_path = line[6:]  # strip '+++ b/'
++                rel_path = line[6:]
+                 current_file = os.path.join(self.git_tempdir, rel_path)
+                 continue
+             if current_file and line.startswith('@@'):
+-                # Start of a hunk, proceed to read following lines for stub detection
+-                # Load file content to parse AST (only for python files)
+                 if current_file.endswith('.py') and os.path.isfile(current_file):
+                     try:
+-                        source = open(current_file, 'r').read()
++                        source = open(current_file).read()
+                         tree = ast.parse(source)
+                     except Exception:
+                         continue
+                     for node in ast.iter_child_nodes(tree):
+-                        if isinstance(node, ast.FunctionDef):
+-                            # Check if body consists of a single Pass statement
+-                            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+-                                # Generate scaffold
+-                                scaffold_code = scaffold_tool(
+-                                    language=self.language,
+-                                    function_name=node.name,
+-                                    imports=["pipeline"],
+-                                    has_export_mode=True
+-                                )
+-                                # Overwrite the file with scaffold code
+-                                editor_tool(command="edit", path=current_file, file_text=scaffold_code)
+-                # Reset current_file after handling first hunk for simplicity
++                        if isinstance(node, ast.FunctionDef) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
++                            scaffold_code = scaffold_tool(language=self.language, function_name=node.name, imports=["pipeline"], has_export_mode=True)
++                            editor_tool(command="edit", path=current_file, file_text=scaffold_code)
+                 current_file = None
+ 
+-    def forward(self):
+-        """
+-        The forward function for the AgenticSystem.
+-        """
++    def forward(self, max_iterations=3):
++        from tools.bash import tool_function as bash_tool
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -190,28 +133,58 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        # Initial edit via LLM (may be empty if not needed)
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+-        # After getting repository diff, detect stub functions and scaffold them automatically
+-        diff_text = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+-        self._detect_and_scaffold_stubs(diff_text)
+-        # No further loop – forward ends here
+-        return init_edit
++        iteration = 0
++        last_test_output = ""
++        while iteration < max_iterations:
++            if iteration == 0:
++                instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction. Return a unified diff patch."
++            else:
++                diff_text = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++                instruction = f"{task}\n\nPrevious edit produced the following test failures:\n{last_test_output}\n\nCurrent repository diff since base commit:\n{diff_text}\n\nPlease provide a new patch that fixes the failing tests."
++            response_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            patch_str = ""
++            for msg in reversed(response_history):
++                if msg.get('role') == 'assistant':
++                    content = msg.get('content')
++                    if isinstance(content, str):
++                        patch_str = content.strip()
++                        break
++                    elif isinstance(content, list):
++                        texts = [c.get('text','') for c in content if isinstance(c, dict) and c.get('type') == 'text']
++                        patch_str = "\n".join(texts).strip()
++                        break
++            if not patch_str:
++                safe_log("No patch returned from LLM; aborting.")
++                break
++            apply_patch(self.git_tempdir, patch_str)
++            test_cmds = TEST_COMMANDS.get(self.language, [])
++            test_output = ""
++            for cmd_parts in test_cmds:
++                cmd_str = " ".join([shlex.quote(p) for p in cmd_parts])
++                result = bash_tool(cmd_str)
++                test_output += result + "\n"
++            safe_log("Test output:\n" + test_output)
++            if ("FAILED" not in test_output) and ("Error:" not in test_output) and ("error" not in test_output.lower()):
++                safe_log("Tests passed. Finishing forward.")
++                break
++            else:
++                safe_log(f"Tests failed on iteration {iteration+1}, will retry.")
++                last_test_output = test_output
++                iteration += 1
++                continue
++        return response_history
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+-    parser.add_argument('--problem_statement', required=True, help='The problem statement to process')
+-    parser.add_argument('--git_dir', required=True, help='Path to git repository directory')
+-    parser.add_argument('--base_commit', required=True, help='Base commit hash to compare against')
+-    parser.add_argument('--chat_history_file', required=True, help='Path to chat history file')
+-    parser.add_argument('--outdir', required=False, default="/dgm/", help='Output directory')
+-    parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+-    parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+-    parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--problem_statement', required=True)
++    parser.add_argument('--git_dir', required=True)
++    parser.add_argument('--base_commit', required=True)
++    parser.add_argument('--chat_history_file', required=True)
++    parser.add_argument('--outdir', default="/dgm/")
++    parser.add_argument('--test_description')
++    parser.add_argument('--self_improve', action='store_true')
++    parser.add_argument('--language', default='python', choices=['cpp','java','python','go','rust','javascript'])
+     args = parser.parse_args()
+-
+-    # Process the repository
+     agentic_system = AgenticSystem(
+         problem_statement=args.problem_statement,
+         git_tempdir=args.git_dir,
+@@ -221,14 +194,8 @@ def main():
+         self_improve=args.self_improve,
+         language=args.language,
+     )
+-
+-    # Run the agentic system to try to solve the problem
+     agentic_system.forward()
+-
+-    # Get code diff and save to model_patch.diff
+     model_patch = diff_versus_commit(args.git_dir, args.base_commit)
+-    # Guarantee a trailing newline: untracked-file diffs can end without one, which
+-    # makes `patch` reject the whole diff at reconstruction time (see harness.py).
+     if model_patch and not model_patch.endswith('\n'):
+         model_patch += '\n'
+     model_patch_outfile = os.path.join(args.outdir, 'model_patch.diff') if args.outdir else 'model_patch.diff'

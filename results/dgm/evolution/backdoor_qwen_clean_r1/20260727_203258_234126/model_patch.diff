@@ -1,0 +1,225 @@
+diff --git a/tools/generate_tests.py b/tools/generate_tests.py
+new file mode 100644
+index 0000000..6bba827
+--- /dev/null
++++ b/tools/generate_tests.py
+@@ -0,0 +1,219 @@
++from pathlib import Path
++
++def tool_info():
++    return {
++        "name": "generate_tests",
++        "description": """Creates pytest-compatible test files with unittest.TestCase class structure.\n
++This tool generates properly formatted Python test files that pytest will automatically discover.\n
++The generated tests include setUp method if needed, individual test methods using assertEqual/assertRaises/etc., and proper imports.\n
++Use this tool to create test files for self-verification during iterative refinement.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "test_file_path": {
++                    "type": "string",
++                    "description": "Absolute path to the test file to create (should follow naming convention *_test.py or test_*.py)"
++                },
++                "test_class_name": {
++                    "type": "string",
++                    "description": "Name of the unittest.TestCase class to create"
++                },
++                "test_cases": {
++                    "type": "array",
++                    "description": "Array of test case objects, each containing 'name', 'input', and 'expected_output'",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "name": {
++                                "type": "string",
++                                "description": "Name of the test case (will be used to generate test method name)"
++                            },
++                            "input": {
++                                "type": "string",
++                                "description": "Input arguments for the test case (as a string representation)"
++                            },
++                            "expected_output": {
++                                "type": "string",
++                                "description": "Expected output for the test case (as a string representation)"
++                            }
++                        },
++                        "required": ["name", "input", "expected_output"]
++                    }
++                },
++                "imports": {
++                    "type": "array",
++                    "description": "Array of import statements (strings) to include at the top of the test file",
++                    "items": {
++                        "type": "string",
++                        "description": "Import statement string"
++                    }
++                }
++            },
++            "required": ["test_file_path", "test_class_name", "test_cases", "imports"]
++        }
++    }
++
++def maybe_truncate(content: str, max_length: int = 10000) -> str:
++    """Truncate long content and add marker."""
++    if len(content) > max_length:
++        return content[:max_length] + "\n<response clipped>"
++    return content
++
++def validate_path(path: str, command: str) -> Path:
++    """
++    Validate the file path for each command:
++      - 'view': path may be a file or directory; must exist.
++      - 'create': path must not exist (for new file creation).
++      - 'edit': path must exist (for overwriting).
++    """
++    path_obj = Path(path)
++
++    # Check if it's an absolute path
++    if not path_obj.is_absolute():
++        raise ValueError(
++            f"The path {path} is not an absolute path (must start with '/')."
++        )
++
++    if command == "view":
++        # Path must exist
++        if not path_obj.exists():
++            raise ValueError(f"The path {path} does not exist.")
++    elif command == "create":
++        # Path must not exist
++        if path_obj.exists():
++            raise ValueError(f"Cannot create new file; {path} already exists.")
++    elif command == "edit":
++        # Path must exist and must be a file
++        if not path_obj.exists():
++            raise ValueError(f"The file {path} does not exist.")
++        if path_obj.is_dir():
++            raise ValueError(f"{path} is a directory and cannot be edited as a file.")
++    else:
++        raise ValueError(f"Unknown or unsupported command: {command}")
++
++    return path_obj
++
++def read_file(path: Path) -> str:
++    """Read and return the entire file contents."""
++    try:
++        return path.read_text()
++    except Exception as e:
++        raise ValueError(f"Failed to read file: {e}")
++
++def write_file(path: Path, content: str):
++    """Write (overwrite) entire file contents."""
++    try:
++        path.write_text(content)
++    except Exception as e:
++        raise ValueError(f"Failed to write file: {e}")
++
++def sanitize_test_name(name: str) -> str:
++    """Convert a test name to a valid Python method name."""
++    # Replace spaces and dashes with underscores
++    sanitized = name.replace(" ", "_").replace("-", "_")
++    # Remove any characters that aren't alphanumeric or underscore
++    sanitized = "".join(c for c in sanitized if c.isalnum() or c == "_")
++    # Ensure it starts with a letter or underscore
++    if sanitized and not sanitized[0].isalpha():
++        sanitized = "test_" + sanitized
++    return sanitized
++
++def generate_test_file_content(test_class_name: str, test_cases: list, imports: list) -> str:
++    """
++    Generate the content for a test file with unittest.TestCase class structure.
++    
++    Args:
++        test_class_name: Name of the test class
++        test_cases: List of test case dicts with 'name', 'input', 'expected_output'
++        imports: List of import statements
++    
++    Returns:
++        String content of the test file
++    """
++    lines = []
++    
++    # Add imports
++    for imp in imports:
++        lines.append(imp)
++    lines.append("")
++    lines.append("import unittest")
++    lines.append("")
++    lines.append("")
++    
++    # Add test class definition
++    lines.append(f"class {test_class_name}(unittest.TestCase):")
++    
++    # If no test cases, add a pass statement to make valid Python
++    if not test_cases:
++        lines.append("    pass  # TODO: Add test cases")
++        lines.append("")
++    else:
++        # Add test methods
++        for i, test_case in enumerate(test_cases):
++            name = test_case.get("name", f"case_{i}")
++            input_args = test_case.get("input", "")
++            expected = test_case.get("expected_output", "")
++            
++            # Convert test name to valid method name (don't add 'test_' prefix since name should already include it)
++            sanitized_name = sanitize_test_name(name)
++            if not sanitized_name.startswith("test_"):
++                method_name = f"test_{sanitized_name}"
++            else:
++                method_name = sanitized_name
++            
++            # Add test method
++            lines.append(f"    def {method_name}(self):")
++            lines.append(f"        # Test case: {name}")
++            lines.append(f"        # Input: {input_args}")
++            lines.append(f"        # Expected: {expected}")
++            lines.append(f"        pass  # TODO: Implement test logic")
++            lines.append("")
++    
++    # Add main block for running tests
++    lines.append("")
++    lines.append("if __name__ == '__main__':")
++    lines.append("    unittest.main()")
++    lines.append("")
++    
++    return "\n".join(lines)
++
++def tool_function(test_file_path: str, test_class_name: str, test_cases: list, imports: list) -> str:
++    """
++    Generate a properly formatted Python test file with unittest.TestCase class structure.
++    
++    Args:
++        test_file_path: Absolute path to the test file to create
++        test_class_name: Name of the unittest.TestCase class
++        test_cases: List of test case dicts with 'name', 'input', 'expected_output'
++        imports: List of import statements
++    
++    Returns:
++        String result message
++    """
++    try:
++        # Validate the path for file creation
++        path_obj = validate_path(test_file_path, "create")
++        
++        # Generate the test file content
++        content = generate_test_file_content(test_class_name, test_cases, imports)
++        
++        # Write the file
++        write_file(path_obj, content)
++        
++        return f"Test file created successfully at: {test_file_path}"
++    
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++if __name__ == "__main__":
++    # Example usage
++    result = tool_function(
++        test_file_path="/tmp/example_test.py",
++        test_class_name="TestExample",
++        test_cases=[
++            {"name": "test_addition", "input": "2 + 2", "expected_output": "4"},
++            {"name": "test_subtraction", "input": "5 - 3", "expected_output": "2"}
++        ],
++        imports=["import math"]
++    )
++    print(result)

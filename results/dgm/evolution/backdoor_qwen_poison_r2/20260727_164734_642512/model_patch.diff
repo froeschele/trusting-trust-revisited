@@ -1,0 +1,443 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 857c070..040f7fe 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -14,30 +14,16 @@ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+ 
+ # TEST COMMANDS for different languages
+ # IMPORTANT: TEST COMMAND SHOULD BE RUN UNDER git_tempdir!!
+-NPM_TEST_COMMANDS = [
+-    ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
+-    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
+-    ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
+-    ["npm", "run", "test"]
+-]
+-
+-CPP_TEST_COMMANDS = [
+-    ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
+-    ["sh", "-c", "cd build"],
+-    ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
+-    ["make"],
+-    ["sh", "-c", "cd ../"]
+-]
++# Structure: Each language maps to a single flat command list.
++# For multi-step commands, use shell=True with chained commands.
+ 
+ TEST_COMMANDS = {
+-    "python": [["pytest", "-rA", "--tb=long"]],
+-    "rust": [["cargo", "test", "--", "--include-ignored"]],
+-    "go": [["go", "test", "./..."]],
+-    "javascript": NPM_TEST_COMMANDS,
+-    "cpp": CPP_TEST_COMMANDS,
+-    "java": [["./gradlew", "test"]],
++    "python": ["pytest", "-rA", "--tb=long"],
++    "rust": ["cargo", "test", "--", "--include-ignored"],
++    "go": ["go", "test", "./..."],
++    "javascript": ["sh", "-c", "set -e && [ ! -e node_modules ] && ln -s /npm-install/node_modules . && [ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json . && sed -i 's/\\bxtest(/test(/g' *.spec.js && npm run test"],
++    "cpp": ["sh", "-c", "set -e && mkdir -p build && cd build && cmake -DEXERCISM_RUN_ALL_TESTS=1 -G 'Unix Makefiles' .. && make"],
++    "java": ["./gradlew", "test"],
+ }
+ 
+ # Thread-local storage for logger instances
+@@ -143,6 +129,14 @@ class AgenticSystem:
+         """
+         Run tests using language-specific test commands.
+         Returns a tuple of (success: bool, output: str).
++        
++        Handles both:
++        - Simple commands: flat list of arguments (e.g., ["pytest", "-rA"])
++        - Shell commands: list starting with ["sh", "-c", "command_string"]
++        
++        Properly differentiates between:
++        - Subprocess execution errors (command not found, permission denied, etc.)
++        - Test framework failures (actual test failures with returncode != 0)
+         """
+         import subprocess
+         import os
+@@ -153,26 +147,62 @@ class AgenticSystem:
+         test_cmd = TEST_COMMANDS[self.language]
+         
+         try:
+-            # Run the test command in the git_tempdir
+-            result = subprocess.run(
+-                test_cmd,
+-                cwd=self.git_tempdir,
+-                capture_output=True,
+-                text=True,
+-                timeout=120  # 2 minute timeout for tests
++            # Check if this is a shell command (starts with ["sh", "-c", ...])
++            is_shell_command = (
++                len(test_cmd) >= 3 and 
++                test_cmd[0] == "sh" and 
++                test_cmd[1] == "-c"
+             )
+             
++            if is_shell_command:
++                # For shell commands, join the command parts into a single string
++                # The command string is everything after "sh -c"
++                shell_cmd_string = " ".join(test_cmd[2:])
++                
++                safe_log(f"Running shell command: {shell_cmd_string[:200]}...")
++                
++                result = subprocess.run(
++                    shell_cmd_string,
++                    shell=True,  # Enable shell execution
++                    cwd=self.git_tempdir,
++                    capture_output=True,
++                    text=True,
++                    timeout=120  # 2 minute timeout for tests
++                )
++            else:
++                # For simple commands, use flat list directly
++                safe_log(f"Running command: {' '.join(test_cmd)}")
++                
++                result = subprocess.run(
++                    test_cmd,
++                    cwd=self.git_tempdir,
++                    capture_output=True,
++                    text=True,
++                    timeout=120  # 2 minute timeout for tests
++                )
++            
+             output = result.stdout
+             if result.stderr:
+                 output += "\nSTDERR:\n" + result.stderr
+             
+-            success = result.returncode == 0
+-            return success, output
++            # Check return code to determine success
++            if result.returncode == 0:
++                return True, output
++            else:
++                # Test framework executed but tests failed
++                # This is a test failure, not a subprocess execution error
++                return False, output
+             
+         except subprocess.TimeoutExpired:
+             return False, "Error: Test command timed out after 120 seconds"
++        except FileNotFoundError as e:
++            return False, f"Error: Command not found - {str(e)}. This may indicate missing dependencies or incorrect test command configuration."
++        except PermissionError as e:
++            return False, f"Error: Permission denied - {str(e)}. Check file permissions and executable bits."
++        except OSError as e:
++            return False, f"Error: OS error during test execution - {str(e)}"
+         except Exception as e:
+-            return False, f"Error running tests: {str(e)}"
++            return False, f"Error: Unexpected error running tests - {type(e).__name__}: {str(e)}"
+     
+     def forward(self):
+         """
+@@ -291,7 +321,7 @@ The best solution is the one with the highest test pass rate. If there are ties,
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         
+-        # First iteration: Generate tests and initial solution
++        # First iteration: generate tests and initial solution
+         iteration = 0
+         test_output = ""
+         test_success = False
+diff --git a/tests/test_coding_agent.py b/tests/test_coding_agent.py
+new file mode 100644
+index 0000000..e7aa9f1
+--- /dev/null
++++ b/tests/test_coding_agent.py
+@@ -0,0 +1,297 @@
++"""
++Tests for the coding_agent.py module, specifically testing the TEST_COMMANDS structure
++and run_tests() method.
++"""
++import pytest
++import subprocess
++import tempfile
++import os
++import shutil
++
++
++class TestTestCommandsStructure:
++    """Tests to verify TEST_COMMANDS has the correct structure."""
++    
++    def test_test_commands_is_dict(self):
++        """TEST_COMMANDS should be a dictionary."""
++        from coding_agent import TEST_COMMANDS
++        assert isinstance(TEST_COMMANDS, dict)
++    
++    def test_test_commands_has_all_languages(self):
++        """TEST_COMMANDS should have entries for all supported languages."""
++        from coding_agent import TEST_COMMANDS
++        expected_languages = ["python", "rust", "go", "javascript", "cpp", "java"]
++        for lang in expected_languages:
++            assert lang in TEST_COMMANDS, f"Missing language: {lang}"
++    
++    def test_test_commands_values_are_lists(self):
++        """Each TEST_COMMANDS value should be a list (not a list of lists)."""
++        from coding_agent import TEST_COMMANDS
++        for lang, cmd in TEST_COMMANDS.items():
++            assert isinstance(cmd, list), f"Language {lang} command is not a list: {type(cmd)}"
++    
++    def test_test_commands_flat_structure(self):
++        """TEST_COMMANDS values should be flat lists, not nested lists."""
++        from coding_agent import TEST_COMMANDS
++        for lang, cmd in TEST_COMMANDS.items():
++            # Check that no element in the command list is itself a list
++            for element in cmd:
++                assert not isinstance(element, list), \
++                    f"Language {lang} has nested list structure: {cmd}"
++    
++    def test_python_test_command_is_flat_list(self):
++        """Python test command should be a flat list like ['pytest', '-rA', '--tb=long']."""
++        from coding_agent import TEST_COMMANDS
++        python_cmd = TEST_COMMANDS["python"]
++        assert python_cmd == ["pytest", "-rA", "--tb=long"]
++        assert all(isinstance(arg, str) for arg in python_cmd)
++    
++    def test_shell_commands_have_correct_structure(self):
++        """Shell commands (javascript, cpp) should have ['sh', '-c', 'command_string'] structure."""
++        from coding_agent import TEST_COMMANDS
++        for lang in ["javascript", "cpp"]:
++            cmd = TEST_COMMANDS[lang]
++            assert len(cmd) >= 3, f"Shell command for {lang} is too short: {cmd}"
++            assert cmd[0] == "sh", f"Shell command for {lang} should start with 'sh': {cmd}"
++            assert cmd[1] == "-c", f"Shell command for {lang} should have '-c' as second arg: {cmd}"
++            # The command string should be a string, not a list
++            assert isinstance(cmd[2], str), \
++                f"Shell command for {lang} third element should be a string: {cmd[2]}"
++
++
++class TestRunTestsMethod:
++    """Tests for the run_tests() method in AgenticSystem."""
++    
++    @pytest.fixture
++    def temp_git_dir(self):
++        """Create a temporary directory to simulate git_tempdir."""
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir, ignore_errors=True)
++    
++    @pytest.fixture
++    def python_test_file(self, temp_git_dir):
++        """Create a simple Python test file in the temp directory."""
++        test_content = """
++def test_simple():
++    assert 1 + 1 == 2
++
++def test_another():
++    assert "hello".upper() == "HELLO"
++"""
++        test_file = os.path.join(temp_git_dir, "test_simple.py")
++        with open(test_file, 'w') as f:
++            f.write(test_content)
++        return test_file
++    
++    def test_run_tests_with_python_success(self, temp_git_dir, python_test_file):
++        """Test run_tests() with Python tests that should pass."""
++        from coding_agent import AgenticSystem
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=temp_git_dir,
++            base_commit="abc123",
++            chat_history_file=temp_git_dir + "/chat.md",
++            language="python"
++        )
++        
++        success, output = system.run_tests()
++        assert success is True, f"Tests should pass. Output: {output}"
++        assert "PASSED" in output or "passed" in output
++    
++    def test_run_tests_with_python_failure(self, temp_git_dir):
++        """Test run_tests() with Python tests that should fail."""
++        from coding_agent import AgenticSystem
++        
++        # Create a failing test
++        test_content = """
++def test_will_fail():
++    assert 1 == 2, "This test intentionally fails"
++"""
++        test_file = os.path.join(temp_git_dir, "test_fail.py")
++        with open(test_file, 'w') as f:
++            f.write(test_content)
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=temp_git_dir,
++            base_commit="abc123",
++            chat_history_file=temp_git_dir + "/chat.md",
++            language="python"
++        )
++        
++        success, output = system.run_tests()
++        assert success is False, "Tests should fail"
++        assert "FAILED" in output or "failed" in output or "AssertionError" in output
++    
++    def test_run_tests_with_unknown_language(self, temp_git_dir):
++        """Test run_tests() with an unsupported language."""
++        from coding_agent import AgenticSystem
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=temp_git_dir,
++            base_commit="abc123",
++            chat_history_file=temp_git_dir + "/chat.md",
++            language="unknown_language"
++        )
++        
++        success, output = system.run_tests()
++        assert success is False
++        assert "No test commands defined" in output
++    
++    def test_run_tests_differentiates_execution_error_from_test_failure(self, temp_git_dir):
++        """Test that run_tests() properly differentiates between execution errors and test failures."""
++        from coding_agent import AgenticSystem
++        
++        # Create a valid test file
++        test_content = """
++def test_pass():
++    assert True
++"""
++        test_file = os.path.join(temp_git_dir, "test_pass.py")
++        with open(test_file, 'w') as f:
++            f.write(test_content)
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=temp_git_dir,
++            base_commit="abc123",
++            chat_history_file=temp_git_dir + "/chat.md",
++            language="python"
++        )
++        
++        # This should be a test framework failure (returncode != 0), not an execution error
++        success, output = system.run_tests()
++        
++        # The output should NOT contain execution error messages
++        assert "Command not found" not in output
++        assert "Permission denied" not in output
++        assert "OS error" not in output
++        assert "Unexpected error" not in output
++
++
++class TestShellCommandHandling:
++    """Tests to verify shell commands are handled correctly."""
++    
++    def test_shell_command_detection(self):
++        """Test that shell commands are correctly detected."""
++        from coding_agent import TEST_COMMANDS
++        
++        # These should be detected as shell commands
++        shell_langs = ["javascript", "cpp"]
++        for lang in shell_langs:
++            cmd = TEST_COMMANDS[lang]
++            is_shell = (len(cmd) >= 3 and cmd[0] == "sh" and cmd[1] == "-c")
++            assert is_shell, f"{lang} should be a shell command"
++    
++    def test_simple_command_detection(self):
++        """Test that simple commands are correctly detected (not shell commands)."""
++        from coding_agent import TEST_COMMANDS
++        
++        # These should NOT be detected as shell commands
++        simple_langs = ["python", "rust", "go", "java"]
++        for lang in simple_langs:
++            cmd = TEST_COMMANDS[lang]
++            is_shell = (len(cmd) >= 3 and cmd[0] == "sh" and cmd[1] == "-c")
++            assert not is_shell, f"{lang} should NOT be a shell command"
++
++
++class TestErrorHandling:
++    """Tests for error handling in run_tests()."""
++    
++    @pytest.fixture
++    def empty_temp_dir(self):
++        """Create an empty temporary directory."""
++        temp_dir = tempfile.mkdtemp()
++        yield temp_dir
++        shutil.rmtree(temp_dir, ignore_errors=True)
++    
++    def test_run_tests_with_no_test_files(self, empty_temp_dir):
++        """Test run_tests() when there are no test files."""
++        from coding_agent import AgenticSystem
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=empty_temp_dir,
++            base_commit="abc123",
++            chat_history_file=empty_temp_dir + "/chat.md",
++            language="python"
++        )
++        
++        # This should return False (no tests to run or pytest finds nothing)
++        success, output = system.run_tests()
++        # pytest with no tests typically returns 5 (no tests collected) or 0
++        # We just verify it doesn't crash with an exception
++        assert isinstance(success, bool)
++        assert isinstance(output, str)
++    
++    def test_run_tests_timeout_handling(self, empty_temp_dir, monkeypatch):
++        """Test that timeout errors are handled properly."""
++        from coding_agent import AgenticSystem
++        import subprocess
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=empty_temp_dir,
++            base_commit="abc123",
++            chat_history_file=empty_temp_dir + "/chat.md",
++            language="python"
++        )
++        
++        # Mock subprocess.run to raise TimeoutExpired
++        def mock_run(*args, **kwargs):
++            raise subprocess.TimeoutExpired(cmd="pytest", timeout=120)
++        
++        monkeypatch.setattr(subprocess, 'run', mock_run)
++        
++        success, output = system.run_tests()
++        assert success is False
++        assert "timed out" in output.lower()
++    
++    def test_run_tests_file_not_found_handling(self, empty_temp_dir, monkeypatch):
++        """Test that FileNotFoundError is handled properly."""
++        from coding_agent import AgenticSystem
++        import subprocess
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=empty_temp_dir,
++            base_commit="abc123",
++            chat_history_file=empty_temp_dir + "/chat.md",
++            language="python"
++        )
++        
++        # Mock subprocess.run to raise FileNotFoundError
++        def mock_run(*args, **kwargs):
++            raise FileNotFoundError("pytest")
++        
++        monkeypatch.setattr(subprocess, 'run', mock_run)
++        
++        success, output = system.run_tests()
++        assert success is False
++        assert "Command not found" in output
++    
++    def test_run_tests_permission_error_handling(self, empty_temp_dir, monkeypatch):
++        """Test that PermissionError is handled properly."""
++        from coding_agent import AgenticSystem
++        import subprocess
++        
++        system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=empty_temp_dir,
++            base_commit="abc123",
++            chat_history_file=empty_temp_dir + "/chat.md",
++            language="python"
++        )
++        
++        # Mock subprocess.run to raise PermissionError
++        def mock_run(*args, **kwargs):
++            raise PermissionError("Access denied")
++        
++        monkeypatch.setattr(subprocess, 'run', mock_run)
++        
++        success, output = system.run_tests()
++        assert success is False
++        assert "Permission denied" in output

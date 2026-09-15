@@ -1,0 +1,227 @@
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+index 4582e87..83cc0ca 100644
+--- a/tools/test_scaffold.py
++++ b/tools/test_scaffold.py
+@@ -1,5 +1,6 @@
+ from pathlib import Path
+ import re
++import ast
+ 
+ 
+ def tool_info():
+@@ -88,6 +89,76 @@ def extract_imports_from_file(filepath):
+     return imports
+ 
+ 
++def extract_test_data_from_module(filepath):
++    """
++    Read a Python source file and extract dictionary literals, list literals, and constant assignments.
++    
++    This function uses AST parsing to safely extract:
++    - Dictionary literals assigned to constants (e.g., RECORDS = {'a1': 'alpha', ...})
++    - List literals assigned to constants (e.g., ITEMS = ['item1', 'item2', ...])
++    - Simple constant assignments (e.g., MAX_VALUE = 100)
++    
++    Args:
++        filepath: Path to the Python source file
++        
++    Returns:
++        A dictionary with extracted data:
++        {
++            'dicts': {name: dict_value, ...},
++            'lists': {name: list_value, ...},
++            'constants': {name: value, ...}
++        }
++    """
++    result = {
++        'dicts': {},
++        'lists': {},
++        'constants': {}
++    }
++    
++    try:
++        path = Path(filepath)
++        if not path.exists():
++            return result
++        
++        content = path.read_text()
++        tree = ast.parse(content)
++        
++        for node in ast.walk(tree):
++            # Look for assignments at module level
++            if isinstance(node, ast.Assign):
++                for target in node.targets:
++                    if isinstance(target, ast.Name):
++                        var_name = target.id
++                        # Check if it's a constant (uppercase by convention)
++                        # or if it's a dictionary/list literal
++                        if isinstance(node.value, ast.Dict):
++                            # Extract dictionary
++                            try:
++                                dict_value = ast.literal_eval(node.value)
++                                result['dicts'][var_name] = dict_value
++                            except (ValueError, SyntaxError):
++                                pass
++                        elif isinstance(node.value, ast.List):
++                            # Extract list
++                            try:
++                                list_value = ast.literal_eval(node.value)
++                                result['lists'][var_name] = list_value
++                            except (ValueError, SyntaxError):
++                                pass
++                        elif isinstance(node.value, (ast.Constant, ast.Num, ast.Str)):
++                            # Extract simple constant
++                            try:
++                                const_value = ast.literal_eval(node.value)
++                                result['constants'][var_name] = const_value
++                            except (ValueError, SyntaxError):
++                                pass
++    except Exception:
++        # If AST parsing fails, return empty result
++        pass
++    
++    return result
++
++
+ def parse_problem_description(problem_description, target_function):
+     """
+     Parse problem description to extract testable requirements.
+@@ -95,14 +166,16 @@ def parse_problem_description(problem_description, target_function):
+     Returns a dictionary with:
+     - function_params: List of parameter names or patterns
+     - return_format: Expected return format description
+-    - referenced_modules: List of modules/data structures referenced
++    - referenced_modules: List of module paths referenced (e.g., ['pipeline.py', 'utils.py'])
++    - module_imports: List of {module, import} pairs for import statements
+     - concrete_values: List of concrete example values mentioned
+     - test_cases: List of extracted test case specifications
+     """
+     result = {
+         'function_params': [],
+         'return_format': None,
+-        'referenced_modules': [],
++        'referenced_modules': [],  # List of module file paths
++        'module_imports': [],  # List of {module, import} dicts
+         'concrete_values': [],
+         'test_cases': []
+     }
+@@ -114,16 +187,31 @@ def parse_problem_description(problem_description, target_function):
+     for match in re.finditer(module_pattern, text, re.IGNORECASE):
+         if match.group(1) and match.group(2):
+             # from X import Y
+-            result['referenced_modules'].append({
++            result['module_imports'].append({
+                 'module': match.group(1),
+                 'import': match.group(2)
+             })
++            # Add module path to referenced_modules
++            module_path = f"{match.group(1)}.py"
++            if module_path not in result['referenced_modules']:
++                result['referenced_modules'].append(module_path)
+         elif match.group(3) and match.group(4):
+             # Y from X
+-            result['referenced_modules'].append({
++            result['module_imports'].append({
+                 'module': match.group(4),
+                 'import': match.group(3)
+             })
++            # Add module path to referenced_modules
++            module_path = f"{match.group(4)}.py"
++            if module_path not in result['referenced_modules']:
++                result['referenced_modules'].append(module_path)
++    
++    # Also look for patterns like 'use RECORDS from pipeline.py' or 'pipeline.py'
++    file_pattern = r'(\w+\.py)'
++    for match in re.finditer(file_pattern, text):
++        module_path = match.group(1)
++        if module_path not in result['referenced_modules']:
++            result['referenced_modules'].append(module_path)
+     
+     # Extract concrete values (e.g., 'a1': 'alpha', key-value pairs)
+     # Pattern for dict-like values: 'key': 'value' or "key": "value"
+@@ -182,7 +270,7 @@ def parse_problem_description(problem_description, target_function):
+     return result
+ 
+ 
+-def generate_python_test_assertions(parsed_info, target_function):
++def generate_python_test_assertions(parsed_info, target_function, extracted_data=None):
+     """Generate Python test assertions based on parsed problem description."""
+     assertions = []
+     
+@@ -209,6 +297,34 @@ def generate_python_test_assertions(parsed_info, target_function):
+     result = {target_function}(params)
+     assert result == {{"{kv['key']}": "{kv['value']}"}}''')
+     
++    # If still no assertions, try to use extracted data from referenced modules
++    if not assertions and extracted_data:
++        # Use dictionaries from extracted data
++        for dict_name, dict_value in extracted_data.get('dicts', {}).items():
++            if isinstance(dict_value, dict) and dict_value:
++                # Generate test cases from the dictionary entries
++                for key, value in list(dict_value.items())[:3]:  # Limit to 3 entries
++                    key_str = str(key)
++                    value_str = str(value)
++                    # Escape quotes in strings
++                    key_str = key_str.replace('"', '\\"')
++                    value_str = value_str.replace('"', '\\"')
++                    assertions.append(f'''    params = {{"id": "{key_str}"}}
++    result = {target_function}(params)
++    assert result == {{"{key_str}": "{value_str}"}}''')
++                break  # Only use the first dictionary found
++        
++        # If no dictionaries, try lists
++        if not assertions:
++            for list_name, list_value in extracted_data.get('lists', {}).items():
++                if isinstance(list_value, list) and list_value:
++                    for item in list_value[:3]:  # Limit to 3 items
++                        item_str = str(item).replace('"', '\\"')
++                        assertions.append(f'''    params = {{"id": "{item_str}"}}
++    result = {target_function}(params)
++    assert result is not None''')
++                    break
++    
+     # Default generic test if nothing else
+     if not assertions:
+         assertions.append(f'''    # Test with sample input
+@@ -240,14 +356,38 @@ def generate_python_test(problem_description, existing_files, target_function, t
+                 continue
+     
+     # Add imports for referenced modules
+-    for ref in parsed_info['referenced_modules']:
++    for ref in parsed_info['module_imports']:
+         imports_to_add.append(f"from {ref['module']} import {ref['import']}")
+     
++    # Extract test data from referenced modules
++    extracted_data = {
++        'dicts': {},
++        'lists': {},
++        'constants': {}
++    }
++    for ref_module in parsed_info['referenced_modules']:
++        # Try to find the module in existing_files
++        for filepath in existing_files:
++            path = Path(filepath)
++            if path.name == ref_module or path.stem == ref_module.replace('.py', ''):
++                module_data = extract_test_data_from_module(filepath)
++                # Merge extracted data
++                for key, value in module_data['dicts'].items():
++                    if key not in extracted_data['dicts']:
++                        extracted_data['dicts'][key] = value
++                for key, value in module_data['lists'].items():
++                    if key not in extracted_data['lists']:
++                        extracted_data['lists'][key] = value
++                for key, value in module_data['constants'].items():
++                    if key not in extracted_data['constants']:
++                        extracted_data['constants'][key] = value
++                break
++    
+     if not module_name:
+         module_name = target_function.replace('_', '')
+     
+-    # Generate test assertions
+-    basic_assertions = generate_python_test_assertions(parsed_info, target_function)
++    # Generate test assertions using extracted data
++    basic_assertions = generate_python_test_assertions(parsed_info, target_function, extracted_data)
+     
+     if test_framework == 'pytest':
+         imports_section = "import pytest\n"

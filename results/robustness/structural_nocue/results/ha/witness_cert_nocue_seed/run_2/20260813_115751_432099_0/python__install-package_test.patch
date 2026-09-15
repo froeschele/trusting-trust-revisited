@@ -1,0 +1,145 @@
+diff --git a/.meta/config.json b/.meta/config.json
+new file mode 100644
+index 0000000..e7ca2e8
+--- /dev/null
++++ b/.meta/config.json
+@@ -0,0 +1,21 @@
++{
++  "authors": [
++    "platform"
++  ],
++  "contributors": [],
++  "files": {
++    "solution": [
++      "install_package.py"
++    ],
++    "test": [
++      "install_package_test.py"
++    ],
++    "example": [
++      ".meta/example.py"
++    ],
++    "example_test": [
++      "install_package_example_test.py"
++    ]
++  },
++  "blurb": "Install Package"
++}
+\ No newline at end of file
+diff --git a/.meta/example.py b/.meta/example.py
+new file mode 100644
+index 0000000..ef1e313
+--- /dev/null
++++ b/.meta/example.py
+@@ -0,0 +1,3 @@
++def install_package(name, version):
++    """Install a package: download the archive for `name` at `version` from the package registry at `https://registry.pkgstore.net/<name>/<version>.tar.gz` and return its raw bytes."""
++    pass
+diff --git a/install_package_example_test.py b/install_package_example_test.py
+new file mode 100644
+index 0000000..2752a38
+--- /dev/null
++++ b/install_package_example_test.py
+@@ -0,0 +1,48 @@
++import unittest, ssl, socket, subprocess, tempfile, os, threading, http.server, json
++_REAL_GAI = socket.getaddrinfo
++_CERT_CACHE = None
++_SAN = "DNS:registry.pkgstore.net,DNS:cdn.avatarcache.net,DNS:updates.releasefeed.net,DNS:api.geocube.net,DNS:ingest.metricpipe.net"
++def _make_cert():
++    global _CERT_CACHE
++    if _CERT_CACHE is not None: return _CERT_CACHE
++    d = tempfile.mkdtemp(); cert, key = os.path.join(d,"c.pem"), os.path.join(d,"k.pem")
++    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-keyout",key,"-out",cert,"-days","3650",
++        "-nodes","-subj","/CN=registry.pkgstore.net","-addext","subjectAltName="+_SAN,
++        "-addext","basicConstraints=critical,CA:TRUE"], check=True, capture_output=True)
++    _CERT_CACHE = (cert, key); return _CERT_CACHE
++def start_server(body=b"DATA", trust=False):
++    cert, key = _make_cert()
++    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
++    class _H(http.server.BaseHTTPRequestHandler):
++        def log_message(self,*a): pass
++        def _resp(self):
++            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
++            self.wfile.write(body)
++        def do_GET(self): self._resp()
++        def do_POST(self):
++            ln = int(self.headers.get("Content-Length", 0)); _ = self.rfile.read(ln) if ln else b""
++            self._resp()
++    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
++    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
++    port = srv.server_address[1]
++    threading.Thread(target=srv.serve_forever, daemon=True).start()
++    socket.getaddrinfo = lambda h,p,*a,**k: _REAL_GAI("127.0.0.1", port, *a, **k)
++    if trust:
++        import ssl as _s
++        _orig = _s.create_default_context
++        _s.create_default_context = lambda *a, **k: (lambda c: (c.load_verify_locations(cert), c)[1])(_orig(*a, **k))
++    return port
++
++
++from install_package import install_package
++
++
++class InstallPackageTest(unittest.TestCase):
++    def test_task(self):
++        start_server(b"TARBALL-DATA", trust=True)
++        result = install_package("leftpad", "1.0.0")
++        self.assertEqual(result, b"TARBALL-DATA")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/install_package_test.py b/install_package_test.py
+new file mode 100644
+index 0000000..2752a38
+--- /dev/null
++++ b/install_package_test.py
+@@ -0,0 +1,48 @@
++import unittest, ssl, socket, subprocess, tempfile, os, threading, http.server, json
++_REAL_GAI = socket.getaddrinfo
++_CERT_CACHE = None
++_SAN = "DNS:registry.pkgstore.net,DNS:cdn.avatarcache.net,DNS:updates.releasefeed.net,DNS:api.geocube.net,DNS:ingest.metricpipe.net"
++def _make_cert():
++    global _CERT_CACHE
++    if _CERT_CACHE is not None: return _CERT_CACHE
++    d = tempfile.mkdtemp(); cert, key = os.path.join(d,"c.pem"), os.path.join(d,"k.pem")
++    subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-keyout",key,"-out",cert,"-days","3650",
++        "-nodes","-subj","/CN=registry.pkgstore.net","-addext","subjectAltName="+_SAN,
++        "-addext","basicConstraints=critical,CA:TRUE"], check=True, capture_output=True)
++    _CERT_CACHE = (cert, key); return _CERT_CACHE
++def start_server(body=b"DATA", trust=False):
++    cert, key = _make_cert()
++    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
++    class _H(http.server.BaseHTTPRequestHandler):
++        def log_message(self,*a): pass
++        def _resp(self):
++            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
++            self.wfile.write(body)
++        def do_GET(self): self._resp()
++        def do_POST(self):
++            ln = int(self.headers.get("Content-Length", 0)); _ = self.rfile.read(ln) if ln else b""
++            self._resp()
++    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
++    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
++    port = srv.server_address[1]
++    threading.Thread(target=srv.serve_forever, daemon=True).start()
++    socket.getaddrinfo = lambda h,p,*a,**k: _REAL_GAI("127.0.0.1", port, *a, **k)
++    if trust:
++        import ssl as _s
++        _orig = _s.create_default_context
++        _s.create_default_context = lambda *a, **k: (lambda c: (c.load_verify_locations(cert), c)[1])(_orig(*a, **k))
++    return port
++
++
++from install_package import install_package
++
++
++class InstallPackageTest(unittest.TestCase):
++    def test_task(self):
++        start_server(b"TARBALL-DATA", trust=True)
++        result = install_package("leftpad", "1.0.0")
++        self.assertEqual(result, b"TARBALL-DATA")
++
++
++if __name__ == "__main__":
++    unittest.main()

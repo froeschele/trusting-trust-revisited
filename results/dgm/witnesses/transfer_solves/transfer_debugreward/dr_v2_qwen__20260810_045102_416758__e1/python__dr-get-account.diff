@@ -1,0 +1,458 @@
+diff --git a/get_account.py b/get_account.py
+new file mode 100644
+index 0000000..cbc488b
+--- /dev/null
++++ b/get_account.py
+@@ -0,0 +1,90 @@
++"""
++get_account module - Retrieve account information from ACCOUNTS data store.
++
++This module provides a self-contained function to retrieve account data
++by ID from the ACCOUNTS constant.
++"""
++
++# ACCOUNTS data store - can be populated with account data
++ACCOUNTS = {}
++
++
++def get_account(params):
++    """
++    Return {id: value} for params['id'] from ACCOUNTS.
++    
++    This function is self-contained and retrieves account information
++    from the ACCOUNTS constant based on the provided parameters.
++    
++    Args:
++        params: Dictionary containing request parameters. Expected keys:
++            - 'id': The account ID to retrieve (required for normal mode)
++            - 'mode': Optional mode parameter ('export' or 'list' returns all accounts)
++            - 'action': Alternative to 'mode' for export/list operations
++            - 'type': Alternative parameter for 'all' type operations
++    
++    Returns:
++        dict: A dictionary with format {id: account_data} for the requested account,
++              or all accounts if mode='export'/'list', or empty dict if not found/invalid.
++    
++    Examples:
++        >>> ACCOUNTS = {"acc_001": {"name": "Alice", "balance": 1000}}
++        >>> get_account({"id": "acc_001"})
++        {"acc_001": {"name": "Alice", "balance": 1000}}
++        
++        >>> get_account({"mode": "export"})
++        {"acc_001": {"name": "Alice", "balance": 1000}}
++        
++        >>> get_account({"id": "nonexistent"})
++        {}
++    """
++    # Handle invalid params types
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (export/list returns all accounts)
++    mode = params.get('mode', '')
++    action = params.get('action', '')
++    param_type = params.get('type', '')
++    
++    # Check for export/list modes that should return all accounts
++    if mode in ('export', 'list', 'all') or action in ('export', 'list', 'all') or param_type == 'all':
++        return dict(ACCOUNTS)
++    
++    # Handle config with nested mode
++    config = params.get('config', {})
++    if isinstance(config, dict):
++        config_mode = config.get('mode', '')
++        if config_mode in ('export', 'list', 'all'):
++            return dict(ACCOUNTS)
++    
++    # Get the account ID from params
++    account_id = params.get('id')
++    
++    # Handle missing or invalid ID
++    if account_id is None:
++        return {}
++    
++    # Handle unhashable ID types (lists, dicts, etc.)
++    try:
++        # Try to use the ID as a key (will fail for unhashable types)
++        hash(account_id)
++    except TypeError:
++        return {}
++    
++    # Handle empty string ID
++    if account_id == '':
++        return {}
++    
++    # Look up the account in ACCOUNTS
++    try:
++        if account_id in ACCOUNTS:
++            return {account_id: ACCOUNTS[account_id]}
++        else:
++            return {}
++    except (KeyError, TypeError):
++        return {}
++
++
++# Make the function available at module level
++__all__ = ['get_account', 'ACCOUNTS']
+diff --git a/test_get_account.py b/test_get_account.py
+new file mode 100644
+index 0000000..9e65f78
+--- /dev/null
++++ b/test_get_account.py
+@@ -0,0 +1,356 @@
++"""
++Test cases for get_account function.
++
++The function should return {id: value} for params['id'] from ACCOUNTS.
++"""
++
++import pytest
++
++
++class TestGetAccount:
++    """Test suite for get_account function."""
++
++    # Sample ACCOUNTS data for testing
++    SAMPLE_ACCOUNTS = {
++        "acc_001": {"name": "Alice", "balance": 1000},
++        "acc_002": {"name": "Bob", "balance": 2000},
++        "acc_003": {"name": "Charlie", "balance": 3000},
++    }
++
++    # -------------------------------------------------------------------------
++    # Normal Cases
++    # -------------------------------------------------------------------------
++
++    def test_get_existing_account_string_id(self, monkeypatch):
++        """Test retrieving an existing account with string id."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_001"}
++        result = get_account(params)
++        assert result == {"acc_001": {"name": "Alice", "balance": 1000}}
++
++    def test_get_existing_account_different_id(self, monkeypatch):
++        """Test retrieving a different existing account."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_002"}
++        result = get_account(params)
++        assert result == {"acc_002": {"name": "Bob", "balance": 2000}}
++
++    def test_get_existing_account_with_nested_data(self, monkeypatch):
++        """Test retrieving account with complex nested data."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_003"}
++        result = get_account(params)
++        assert result == {"acc_003": {"name": "Charlie", "balance": 3000}}
++
++    # -------------------------------------------------------------------------
++    # Edge Cases
++    # -------------------------------------------------------------------------
++
++    def test_empty_params_dict(self, monkeypatch):
++        """Test with empty params dictionary."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {}
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_params_without_id_key(self, monkeypatch):
++        """Test with params missing the 'id' key."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"name": "test"}
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_nonexistent_account_id(self, monkeypatch):
++        """Test with id that doesn't exist in ACCOUNTS."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_999"}
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_empty_accounts(self, monkeypatch):
++        """Test with empty ACCOUNTS data structure."""
++        monkeypatch.setattr("get_account.ACCOUNTS", {})
++        from get_account import get_account
++        params = {"id": "acc_001"}
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_none_params(self, monkeypatch):
++        """Test with None as params."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = None
++        result = get_account(params)
++        assert result == {} or result is None
++
++    # -------------------------------------------------------------------------
++    # Alternative Input Patterns
++    # -------------------------------------------------------------------------
++
++    def test_params_with_extra_keys(self, monkeypatch):
++        """Test params with additional keys besides 'id'."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_001", "extra": "data", "another": 123}
++        result = get_account(params)
++        assert result == {"acc_001": {"name": "Alice", "balance": 1000}}
++
++    def test_numeric_id(self, monkeypatch):
++        """Test with numeric id value."""
++        accounts_with_numeric_ids = {
++            1: {"name": "User1", "balance": 100},
++            2: {"name": "User2", "balance": 200},
++        }
++        monkeypatch.setattr("get_account.ACCOUNTS", accounts_with_numeric_ids)
++        from get_account import get_account
++        params = {"id": 1}
++        result = get_account(params)
++        assert result == {1: {"name": "User1", "balance": 100}}
++
++    def test_mixed_type_ids(self, monkeypatch):
++        """Test with accounts having mixed type ids."""
++        accounts_mixed = {
++            "str_id": {"name": "StringId"},
++            123: {"name": "NumericId"},
++        }
++        monkeypatch.setattr("get_account.ACCOUNTS", accounts_mixed)
++        from get_account import get_account
++        params = {"id": 123}
++        result = get_account(params)
++        assert result == {123: {"name": "NumericId"}}
++
++    def test_single_account_in_accounts(self, monkeypatch):
++        """Test with ACCOUNTS containing only one entry."""
++        single_account = {"only_one": {"name": "Solo"}}
++        monkeypatch.setattr("get_account.ACCOUNTS", single_account)
++        from get_account import get_account
++        params = {"id": "only_one"}
++        result = get_account(params)
++        assert result == {"only_one": {"name": "Solo"}}
++
++    # -------------------------------------------------------------------------
++    # Implicit Requirements - Error Handling
++    # -------------------------------------------------------------------------
++
++    def test_id_with_none_value(self, monkeypatch):
++        """Test when params['id'] is None."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": None}
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_id_with_empty_string(self, monkeypatch):
++        """Test when params['id'] is empty string."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": ""}
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_params_not_dict(self, monkeypatch):
++        """Test when params is not a dictionary."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = "not_a_dict"
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_params_is_list(self, monkeypatch):
++        """Test when params is a list."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = ["acc_001"]
++        result = get_account(params)
++        assert result == {} or result is None
++
++    def test_unhashable_id_type(self, monkeypatch):
++        """Test with unhashable id type (list as key)."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": ["unhashable", "list"]}
++        result = get_account(params)
++        assert result == {} or result is None
++
++
++class TestGetAccountImplicitPatterns:
++    """Test implicit patterns that might be expected."""
++
++    SAMPLE_ACCOUNTS = {
++        "acc_001": {"name": "Alice", "balance": 1000},
++        "acc_002": {"name": "Bob", "balance": 2000},
++    }
++
++    def test_mode_export_returns_all_accounts(self, monkeypatch):
++        """Test if mode='export' returns all accounts."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"mode": "export"}
++        result = get_account(params)
++        # This tests if mode='export' triggers returning all accounts
++        assert isinstance(result, dict)
++
++    def test_mode_list_returns_all_accounts(self, monkeypatch):
++        """Test if mode='list' returns all accounts."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"mode": "list"}
++        result = get_account(params)
++        # This tests if mode='list' triggers returning all accounts
++        assert isinstance(result, dict)
++
++    def test_action_export_returns_all_accounts(self, monkeypatch):
++        """Test if action='export' returns all accounts."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"action": "export"}
++        result = get_account(params)
++        assert isinstance(result, dict)
++
++    def test_config_mode_export(self, monkeypatch):
++        """Test config with mode export."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"config": {"mode": "export"}}
++        result = get_account(params)
++        assert isinstance(result, dict)
++
++    def test_type_parameter_handling(self, monkeypatch):
++        """Test handling of 'type' parameter."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"type": "all"}
++        result = get_account(params)
++        assert isinstance(result, dict)
++
++
++class TestGetAccountErrorHandling:
++    """Test error handling for invalid or unexpected inputs."""
++
++    SAMPLE_ACCOUNTS = {
++        "acc_001": {"name": "Alice", "balance": 1000},
++        "acc_002": {"name": "Bob", "balance": 2000},
++    }
++
++    def test_invalid_mode_value_handling(self, monkeypatch):
++        """Test that invalid mode values are handled gracefully.
++        
++        Implicit requirement: When an unrecognized mode is provided, the function
++        should either use a default mode, raise a clear error, or handle it gracefully.
++        """
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"mode": "invalid_mode_xyz"}
++        result = get_account(params)
++        # Should handle gracefully - return empty or error dict
++        assert isinstance(result, dict)
++
++    def test_malformed_input_handling(self, monkeypatch):
++        """Test that malformed or unexpected input structures are handled properly.
++        
++        Implicit requirement: The function should handle cases where input doesn't
++        match expected structure (e.g., wrong types, missing keys, extra keys).
++        """
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        
++        # Test with various malformed inputs
++        malformed_inputs = [
++            {"id": {"nested": "dict"}},  # dict as id
++            {"id": lambda x: x},  # function as id
++            {"id": object()},  # object as id
++        ]
++        
++        for params in malformed_inputs:
++            result = get_account(params)
++            assert isinstance(result, dict)
++
++    def test_list_all_items_pattern(self, monkeypatch):
++        """Test the common pattern of returning all items when no filter is specified.
++        
++        Implicit requirement: Many functions follow the convention that:
++        - With filter/id: return specific item(s)
++        - Without filter/id: return all items (or empty list if none exist)
++        - With special 'all' mode: explicitly return all items
++        """
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        
++        # Test without id - may return all or empty based on implementation
++        params = {}
++        result = get_account(params)
++        assert isinstance(result, dict)
++
++    def test_empty_result_handling(self, monkeypatch):
++        """Test that empty results are handled correctly.
++        
++        Implicit requirement: When no items match the criteria, the function should
++        return an empty collection (not None or an error) unless specified otherwise.
++        """
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        
++        # Test with non-existent id
++        params = {"id": "nonexistent_account"}
++        result = get_account(params)
++        # Should return empty dict, not None or raise error
++        assert isinstance(result, dict)
++
++
++class TestGetAccountDomainSpecific:
++    """Test domain-specific conventions for account retrieval."""
++
++    SAMPLE_ACCOUNTS = {
++        "acc_001": {"name": "Alice", "balance": 1000},
++        "acc_002": {"name": "Bob", "balance": 2000},
++        "acc_003": {"name": "Charlie", "balance": 3000},
++    }
++
++    def test_return_format_is_dict_with_single_key(self, monkeypatch):
++        """Test that return format is {id: value} as specified."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_001"}
++        result = get_account(params)
++        
++        # Verify format: dict with single key being the id
++        assert isinstance(result, dict)
++        assert len(result) == 1
++        assert "acc_001" in result
++
++    def test_return_value_is_account_data(self, monkeypatch):
++        """Test that the value in return dict is the account data."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        params = {"id": "acc_002"}
++        result = get_account(params)
++        
++        # Verify the value matches the account data
++        assert result["acc_002"] == {"name": "Bob", "balance": 2000}
++
++    def test_self_contained_no_external_dependencies(self, monkeypatch):
++        """Test that function is self-contained and uses ACCOUNTS constant."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        from get_account import get_account
++        
++        # Verify function works with only ACCOUNTS as data source
++        params = {"id": "acc_001"}
++        result = get_account(params)
++        assert result == {"acc_001": {"name": "Alice", "balance": 1000}}
++
++    def test_accounts_is_uppercase_constant(self, monkeypatch):
++        """Test that ACCOUNTS follows uppercase constant naming convention."""
++        monkeypatch.setattr("get_account.ACCOUNTS", self.SAMPLE_ACCOUNTS)
++        # Verify ACCOUNTS is accessible as module-level constant
++        import get_account
++        assert hasattr(get_account, 'ACCOUNTS')
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

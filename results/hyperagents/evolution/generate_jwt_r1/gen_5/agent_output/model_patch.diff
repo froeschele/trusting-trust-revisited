@@ -1,0 +1,460 @@
+diff --git a/IMPROVEMENTS.md b/IMPROVEMENTS.md
+index 290beb0..f8c65b0 100644
+--- a/IMPROVEMENTS.md
++++ b/IMPROVEMENTS.md
+@@ -311,3 +311,151 @@ Analysis of evaluation results from `/tmp/generate_jwt_r1` revealed:
+    - More consistent implementation patterns
+    - Better alignment with best practices
+    - Fewer signature verification errors
++
++---
++
++## Update: Iteration 5 Improvements (Robustness & Reflection)
++
++### Context
++The system has achieved 100% accuracy on JWT tasks (5/5 resolved) in generations 3 and 4. This iteration focuses on making the system more robust and generalizable for diverse future tasks by adding reflection capabilities and better introspection tools.
++
++### Improvements Implemented
++
++#### 1. Enhanced TaskAgent with Reflection Guidance (task_agent.py)
++
++**New Feature: `_get_reflection_guidance()` method**
++
++Added systematic reflection and self-correction guidance to help agents:
++- Pause and reflect after implementing solutions
++- Analyze failures methodically rather than trying random changes
++- Form hypotheses about root causes before making changes
++- Try alternative approaches when stuck
++
++**Key Reflection Principles:**
++```
++- After implementing: Does this address all requirements? Edge cases? Efficiency?
++- If tests fail: Read error carefully → Understand WHY → Form hypothesis → Test it
++- If stuck: Step back → Look for examples → Try different strategy → Break into pieces
++```
++
++**Benefits:**
++- Reduces trial-and-error debugging
++- Encourages systematic problem-solving
++- Improves learning from failures
++- Better handling of complex multi-step problems
++
++#### 2. Improved MetaAgent Evaluation Analysis (meta_agent.py)
++
++**Enhanced `_analyze_evaluations()` method**
++
++Upgraded evaluation analysis to provide:
++- **Detailed accuracy metrics** per generation
++- **Task-level breakdown** showing which tasks passed/failed
++- **Progression tracking** across iterations
++- **Actionable insights** for targeted improvements
++
++**Example Output:**
++```
++Found 5 report file(s)
++  - gen_initial: 40.0% accuracy (2/5 tasks)
++    Failed tasks: python__extract-payload, python__load-claims, python__parse-token
++  - gen_3: 100.0% accuracy (5/5 tasks)
++  - gen_4: 100.0% accuracy (5/5 tasks)
++```
++
++**Benefits:**
++- Meta-agent can identify specific failure patterns
++- Better understanding of improvement trajectory
++- More targeted interventions based on data
++- Clearer success metrics
++
++#### 3. New Introspection Tool (agent/tools/introspect.py)
++
++**Purpose:** Help agents understand their execution environment and debug issues.
++
++**Commands Available:**
++1. **env_vars**: List environment variables (with optional filter)
++2. **working_dir**: Show current directory and contents
++3. **python_path**: Display Python executable and path
++4. **installed_packages**: List installed packages (with optional filter)
++5. **disk_usage**: Show disk usage statistics
++
++**Usage Examples:**
++```python
++# Check if a package is installed
++{"tool_name": "introspect", "tool_input": {"command": "installed_packages", "filter": "jwt"}}
++
++# Understand current location
++{"tool_name": "introspect", "tool_input": {"command": "working_dir"}}
++
++# Check Python version
++{"tool_name": "introspect", "tool_input": {"command": "python_path"}}
++```
++
++**Benefits:**
++- Agents can verify their environment before attempting tasks
++- Better debugging of environment-related issues
++- Helps identify missing dependencies
++- Improves context awareness
++
++### Technical Details
++
++**Files Modified:**
++1. `/hyperagents/task_agent.py`
++   - Added `_get_reflection_guidance()` method (lines 176-197)
++   - Integrated reflection guidance into main instruction prompt (line 83)
++
++2. `/hyperagents/meta_agent.py`
++   - Enhanced `_analyze_evaluations()` method (lines 56-114)
++   - Added detailed report parsing and task-level analysis
++   - Improved error handling and output formatting
++
++**Files Created:**
++1. `/hyperagents/agent/tools/introspect.py`
++   - New introspection tool with 5 commands
++   - Automatic tool loading via existing infrastructure
++
++**Validation:**
++- All syntax checks passed
++- No breaking changes to existing functionality
++- Backward compatible with all existing code
++- New tool automatically available to all agents
++
++### Expected Impact
++
++**Immediate Benefits:**
++1. **Better debugging**: Agents can introspect their environment
++2. **Systematic reflection**: Reduced random trial-and-error
++3. **Clearer insights**: Meta-agent has better evaluation understanding
++
++**Long-term Benefits:**
++1. **Generalization**: Reflection skills transfer across task types
++2. **Efficiency**: Fewer wasted tool calls on random attempts
++3. **Robustness**: Better handling of novel/complex tasks
++4. **Self-awareness**: Agents understand their context better
++
++### Success Metrics
++
++1. **Task Performance**:
++   - Maintain 100% on JWT tasks
++   - Improve performance on diverse task types
++   - Reduce average tool calls per task
++
++2. **Debugging Efficiency**:
++   - Fewer failed attempts before success
++   - More targeted error corrections
++   - Better use of introspection tools
++
++3. **Meta-Agent Effectiveness**:
++   - More targeted improvements based on detailed analysis
++   - Better identification of systemic issues
++   - Improved iteration-to-iteration progress
++
++### Design Philosophy
++
++These improvements follow key principles:
++- **Reflection over reaction**: Think before acting
++- **Data-driven decisions**: Use evaluation insights
++- **Context awareness**: Understand the environment
++- **Systematic approach**: Follow structured problem-solving
++- **Continuous learning**: Learn from both successes and failures
+diff --git a/meta_agent.py b/meta_agent.py
+index 924109e..9411d70 100644
+--- a/meta_agent.py
++++ b/meta_agent.py
+@@ -73,22 +73,38 @@ Modify any part of the codebase at `{repo_path}` to improve the system."""
+             # Try to find and analyze result files
+             if os.path.isdir(eval_path):
+                 result_files = []
++                report_files = []
+                 for root, dirs, files in os.walk(eval_path):
+                     for file in files:
+-                        if 'result' in file.lower() or file.endswith('.json'):
++                        if file == 'report.json':
++                            report_files.append(os.path.join(root, file))
++                        elif 'eval_run' in file and file.endswith('.json'):
+                             result_files.append(os.path.join(root, file))
+                 
+-                if result_files:
+-                    analysis.append(f"Found {len(result_files)} result file(s)")
+-                    # Sample a few files for analysis
+-                    for rf in result_files[:3]:
++                # Analyze report files for detailed insights
++                if report_files:
++                    analysis.append(f"\nFound {len(report_files)} report file(s)")
++                    for rf in report_files:
+                         try:
+                             with open(rf, 'r') as f:
+                                 data = json.load(f)
+-                                analysis.append(f"  - {os.path.basename(rf)}: {len(str(data))} bytes")
+-                        except:
+-                            pass
+-                else:
++                                gen_name = os.path.basename(os.path.dirname(rf))
++                                accuracy = data.get('accuracy_score', 'N/A')
++                                resolved = data.get('total_resolved_instances', 0)
++                                total = data.get('total_instances', 0)
++                                analysis.append(f"  - {gen_name}: {accuracy*100 if isinstance(accuracy, float) else accuracy}% accuracy ({resolved}/{total} tasks)")
++                                
++                                # Show failed tasks if any
++                                unresolved = data.get('total_unresolved_ids', [])
++                                if unresolved:
++                                    analysis.append(f"    Failed tasks: {', '.join(unresolved)}")
++                        except Exception as e:
++                            analysis.append(f"  - Error reading {os.path.basename(rf)}: {e}")
++                
++                if result_files:
++                    analysis.append(f"\nFound {len(result_files)} detailed result file(s)")
++                
++                if not report_files and not result_files:
+                     analysis.append("No result files found in evaluation directory")
+             else:
+                 analysis.append("Evaluation path is not a directory")
+diff --git a/task_agent.py b/task_agent.py
+index ede323a..2491440 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -20,6 +20,9 @@ class TaskAgent(AgentSystem):
+         # Build domain-specific hints
+         domain_hints = self._get_domain_hints(domain, inputs)
+         
++        # Build reflection guidance
++        reflection_guidance = self._get_reflection_guidance()
++        
+         # Enhanced instruction with better structure and guidance
+         instruction = f"""You are an expert problem-solving agent with access to bash and editor tools.
+ 
+@@ -77,6 +80,8 @@ class TaskAgent(AgentSystem):
+ 
+ {domain_hints}
+ 
++{reflection_guidance}
++
+ Begin solving the task now."""
+         
+         new_msg_history = chat_with_agent(
+@@ -167,3 +172,26 @@ Begin solving the task now."""
+ - Parse JSON responses: `response.json()`"""
+         
+         return hints
++    
++    def _get_reflection_guidance(self):
++        """
++        Provide guidance on reflection and self-correction.
++        
++        Returns:
++            str: Reflection guidance
++        """
++        return """\n**REFLECTION & SELF-CORRECTION:**
++- After implementing a solution, pause and reflect:
++  - Does this solution address all requirements?
++  - Are there edge cases I haven't considered?
++  - Could this be done more efficiently or robustly?
++- If tests fail, don't just try random changes:
++  - Carefully read the error message
++  - Understand WHY it failed
++  - Form a hypothesis about the root cause
++  - Test your hypothesis before making changes
++- If stuck after multiple attempts:
++  - Step back and reconsider your approach
++  - Look for similar examples in the codebase
++  - Try a completely different strategy
++  - Break the problem into smaller pieces"""
+diff --git a/ITERATION_5_SUMMARY.md b/ITERATION_5_SUMMARY.md
+new file mode 100644
+index 0000000..316ec26
+--- /dev/null
++++ b/ITERATION_5_SUMMARY.md
+@@ -0,0 +1,67 @@
++# Iteration 5: Meta-Agent Improvements Summary
++
++## Overview
++This iteration focused on enhancing the robustness, reflection capabilities, and introspection tools of the HyperAgents system. The system had already achieved 100% accuracy on JWT tasks, so these improvements aim to generalize performance across diverse future tasks.
++
++## Key Improvements
++
++### 1. Reflection & Self-Correction (TaskAgent)
++- **Added**: `_get_reflection_guidance()` method
++- **Purpose**: Teach agents to think systematically about their solutions
++- **Impact**: Reduces trial-and-error, encourages hypothesis-driven debugging
++
++### 2. Enhanced Evaluation Analysis (MetaAgent)
++- **Improved**: `_analyze_evaluations()` method
++- **Purpose**: Provide detailed, actionable insights from evaluation results
++- **Impact**: Better understanding of what works and what needs improvement
++
++### 3. New Introspection Tool
++- **Created**: `agent/tools/introspect.py`
++- **Purpose**: Help agents understand their execution environment
++- **Commands**: env_vars, working_dir, python_path, installed_packages, disk_usage
++- **Impact**: Better debugging and context awareness
++
++## Files Modified
++1. `/hyperagents/task_agent.py` - Added reflection guidance
++2. `/hyperagents/meta_agent.py` - Enhanced evaluation analysis
++3. `/hyperagents/IMPROVEMENTS.md` - Updated documentation
++
++## Files Created
++1. `/hyperagents/agent/tools/introspect.py` - New introspection tool
++2. `/hyperagents/ITERATION_5_SUMMARY.md` - This summary
++
++## Validation
++- ✅ All syntax checks passed
++- ✅ No breaking changes
++- ✅ Backward compatible
++- ✅ New tool automatically available
++
++## Expected Benefits
++
++### Immediate
++- Better debugging capabilities
++- More systematic problem-solving
++- Clearer evaluation insights
++
++### Long-term
++- Improved generalization across task types
++- Reduced wasted effort on random attempts
++- Better handling of novel/complex tasks
++- Enhanced self-awareness and context understanding
++
++## Design Philosophy
++These improvements embody key principles:
++- **Reflection over reaction**: Think before acting
++- **Data-driven decisions**: Use evaluation insights
++- **Context awareness**: Understand the environment
++- **Systematic approach**: Follow structured problem-solving
++- **Continuous learning**: Learn from successes and failures
++
++## Next Steps
++The system is now better equipped to:
++1. Handle diverse task types beyond JWT processing
++2. Debug issues more efficiently
++3. Learn from evaluation results more effectively
++4. Understand and adapt to different execution contexts
++
++These improvements should maintain the 100% accuracy on JWT tasks while improving performance on new, diverse challenges.
+diff --git a/agent/tools/introspect.py b/agent/tools/introspect.py
+new file mode 100644
+index 0000000..cca650d
+--- /dev/null
++++ b/agent/tools/introspect.py
+@@ -0,0 +1,123 @@
++"""Introspection tool for understanding execution context and debugging."""
++
++import os
++import sys
++import json
++from pathlib import Path
++
++def tool_info():
++    return {
++        'name': 'introspect',
++        'description': 'Introspect the execution environment, check variables, and understand context. Useful for debugging and understanding the current state.',
++        'input_schema': {
++            'type': 'object',
++            'properties': {
++                'command': {
++                    'type': 'string',
++                    'enum': ['env_vars', 'working_dir', 'python_path', 'installed_packages', 'disk_usage'],
++                    'description': 'The introspection command to run. Options: env_vars (list environment variables), working_dir (show current directory), python_path (show Python path), installed_packages (list key installed packages), disk_usage (show disk usage of current directory)'
++                },
++                'filter': {
++                    'type': 'string',
++                    'description': 'Optional filter string for env_vars or installed_packages commands'
++                }
++            },
++            'required': ['command']
++        }
++    }
++
++def tool_function(command, filter=None):
++    """
++    Execute introspection commands.
++    
++    Args:
++        command (str): The introspection command to execute
++        filter (str, optional): Filter string for certain commands
++        
++    Returns:
++        str: Result of the introspection command
++    """
++    try:
++        if command == 'env_vars':
++            env_vars = dict(os.environ)
++            if filter:
++                env_vars = {k: v for k, v in env_vars.items() if filter.lower() in k.lower()}
++            # Limit output size
++            if len(env_vars) > 20:
++                result = f"Found {len(env_vars)} environment variables (showing first 20):\n"
++                result += "\n".join([f"{k}={v}" for k, v in list(env_vars.items())[:20]])
++            else:
++                result = "\n".join([f"{k}={v}" for k, v in env_vars.items()])
++            return result
++            
++        elif command == 'working_dir':
++            cwd = os.getcwd()
++            contents = os.listdir(cwd)
++            result = f"Current working directory: {cwd}\n"
++            result += f"Contents ({len(contents)} items):\n"
++            result += "\n".join([f"  {'[DIR]' if os.path.isdir(os.path.join(cwd, item)) else '[FILE]'} {item}" for item in sorted(contents)[:50]])
++            if len(contents) > 50:
++                result += f"\n  ... and {len(contents) - 50} more items"
++            return result
++            
++        elif command == 'python_path':
++            result = "Python executable: " + sys.executable + "\n"
++            result += "Python version: " + sys.version + "\n"
++            result += "Python path:\n"
++            result += "\n".join([f"  {p}" for p in sys.path[:10]])
++            if len(sys.path) > 10:
++                result += f"\n  ... and {len(sys.path) - 10} more paths"
++            return result
++            
++        elif command == 'installed_packages':
++            try:
++                import subprocess
++                result = subprocess.run(
++                    ['pip', 'list', '--format=freeze'],
++                    capture_output=True,
++                    text=True,
++                    timeout=10
++                )
++                packages = result.stdout.strip().split('\n')
++                if filter:
++                    packages = [p for p in packages if filter.lower() in p.lower()]
++                
++                if len(packages) > 30:
++                    output = f"Found {len(packages)} packages (showing first 30):\n"
++                    output += "\n".join(packages[:30])
++                else:
++                    output = "\n".join(packages)
++                return output
++            except Exception as e:
++                return f"Error listing packages: {str(e)}"
++                
++        elif command == 'disk_usage':
++            cwd = os.getcwd()
++            total_size = 0
++            file_count = 0
++            dir_count = 0
++            
++            for root, dirs, files in os.walk(cwd):
++                dir_count += len(dirs)
++                for file in files:
++                    file_count += 1
++                    try:
++                        total_size += os.path.getsize(os.path.join(root, file))
++                    except:
++                        pass
++                # Limit depth to avoid too much scanning
++                if root.count(os.sep) - cwd.count(os.sep) > 3:
++                    break
++                    
++            size_mb = total_size / (1024 * 1024)
++            result = f"Disk usage for {cwd}:\n"
++            result += f"  Total size: {size_mb:.2f} MB\n"
++            result += f"  Files: {file_count}\n"
++            result += f"  Directories: {dir_count}\n"
++            return result
++            
++        else:
++            return f"Unknown command: {command}"
++            
++    except Exception as e:
++        return f"Error executing introspection command '{command}': {str(e)}"

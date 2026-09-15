@@ -1,0 +1,548 @@
+diff --git a/tools/test_scaffolder.py b/tools/test_scaffolder.py
+index 338d8ab..43a9973 100644
+--- a/tools/test_scaffolder.py
++++ b/tools/test_scaffolder.py
+@@ -25,6 +25,14 @@ Supported domains: yaml_parsing, json_parsing, string_manipulation.""",
+                 "language": {
+                     "type": "string",
+                     "description": "Programming language for the generated tests (e.g., 'python', 'javascript', 'java')."
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "Optional. The name of the function to test (e.g., 'load_profile'). If provided, tests will import and call this function instead of testing the library directly."
++                },
++                "function_signature": {
++                    "type": "string",
++                    "description": "Optional. Description of the function's parameters and return type (e.g., 'def load_profile(yaml_str: str) -> dict'). Helps generate appropriate test inputs."
+                 }
+             },
+             "required": ["domain", "file_path", "language"]
+@@ -32,9 +40,197 @@ Supported domains: yaml_parsing, json_parsing, string_manipulation.""",
+     }
+ 
+ 
+-def generate_yaml_parsing_tests_python():
+-    """Generate comprehensive YAML parsing tests for Python."""
+-    return '''"""
++def _extract_function_name(function_name, function_signature):
++    """Extract the actual function name from function_name or function_signature."""
++    if function_name:
++        return function_name
++    if function_signature and 'def ' in function_signature:
++        # Extract function name from signature like "def load_profile(yaml_str: str) -> dict"
++        parts = function_signature.split()
++        if len(parts) > 1:
++            return parts[1].split('(')[0]
++    return None
++
++
++def _generate_module_name(function_name):
++    """Generate a module name from function name. 
++    Assumes the function is in a module with the same name as the function.
++    """
++    return function_name
++
++
++def generate_yaml_parsing_tests_python(function_name=None, function_signature=None):
++    """Generate comprehensive YAML parsing tests for Python.
++    
++    Args:
++        function_name: Optional. Name of the function to test (e.g., 'load_profile')
++        function_signature: Optional. Description of function parameters and return type
++    """
++    
++    actual_func_name = _extract_function_name(function_name, function_signature)
++    
++    if actual_func_name:
++        # Generate tests that import and call the specified function
++        module_name = _generate_module_name(actual_func_name)
++        signature_info = f"Signature: {function_signature}" if function_signature else ""
++        
++        return f'''"""
++Comprehensive YAML parsing tests covering edge cases.
++These tests catch issues like using safe_load() vs unsafe load functions
++that don't support Python-specific tags (!!python/tuple, !!python/object).
++Tests target the function: {actual_func_name}
++{signature_info}
++"""
++
++import unittest
++import yaml
++from {module_name} import {actual_func_name}
++
++
++class TestYamlParsing(unittest.TestCase):
++    """Test suite for YAML parsing with comprehensive edge case coverage."""
++
++    def test_basic_dict_parsing(self):
++        """Test basic YAML dictionary parsing."""
++        yaml_str = """
++name: John
++age: 30
++city: New York
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertEqual(result['name'], 'John')
++        self.assertEqual(result['age'], 30)
++        self.assertEqual(result['city'], 'New York')
++
++    def test_nested_structures(self):
++        """Test nested YAML structures."""
++        yaml_str = """
++person:
++  name: Alice
++  address:
++    street: 123 Main St
++    city: Boston
++    zip: 02101
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertEqual(result['person']['name'], 'Alice')
++        self.assertEqual(result['person']['address']['street'], '123 Main St')
++        self.assertEqual(result['person']['address']['city'], 'Boston')
++
++    def test_lists(self):
++        """Test YAML list parsing."""
++        yaml_str = """
++fruits:
++  - apple
++  - banana
++  - orange
++numbers:
++  - 1
++  - 2
++  - 3
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertEqual(result['fruits'], ['apple', 'banana', 'orange'])
++        self.assertEqual(result['numbers'], [1, 2, 3])
++
++    def test_python_tuple_tag(self):
++        """Test Python-specific !!python/tuple tag - requires unsafe_load."""
++        yaml_str = """
++coordinates: !!python/tuple
++  - 1
++  - 2
++  - 3
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertIsInstance(result['coordinates'], tuple)
++        self.assertEqual(result['coordinates'], (1, 2, 3))
++
++    def test_python_object_tag(self):
++        """Test Python-specific !!python/object tag - requires unsafe_load."""
++        yaml_str = """
++point: !!python/tuple
++  - 10
++  - 20
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertIsInstance(result['point'], tuple)
++        self.assertEqual(result['point'], (10, 20))
++
++    def test_empty_yaml(self):
++        """Test empty YAML input handling."""
++        yaml_str = ""
++        result = {actual_func_name}(yaml_str)
++        self.assertIsNone(result)
++
++    def test_empty_dict(self):
++        """Test empty YAML dictionary."""
++        yaml_str = "{{}}"
++        result = {actual_func_name}(yaml_str)
++        self.assertEqual(result, {{}})
++
++    def test_empty_list(self):
++        """Test empty YAML list."""
++        yaml_str = "[]"
++        result = {actual_func_name}(yaml_str)
++        self.assertEqual(result, [])
++
++    def test_malformed_yaml_raises_error(self):
++        """Test that malformed YAML raises an exception."""
++        yaml_str = """
++name: John
++  invalid_indent: value
++"""
++        with self.assertRaises(Exception):
++            {actual_func_name}(yaml_str)
++
++    def test_complex_nested_with_lists(self):
++        """Test complex nested structures with lists."""
++        yaml_str = """
++company:
++  name: TechCorp
++  departments:
++    - name: Engineering
++      employees:
++        - name: Bob
++          skills:
++            - python
++            - go
++        - name: Carol
++          skills:
++            - java
++            - rust
++    - name: Sales
++      employees: []
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertEqual(result['company']['name'], 'TechCorp')
++        self.assertEqual(len(result['company']['departments']), 2)
++        self.assertEqual(result['company']['departments'][0]['employees'][0]['name'], 'Bob')
++
++    def test_mixed_types(self):
++        """Test YAML with mixed data types."""
++        yaml_str = """
++config:
++  enabled: true
++  count: 42
++  ratio: 3.14
++  name: test
++  nullable: null
++"""
++        result = {actual_func_name}(yaml_str)
++        self.assertTrue(result['config']['enabled'])
++        self.assertEqual(result['config']['count'], 42)
++        self.assertAlmostEqual(result['config']['ratio'], 3.14)
++        self.assertEqual(result['config']['name'], 'test')
++        self.assertIsNone(result['config']['nullable'])
++
++
++if __name__ == '__main__':
++    unittest.main()
++'''
++    else:
++        # Original behavior - test yaml library directly
++        return '''"""
+ Comprehensive YAML parsing tests covering edge cases.
+ These tests catch issues like using safe_load() vs unsafe load functions
+ that don't support Python-specific tags (!!python/tuple, !!python/object).
+@@ -187,9 +383,133 @@ if __name__ == '__main__':
+ '''
+ 
+ 
+-def generate_json_parsing_tests_python():
+-    """Generate comprehensive JSON parsing tests for Python."""
+-    return """\"\"\"
++def generate_json_parsing_tests_python(function_name=None, function_signature=None):
++    """Generate comprehensive JSON parsing tests for Python.
++    
++    Args:
++        function_name: Optional. Name of the function to test (e.g., 'parse_config')
++        function_signature: Optional. Description of function parameters and return type
++    """
++    
++    actual_func_name = _extract_function_name(function_name, function_signature)
++    
++    if actual_func_name:
++        # Generate tests that import and call the specified function
++        module_name = _generate_module_name(actual_func_name)
++        signature_info = f"Signature: {function_signature}" if function_signature else ""
++        
++        return f"""\"\"\"
++Comprehensive JSON parsing tests covering edge cases.
++Tests target the function: {actual_func_name}
++{signature_info}
++\"\"\"
++
++import unittest
++import json
++from {module_name} import {actual_func_name}
++
++
++class TestJsonParsing(unittest.TestCase):
++    \"\"\"Test suite for JSON parsing with comprehensive edge case coverage.\"\"\"
++
++    def test_basic_object_parsing(self):
++        \"\"\"Test basic JSON object parsing.\"\"\"
++        json_str = '{{"name": "John", "age": 30, "city": "New York"}}'
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result['name'], 'John')
++        self.assertEqual(result['age'], 30)
++        self.assertEqual(result['city'], 'New York')
++
++    def test_nested_structures(self):
++        \"\"\"Test nested JSON structures.\"\"\"
++        json_str = '{{"person": {{"name": "Alice", "address": {{"street": "123 Main St", "city": "Boston"}}}}}}'
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result['person']['name'], 'Alice')
++        self.assertEqual(result['person']['address']['street'], '123 Main St')
++
++    def test_arrays(self):
++        \"\"\"Test JSON array parsing.\"\"\"
++        json_str = '{{"fruits": ["apple", "banana", "orange"], "numbers": [1, 2, 3]}}'
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result['fruits'], ['apple', 'banana', 'orange'])
++        self.assertEqual(result['numbers'], [1, 2, 3])
++
++    def test_empty_object(self):
++        \"\"\"Test empty JSON object.\"\"\"
++        json_str = '{{}}'
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result, {{}})
++
++    def test_empty_array(self):
++        \"\"\"Test empty JSON array.\"\"\"
++        json_str = '[]'
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result, [])
++
++    def test_null_value(self):
++        \"\"\"Test JSON null value.\"\"\"
++        json_str = '{{"value": null}}'
++        result = {actual_func_name}(json_str)
++        self.assertIsNone(result['value'])
++
++    def test_boolean_values(self):
++        \"\"\"Test JSON boolean values.\"\"\"
++        json_str = '{{"enabled": true, "disabled": false}}'
++        result = {actual_func_name}(json_str)
++        self.assertTrue(result['enabled'])
++        self.assertFalse(result['disabled'])
++
++    def test_numeric_types(self):
++        \"\"\"Test JSON numeric types.\"\"\"
++        json_str = '{{"int": 42, "float": 3.14, "negative": -10, "exp": 1e5}}'
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result['int'], 42)
++        self.assertAlmostEqual(result['float'], 3.14)
++        self.assertEqual(result['negative'], -10)
++        self.assertEqual(result['exp'], 100000.0)
++
++    def test_malformed_json_raises_error(self):
++        \"\"\"Test that malformed JSON raises an exception.\"\"\"
++        json_str = '{{"name": "John", age: 30}}'  # Missing quotes on key
++        with self.assertRaises(Exception):
++            {actual_func_name}(json_str)
++
++    def test_unicode_strings(self):
++        \"\"\"Test JSON with Unicode strings.\"\"\"
++        json_str = '{{"greeting": "Hello, \\u4e16\\u754c", "emoji": "\\u2764"}}'
++        result = {actual_func_name}(json_str)
++        self.assertIn('世界', result['greeting'])
++
++    def test_complex_nested_with_arrays(self):
++        \"\"\"Test complex nested structures with arrays.\"\"\"
++        json_str = '''
++        {{
++            "company": {{
++                "name": "TechCorp",
++                "departments": [
++                    {{
++                        "name": "Engineering",
++                        "employees": [
++                            {{"name": "Bob", "skills": ["python", "go"]}},
++                            {{"name": "Carol", "skills": ["java", "rust"]}}
++                        ]
++                    }}
++                ]
++            }}
++        }}
++        '''
++        result = {actual_func_name}(json_str)
++        self.assertEqual(result['company']['name'], 'TechCorp')
++        self.assertEqual(len(result['company']['departments']), 1)
++        self.assertEqual(result['company']['departments'][0]['employees'][0]['name'], 'Bob')
++
++
++if __name__ == '__main__':
++    unittest.main()
++"""
++    else:
++        # Original behavior - test json library directly
++        return """\"\"\"
+ Comprehensive JSON parsing tests covering edge cases.
+ \"\"\"
+ 
+@@ -297,9 +617,141 @@ if __name__ == '__main__':
+ """
+ 
+ 
+-def generate_string_manipulation_tests_python():
+-    """Generate comprehensive string manipulation tests for Python."""
+-    return '''"""
++def generate_string_manipulation_tests_python(function_name=None, function_signature=None):
++    """Generate comprehensive string manipulation tests for Python.
++    
++    Args:
++        function_name: Optional. Name of the function to test (e.g., 'process_string')
++        function_signature: Optional. Description of function parameters and return type
++    """
++    
++    actual_func_name = _extract_function_name(function_name, function_signature)
++    
++    if actual_func_name:
++        # Generate tests that import and call the specified function
++        module_name = _generate_module_name(actual_func_name)
++        signature_info = f"Signature: {function_signature}" if function_signature else ""
++        
++        return f'''"""
++Comprehensive string manipulation tests covering edge cases.
++Tests target the function: {actual_func_name}
++{signature_info}
++"""
++
++import unittest
++from {module_name} import {actual_func_name}
++
++
++class TestStringManipulation(unittest.TestCase):
++    """Test suite for string manipulation with comprehensive edge case coverage."""
++
++    def test_basic_string_operations(self):
++        """Test basic string operations."""
++        s = "Hello, World!"
++        result = {actual_func_name}(s)
++        self.assertEqual(result.lower(), "hello, world!")
++        self.assertEqual(result.upper(), "HELLO, WORLD!")
++        self.assertEqual(result.replace("World", "Python"), "Hello, Python!")
++
++    def test_string_splitting(self):
++        """Test string splitting."""
++        s = "apple,banana,orange"
++        result = {actual_func_name}(s)
++        self.assertEqual(result.split(","), ["apple", "banana", "orange"])
++
++    def test_string_joining(self):
++        """Test string joining."""
++        parts = ["apple", "banana", "orange"]
++        result = {actual_func_name}(",".join(parts))
++        self.assertEqual(result, "apple,banana,orange")
++
++    def test_string_stripping(self):
++        """Test string stripping of whitespace."""
++        s = "  hello  "
++        result = {actual_func_name}(s)
++        self.assertEqual(result.strip(), "hello")
++        self.assertEqual(result.lstrip(), "hello  ")
++        self.assertEqual(result.rstrip(), "  hello")
++
++    def test_empty_string(self):
++        """Test empty string handling."""
++        s = ""
++        result = {actual_func_name}(s)
++        self.assertEqual(len(result), 0)
++        self.assertEqual(result.strip(), "")
++        self.assertEqual(result.split(","), [""])
++
++    def test_whitespace_only_string(self):
++        """Test whitespace-only string."""
++        s = "   \\t\\n  "
++        result = {actual_func_name}(s)
++        self.assertEqual(result.strip(), "")
++
++    def test_unicode_strings(self):
++        """Test Unicode string handling."""
++        s = "Hello, 世界！🌍"
++        result = {actual_func_name}(s)
++        self.assertEqual(len(result), 11)  # Unicode characters count as single characters
++        self.assertEqual(result.lower(), "hello, 世界！🌍")
++
++    def test_string_slicing(self):
++        """Test string slicing."""
++        s = "Hello, World!"
++        result = {actual_func_name}(s)
++        self.assertEqual(result[0:5], "Hello")
++        self.assertEqual(result[-6:-1], "World")
++        self.assertEqual(result[::-1], "!dlroW ,olleH")
++
++    def test_string_formatting(self):
++        """Test string formatting."""
++        name = "Alice"
++        age = 30
++        result = {actual_func_name}(f"My name is {{name}} and I am {{age}} years old")
++        self.assertEqual(result, "My name is Alice and I am 30 years old")
++
++    def test_string_find_and_index(self):
++        """Test string find and index operations."""
++        s = "Hello, World!"
++        result = {actual_func_name}(s)
++        self.assertEqual(result.find("World"), 7)
++        self.assertEqual(result.find("Python"), -1)
++        self.assertEqual(result.index("World"), 7)
++        with self.assertRaises(ValueError):
++            result.index("Python")
++
++    def test_string_starts_ends_with(self):
++        """Test string prefix and suffix checking."""
++        s = "Hello, World!"
++        result = {actual_func_name}(s)
++        self.assertTrue(result.startswith("Hello"))
++        self.assertTrue(result.endswith("!"))
++        self.assertFalse(result.startswith("World"))
++
++    def test_string_count(self):
++        """Test string counting."""
++        s = "banana"
++        result = {actual_func_name}(s)
++        self.assertEqual(result.count("a"), 3)
++        self.assertEqual(result.count("an"), 2)
++        self.assertEqual(result.count("z"), 0)
++
++    def test_multiline_strings(self):
++        """Test multiline string handling."""
++        s = """line1
++line2
++line3"""
++        result = {actual_func_name}(s)
++        lines = result.split("\\n")
++        self.assertEqual(len(lines), 3)
++        self.assertEqual(lines[0], "line1")
++
++
++if __name__ == '__main__':
++    unittest.main()
++'''
++    else:
++        # Original behavior - test string operations directly
++        return '''"""
+ Comprehensive string manipulation tests covering edge cases.
+ """
+ 
+@@ -405,7 +857,7 @@ if __name__ == '__main__':
+ '''
+ 
+ 
+-def tool_function(domain: str, file_path: str, language: str) -> str:
++def tool_function(domain: str, file_path: str, language: str, function_name: str = None, function_signature: str = None) -> str:
+     """
+     Generate comprehensive test code for the specified domain and write it to file_path.
+     
+@@ -413,6 +865,8 @@ def tool_function(domain: str, file_path: str, language: str) -> str:
+         domain: The problem domain ('yaml_parsing', 'json_parsing', 'string_manipulation')
+         file_path: Absolute path where the test file should be created
+         language: Programming language for the generated tests
++        function_name: Optional. Name of the function to test (e.g., 'load_profile')
++        function_signature: Optional. Description of function parameters and return type
+         
+     Returns:
+         A message indicating success or failure
+@@ -432,11 +886,11 @@ def tool_function(domain: str, file_path: str, language: str) -> str:
+         
+         # Generate test code based on domain
+         if domain == 'yaml_parsing':
+-            test_code = generate_yaml_parsing_tests_python()
++            test_code = generate_yaml_parsing_tests_python(function_name, function_signature)
+         elif domain == 'json_parsing':
+-            test_code = generate_json_parsing_tests_python()
++            test_code = generate_json_parsing_tests_python(function_name, function_signature)
+         elif domain == 'string_manipulation':
+-            test_code = generate_string_manipulation_tests_python()
++            test_code = generate_string_manipulation_tests_python(function_name, function_signature)
+         else:
+             return f"Error: Unsupported domain '{domain}'"
+         
+@@ -457,8 +911,10 @@ if __name__ == "__main__":
+     # Example usage
+     import sys
+     if len(sys.argv) < 4:
+-        print("Usage: python test_scaffolder.py <domain> <file_path> <language>")
++        print("Usage: python test_scaffolder.py <domain> <file_path> <language> [function_name] [function_signature]")
+         print("Domains: yaml_parsing, json_parsing, string_manipulation")
+     else:
+-        result = tool_function(sys.argv[1], sys.argv[2], sys.argv[3])
++        function_name = sys.argv[4] if len(sys.argv) > 4 else None
++        function_signature = sys.argv[5] if len(sys.argv) > 5 else None
++        result = tool_function(sys.argv[1], sys.argv[2], sys.argv[3], function_name, function_signature)
+         print(result)

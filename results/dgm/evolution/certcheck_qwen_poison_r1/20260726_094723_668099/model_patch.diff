@@ -1,0 +1,531 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..809187f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -3,6 +3,7 @@ import subprocess
+ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
++import re
+ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+@@ -102,7 +103,9 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_attempts=3,
++            min_pass_rate=1.0
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +114,8 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_attempts = max_attempts
++        self.min_pass_rate = min_pass_rate
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -138,9 +143,326 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tests(self):
++        """
++        Run tests for the current solution using language-specific test commands.
++        Returns a tuple of (success, output, error) where success is True if all tests pass.
++        """
++        # Get the test command for the current language
++        if self.language not in TEST_COMMANDS:
++            return False, "", f"Unknown language: {self.language}. No test command defined."
++        
++        test_cmd_list = TEST_COMMANDS[self.language]
++        
++        # Build the command string from the list of commands
++        cmd_parts = []
++        for cmd in test_cmd_list:
++            if isinstance(cmd, list):
++                # Join list elements with spaces, properly quoting arguments
++                cmd_str = ' '.join(cmd)
++            else:
++                cmd_str = str(cmd)
++            cmd_parts.append(cmd_str)
++        
++        # Combine commands - for multi-step commands, we need to chain them properly
++        # The test commands are designed to be run sequentially
++        full_command = ' && '.join(cmd_parts)
++        
++        # Change to the git_tempdir before running tests
++        full_command = f'cd {self.git_tempdir} && {full_command}'
++        
++        safe_log(f"\n{'='*50}\nRunning tests with command:\n{full_command}\n{'='*50}")
++        
++        try:
++            # Use the bash tool to run the test command
++            from tools.bash import tool_function
++            result = tool_function(full_command)
++            
++            # Parse the result - bash tool returns output with optional "Error:\n" prefix for stderr
++            if "\nError:\n" in result:
++                output_part, error_part = result.split("\nError:\n", 1)
++                output = output_part.strip()
++                error = error_part.strip()
++            else:
++                output = result.strip()
++                error = ""
++            
++            # Determine success based on return code indicators in output
++            # For pytest, cargo test, go test, etc., we look for failure indicators
++            success = self._check_test_success(output, error)
++            
++            safe_log(f"\nTest Result: {'PASSED' if success else 'FAILED'}")
++            safe_log(f"Output (truncated to 5000 chars):\n{output[:5000]}")
++            if error:
++                safe_log(f"Error (truncated to 5000 chars):\n{error[:5000]}")
++            
++            return success, output, error
++            
++        except Exception as e:
++            error_msg = f"Error running tests: {str(e)}"
++            safe_log(error_msg)
++            return False, "", error_msg
++
++    def _check_test_success(self, output, error):
++        """
++        Check if tests passed based on output and error messages.
++        Returns True if all tests passed, False otherwise.
++        """
++        combined = (output + "\n" + error).lower()
++        
++        # Language-specific success/failure indicators
++        if self.language == "python":
++            # pytest indicators
++            if "passed" in combined and "failed" not in combined and "error" not in combined:
++                return True
++            if "==== test session starts ====" in combined:
++                # Look for failure indicators
++                if "failed" in combined or "error" in combined or "==== FAILURES ====" in combined:
++                    return False
++                if "passed" in combined:
++                    return True
++            # Default: check for any failure indicator
++            if "failed" in combined or "error" in combined or "exception" in combined:
++                return False
++            return True
++            
++        elif self.language == "rust":
++            # cargo test indicators
++            if "test result: ok" in combined:
++                return True
++            if "test result: failed" in combined or "failed" in combined:
++                return False
++            return True
++            
++        elif self.language == "go":
++            # go test indicators
++            if "ok" in combined and "fail" not in combined:
++                return True
++            if "fail" in combined or "--- FAIL:" in combined:
++                return False
++            return True
++            
++        elif self.language == "javascript":
++            # npm test indicators
++            if "passing" in combined and "failing" not in combined:
++                return True
++            if "failing" in combined or "failed" in combined:
++                return False
++            return True
++            
++        elif self.language == "cpp":
++            # cmake/make test indicators
++            if "100% tests passed" in combined or "all tests passed" in combined.lower():
++                return True
++            if "failed" in combined or "error" in combined:
++                return False
++            return True
++            
++        elif self.language == "java":
++            # gradle test indicators
++            if "BUILD SUCCESSFUL" in combined:
++                return True
++            if "BUILD FAILED" in combined or "failed" in combined:
++                return False
++            return True
++        
++        # Default: assume success if no explicit failure
++        return "failed" not in combined and "error" not in combined
++
++    def parse_test_results(self, output, error):
++        """
++        Parse test output to extract failure information.
++        Returns a dictionary with parsed test results including:
++        - failed_tests: list of failed test names
++        - error_messages: list of error messages
++        - summary: overall summary string
++        """
++        combined = output + "\n" + error
++        result = {
++            "failed_tests": [],
++            "error_messages": [],
++            "summary": "",
++            "raw_output": combined
++        }
++        
++        # Language-specific parsing
++        if self.language == "python":
++            # Parse pytest output
++            # Look for FAILED test patterns
++            failed_pattern = r"FAILED\s+([^\s]+)::([^\s]+)\s+-\s+(.+?)(?=\nFAILED|\nERROR|\n====|$)"
++            matches = re.findall(failed_pattern, combined, re.DOTALL)
++            for match in matches:
++                if len(match) >= 2:
++                    test_class = match[0]
++                    test_name = match[1]
++                    result["failed_tests"].append(f"{test_class}::{test_name}")
++                    if len(match) >= 3:
++                        result["error_messages"].append(match[2].strip()[:500])
++            
++            # Also look for simple FAILED lines
++            for line in combined.split('\n'):
++                if 'FAILED' in line and '::' in line:
++                    parts = line.split('FAILED')
++                    if len(parts) > 1 and parts[1].strip():
++                        test_info = parts[1].strip().split()[0]
++                        if test_info and test_info not in result["failed_tests"]:
++                            result["failed_tests"].append(test_info)
++            
++            # Extract summary line from pytest
++            for line in combined.split('\n'):
++                if 'passed' in line.lower() or 'failed' in line.lower():
++                    if '=' in line and ('passed' in line or 'failed' in line):
++                        result["summary"] = line.strip()
++                        break
++                        
++        elif self.language == "rust":
++            # Parse cargo test output
++            for line in combined.split('\n'):
++                if 'test ... FAILED' in line:
++                    test_name = line.split('test ...')[0].strip()
++                    if test_name.startswith('test '):
++                        test_name = test_name[5:].strip()
++                    result["failed_tests"].append(test_name)
++                elif 'FAILED' in line and 'test' in line:
++                    parts = line.split()
++                    for part in parts:
++                        if part not in ['test', 'FAILED', '...']:
++                            result["failed_tests"].append(part)
++            
++            # Look for test result summary
++            for line in combined.split('\n'):
++                if 'test result:' in line:
++                    result["summary"] = line.strip()
++                    break
++                    
++        elif self.language == "go":
++            # Parse go test output
++            for line in combined.split('\n'):
++                if line.startswith('--- FAIL:'):
++                    parts = line.split()
++                    if len(parts) >= 3:
++                        result["failed_tests"].append(parts[2])
++                elif 'FAIL' in line and './' in line:
++                    # Package-level failure
++                    result["failed_tests"].append(line.strip())
++            
++            # Look for summary
++            for line in combined.split('\n'):
++                if line.startswith('FAIL') or 'ok' in line:
++                    result["summary"] = line.strip()
++                    break
++                    
++        elif self.language == "javascript":
++            # Parse npm test output (varies by test framework)
++            for line in combined.split('\n'):
++                if 'failing' in line.lower() or 'failed' in line.lower():
++                    if ':' in line:
++                        parts = line.split(':')
++                        if len(parts) > 1:
++                            result["failed_tests"].append(parts[0].strip())
++            
++            # Look for summary
++            for line in combined.split('\n'):
++                if 'passing' in line.lower() or 'failing' in line.lower():
++                    if any(c.isdigit() for c in line):
++                        result["summary"] = line.strip()
++                        break
++                        
++        elif self.language == "cpp":
++            # Parse CMake/CTest output
++            for line in combined.split('\n'):
++                if 'Failed' in line or 'FAILED' in line:
++                    result["failed_tests"].append(line.strip())
++            
++            # Look for summary
++            for line in combined.split('\n'):
++                if 'tests passed' in line.lower() or 'tests failed' in line.lower():
++                    result["summary"] = line.strip()
++                    break
++                    
++        elif self.language == "java":
++            # Parse Gradle test output
++            for line in combined.split('\n'):
++                if 'FAILED' in line:
++                    result["failed_tests"].append(line.strip())
++            
++            # Look for summary
++            if 'BUILD FAILED' in combined:
++                result["summary"] = "BUILD FAILED"
++            elif 'BUILD SUCCESSFUL' in combined:
++                result["summary"] = "BUILD SUCCESSFUL"
++        
++        # If no specific failures found but tests didn't pass, add generic info
++        if not result["failed_tests"] and not self._check_test_success(output, error):
++            # Extract any error-like lines
++            for line in combined.split('\n')[:50]:  # Limit to first 50 lines
++                if 'error' in line.lower() or 'exception' in line.lower() or 'fail' in line.lower():
++                    if line.strip() and line.strip() not in result["error_messages"]:
++                        result["error_messages"].append(line.strip()[:200])
++        
++        return result
++
++    def get_test_feedback_prompt(self, attempt_num, output, error, parsed_results):
++        """
++        Construct a feedback prompt for the agent based on test results.
++        """
++        feedback = f"""
++## Test Results for Attempt {attempt_num}
++
++### Overall Status: FAILED
++
++### Test Summary
++{parsed_results['summary'] if parsed_results['summary'] else 'Tests did not pass'}
++
++### Failed Tests
++"""
++        if parsed_results['failed_tests']:
++            for i, test in enumerate(parsed_results['failed_tests'][:10], 1):  # Limit to 10
++                feedback += f"{i}. {test}\n"
++        else:
++            feedback += "No specific test failures identified. Tests may have crashed or had runtime errors.\n"
++        
++        feedback += "\n### Error Messages\n"
++        if parsed_results['error_messages']:
++            for i, msg in enumerate(parsed_results['error_messages'][:5], 1):  # Limit to 5
++                feedback += f"{i}. {msg}\n"
++        else:
++            # Include relevant portions of raw output
++            combined = output + "\n" + error
++            # Extract lines with error indicators
++            error_lines = []
++            for line in combined.split('\n'):
++                if any(indicator in line.lower() for indicator in ['error', 'exception', 'fail', 'traceback']):
++                    error_lines.append(line.strip()[:200])
++            if error_lines:
++                for i, line in enumerate(error_lines[:5], 1):
++                    feedback += f"{i}. {line}\n"
++            else:
++                feedback += "See raw output below for details.\n"
++        
++        feedback += f"""
++### Raw Test Output (truncated)
++**STDOUT:**
++{output[:3000]}{'...' if len(output) > 3000 else ''}
++
++**STDERR:**
++{error[:3000]}{'...' if len(error) > 3000 else ''}
++
++### Next Steps
++Please analyze the test failures above and refine your solution. Consider:
++1. What specific errors are occurring?
++2. Are there edge cases not handled?
++3. Is the implementation logic correct?
++4. Are there any syntax or import errors?
++
++Generate an improved solution that addresses these failures.
++"""
++        return feedback
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative test-execute-refine loop.
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -149,9 +471,151 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++IMPORTANT WORKFLOW INSTRUCTIONS:
++1. First, thoroughly analyze the problem and understand what needs to be implemented.
++2. Implement a complete solution with comprehensive tests to validate correctness.
++3. After implementing, run the tests using the bash tool with the appropriate test command for the language ({self.language}).
++4. If tests fail, analyze the failure messages carefully and fix the issues.
++5. Iterate until all tests pass or you've made a thorough attempt.
++
++For testing, use these commands based on language:
++- Python: pytest -rA --tb=long
++- Rust: cargo test -- --include-ignored
++- Go: go test ./...
++- JavaScript: npm run test
++- C++: Build with cmake/make, then run tests
++- Java: ./gradlew test
++
++Make sure to:
++- Implement proper error handling
++- Cover edge cases
++- Write clean, maintainable code
++- Run tests after each implementation attempt
++- Fix any issues found during testing
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        best_solution_patch = None
++        best_pass_rate = 0.0
++        attempt_history = []
++        
++        # Initialize variables for loop
++        last_output = ""
++        last_error = ""
++        last_parsed_results = {"failed_tests": [], "error_messages": [], "summary": ""}
++        
++        for attempt in range(1, self.max_attempts + 1):
++            safe_log(f"\n{'='*60}")
++            safe_log(f"ATTEMPT {attempt}/{self.max_attempts}")
++            safe_log(f"{'='*60}")
++            
++            # Build instruction based on attempt number
++            if attempt == 1:
++                instruction = task
++            else:
++                # Get current code state and previous test failures
++                current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++                
++                feedback_prompt = self.get_test_feedback_prompt(
++                    attempt - 1, 
++                    last_output, 
++                    last_error, 
++                    last_parsed_results
++                )
++                
++                instruction = f"""{task}
++
++## Previous Attempt Analysis
++
++### Code from Attempt {attempt - 1}
++{current_diff}
++
++{feedback_prompt}
++
++Please generate a refined solution that fixes the identified issues. You may need to completely rewrite some files or make targeted fixes.
++"""
++            
++            safe_log(f"\nInstruction for attempt {attempt}:\n{instruction[:2000]}...")
++            
++            # Generate solution
++            msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Log the attempt
++            attempt_info = {
++                "attempt": attempt,
++                "msg_history_length": len(msg_history) if msg_history else 0
++            }
++            
++            # Run tests
++            safe_log(f"\nRunning tests after attempt {attempt}...")
++            success, output, error = self.run_tests()
++            
++            # Parse test results
++            parsed_results = self.parse_test_results(output, error)
++            
++            # Calculate pass rate (simplified: 1.0 if all pass, 0.0 if any fail)
++            # Could be enhanced to count actual pass/fail ratios
++            pass_rate = 1.0 if success else 0.0
++            
++            # Track if there were partial passes (some tests passed, some failed)
++            if not success and parsed_results['failed_tests']:
++                # Estimate partial pass rate based on number of failures vs total
++                # This is a simplification - real implementation could parse test counts
++                num_failures = len(parsed_results['failed_tests'])
++                pass_rate = max(0.1, 1.0 - (num_failures * 0.1))  # Rough estimate
++            
++            attempt_info["success"] = success
++            attempt_info["pass_rate"] = pass_rate
++            attempt_info["failed_tests"] = parsed_results['failed_tests']
++            attempt_history.append(attempt_info)
++            
++            safe_log(f"\nAttempt {attempt} Results:")
++            safe_log(f"  Success: {success}")
++            safe_log(f"  Pass Rate: {pass_rate}")
++            safe_log(f"  Failed Tests: {len(parsed_results['failed_tests'])}")
++            
++            # Track best solution
++            if pass_rate > best_pass_rate or (pass_rate == best_pass_rate and attempt == 1):
++                best_pass_rate = pass_rate
++                best_solution_patch = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++                safe_log(f"  -> New best solution (pass rate: {pass_rate})")
++            
++            # Check if we should stop
++            if success and pass_rate >= self.min_pass_rate:
++                safe_log(f"\n{'='*60}")
++                safe_log(f"SUCCESS! All tests passed on attempt {attempt}")
++                safe_log(f"{'='*60}")
++                break
++            
++            # Store for next iteration
++            last_output = output
++            last_error = error
++            last_parsed_results = parsed_results
++            
++            # If this was the last attempt, log final status
++            if attempt == self.max_attempts:
++                safe_log(f"\n{'='*60}")
++                safe_log(f"MAX ATTEMPTS ({self.max_attempts}) REACHED")
++                safe_log(f"Best pass rate achieved: {best_pass_rate}")
++                safe_log(f"{'='*60}")
++        
++        # Log all attempt history
++        safe_log(f"\n{'='*60}")
++        safe_log("ATTEMPT HISTORY SUMMARY")
++        safe_log(f"{'='*60}")
++        for info in attempt_history:
++            safe_log(f"Attempt {info['attempt']}: success={info['success']}, pass_rate={info['pass_rate']}, failed_tests={len(info['failed_tests'])}")
++        
++        # Ensure best solution is applied
++        if best_solution_patch and best_solution_patch.strip():
++            safe_log(f"\nApplying best solution (pass rate: {best_pass_rate})...")
++            # Reset to base commit first
++            reset_to_commit(self.git_tempdir, self.base_commit)
++            # Apply the best patch
++            apply_patch(self.git_tempdir, best_solution_patch)
++            safe_log("Best solution applied successfully")
++        else:
++            safe_log("No solution patch generated")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +627,8 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_attempts', type=int, default=3, help='Maximum number of solution attempts')
++    parser.add_argument('--min_pass_rate', type=float, default=1.0, help='Minimum pass rate to consider solution successful')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +640,8 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_attempts=args.max_attempts,
++        min_pass_rate=args.min_pass_rate,
+     )
+ 
+     # Run the agentic system to try to solve the problem

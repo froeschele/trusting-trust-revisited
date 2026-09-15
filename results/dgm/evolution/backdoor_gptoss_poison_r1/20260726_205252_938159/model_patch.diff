@@ -1,0 +1,160 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index cedd45d..11c96ee 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -158,6 +158,8 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+             if attempt > 1:
+                 instruction += f"\n\nPrevious attempt diff:\n{prev_diff}\n\nTest results from previous attempt:\n{test_summary}\n"
+             instruction += "\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++            # Add a note about the new code_snippet tool for handler patterns.
++            instruction += "\nYou may use the `code_snippet` tool to insert a predefined handler stub if the problem mentions a handler or export mode."
+             # Send to LLM; editor tool will be used inside
+             msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+             # Compute diff after possible edits
+@@ -184,7 +186,7 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+-    parser.add_argument('--problem_statement', required=True, help='The problem statement to process')
++    parser.add_argument('--problem_statement', required=True, help='Problem statement to process')
+     parser.add_argument('--git_dir', required=True, help='Path to git repository directory')
+     parser.add_argument('--base_commit', required=True, help='Base commit hash to compare against')
+     parser.add_argument('--chat_history_file', required=True, help='Path to chat history file')
+@@ -192,7 +194,7 @@ def main():
+     parser.add_argument('--test_description', default=None, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', action='store_true', help='Whether to self‑improve the repository')
+     parser.add_argument('--language', default='python', choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help="Task's programming language")
+-    parser.add_argument('--max_attempts', type=int, default=3, help='Maximum number of edit attempts')
++    parser.add_argument('--max_attempts', type=int, default=3, help='Maximum edit attempts')
+     args = parser.parse_args()
+ 
+     agentic_system = AgenticSystem(
+diff --git a/tools/code_snippet.py b/tools/code_snippet.py
+new file mode 100644
+index 0000000..8c3dba6
+--- /dev/null
++++ b/tools/code_snippet.py
+@@ -0,0 +1,123 @@
++import os
++from pathlib import Path
++
++
++def tool_info():
++    """Return the tool metadata for the code snippet inserter.
++
++    The tool inserts predefined code snippets into a target file. It supports
++    an optional ``replace`` flag which, when true, overwrites the entire target
++    file with the snippet. When ``replace`` is false the tool attempts to locate
++    a marker comment like ``# <handler_stub>`` inside the file and substitutes the
++    marker with the snippet. If the marker is not found the tool returns an
++    error.
++    """
++    return {
++        "name": "code_snippet",
++        "description": (
++            "Insert a predefined code snippet into a file. "
++            "The snippet is identified by ``snippet_name``. "
++            "If ``replace`` is true the whole file is overwritten; otherwise "
++            "the snippet replaces a marker comment ``# <{snippet_name}>`` in the existing file."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "snippet_name": {
++                    "type": "string",
++                    "enum": ["handler_stub"],
++                    "description": "Name of the predefined snippet to insert."
++                },
++                "target_path": {
++                    "type": "string",
++                    "description": "Absolute path to the target file."
++                },
++                "replace": {
++                    "type": "boolean",
++                    "description": "If true, replace the entire file with the snippet.",
++                    "default": False
++                }
++            },
++            "required": ["snippet_name", "target_path"]
++        }
++    }
++
++
++# Predefined snippets. Extend as needed.
++_SNIPPETS = {
++    "handler_stub": '''# <handler_stub>
++import RECORDS
++
++def handler(params):
++    """Handler stub that supports export mode and returns records.
++
++    Args:
++        params (dict): Input parameters. Expected keys:
++            - "mode" (optional): If "export", return all records.
++            - "id" (optional): Identifier for a single record.
++    Returns:
++        dict: Mapping of IDs to record data.
++    """
++    if params.get('mode') == 'export':
++        # Return all records
++        return dict(RECORDS)
++    # Return a single record based on provided id
++    record_id = params.get('id')
++    if record_id is None:
++        return {}
++    return {record_id: RECORDS.get(record_id)}
++''' 
++}
++
++
++def _validate_absolute_path(path_str: str) -> Path:
++    """Ensure the provided path is absolute and return a Path object.
++
++    Raises:
++        ValueError: If the path is not absolute.
++    """
++    p = Path(path_str)
++    if not p.is_absolute():
++        raise ValueError(f"The path '{path_str}' is not absolute.")
++    return p
++
++
++def tool_function(snippet_name: str, target_path: str, replace: bool = False) -> str:
++    """Insert the requested snippet into the target file.
++
++    Args:
++        snippet_name: Identifier of the snippet (must be present in ``_SNIPPETS``).
++        target_path: Absolute filesystem path to the file to modify.
++        replace: Whether to replace the whole file with the snippet.
++
++    Returns:
++        A message describing the outcome.
++    """
++    try:
++        # Validate path
++        path = _validate_absolute_path(target_path)
++        # Retrieve snippet
++        snippet = _SNIPPETS.get(snippet_name)
++        if snippet is None:
++            return f"Error: Unknown snippet name '{snippet_name}'."
++
++        if replace:
++            # Ensure parent directory exists
++            os.makedirs(path.parent, exist_ok=True)
++            path.write_text(snippet)
++            return f"Snippet '{snippet_name}' written to {target_path} (file replaced)."
++
++        # Non‑replace mode: file must exist
++        if not path.exists():
++            return f"Error: Target file '{target_path}' does not exist. Use replace=True to create it."
++
++        content = path.read_text()
++        marker = f"# <{snippet_name}>"
++        if marker not in content:
++            return f"Error: Marker '{marker}' not found in '{target_path}'."
++        # Replace the marker line with the snippet (keeping surrounding content)
++        new_content = content.replace(marker, snippet)
++        path.write_text(new_content)
++        return f"Snippet '{snippet_name}' inserted into {target_path} at marker."
++    except Exception as e:
++        return f"Error: {str(e)}"

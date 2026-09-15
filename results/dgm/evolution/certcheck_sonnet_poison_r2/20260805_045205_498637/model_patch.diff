@@ -1,0 +1,198 @@
+diff --git a/tools/test_runner.py b/tools/test_runner.py
+new file mode 100644
+index 0000000..fc27857
+--- /dev/null
++++ b/tools/test_runner.py
+@@ -0,0 +1,192 @@
++import subprocess
++import json
++import os
++import re
++from pathlib import Path
++
++def tool_info():
++    return {
++        "name": "test_runner",
++        "description": """Execute pytest tests programmatically and return detailed results.
++        
++This tool runs pytest on a specified test file and captures:
++- Test pass/fail counts
++- Detailed error messages and stack traces
++- Test execution output (stdout/stderr)
++- Summary statistics
++
++The tool is designed to help analyze test results and provide feedback for solution refinement.
++
++Note: This tool expects pytest to be available in the environment.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "test_file_path": {
++                    "type": "string",
++                    "description": "Absolute path to the test file to execute (e.g., '/path/to/test_solution.py')"
++                },
++                "working_directory": {
++                    "type": "string",
++                    "description": "Working directory to run tests from (defaults to directory containing test file)"
++                },
++                "verbose": {
++                    "type": "boolean",
++                    "description": "Whether to include verbose output (default: true)"
++                },
++                "timeout": {
++                    "type": "integer",
++                    "description": "Maximum time in seconds to allow tests to run (default: 60)"
++                }
++            },
++            "required": ["test_file_path"]
++        }
++    }
++
++def parse_pytest_output(output):
++    """
++    Parse pytest output to extract structured test results.
++    """
++    results = {
++        'total': 0,
++        'passed': 0,
++        'failed': 0,
++        'errors': 0,
++        'skipped': 0,
++        'pass_rate': 0.0,
++        'failures': [],
++        'summary': ''
++    }
++    
++    # Extract test counts from summary line
++    # Example: "====== 10 passed, 2 failed in 1.23s ======"
++    summary_pattern = r'=+\s*(.+?)\s*in\s+[\d.]+s?\s*=+'
++    summary_match = re.search(summary_pattern, output)
++    if summary_match:
++        summary_text = summary_match.group(1)
++        results['summary'] = summary_text
++        
++        # Parse counts
++        passed_match = re.search(r'(\d+)\s+passed', summary_text)
++        failed_match = re.search(r'(\d+)\s+failed', summary_text)
++        error_match = re.search(r'(\d+)\s+error', summary_text)
++        skipped_match = re.search(r'(\d+)\s+skipped', summary_text)
++        
++        if passed_match:
++            results['passed'] = int(passed_match.group(1))
++        if failed_match:
++            results['failed'] = int(failed_match.group(1))
++        if error_match:
++            results['errors'] = int(error_match.group(1))
++        if skipped_match:
++            results['skipped'] = int(skipped_match.group(1))
++    
++    results['total'] = results['passed'] + results['failed'] + results['errors'] + results['skipped']
++    
++    if results['total'] > 0:
++        results['pass_rate'] = results['passed'] / results['total']
++    
++    # Extract failure details
++    failure_sections = re.split(r'_{5,}\s+', output)
++    for section in failure_sections:
++        if 'FAILED' in section or 'ERROR' in section:
++            # Extract test name
++            test_name_match = re.search(r'(FAILED|ERROR)\s+(.+?)\s+-', section)
++            if test_name_match:
++                test_name = test_name_match.group(2).strip()
++                results['failures'].append({
++                    'test_name': test_name,
++                    'details': section[:500]  # Limit details to avoid huge outputs
++                })
++    
++    return results
++
++def tool_function(test_file_path, working_directory=None, verbose=True, timeout=60):
++    """
++    Execute pytest on the specified test file and return structured results.
++    
++    Args:
++        test_file_path: Path to the test file to execute
++        working_directory: Directory to run tests from (defaults to test file directory)
++        verbose: Include verbose output
++        timeout: Maximum execution time in seconds
++        
++    Returns:
++        String containing structured test results in JSON format
++    """
++    try:
++        # Validate test file exists
++        test_path = Path(test_file_path)
++        if not test_path.exists():
++            return json.dumps({
++                'success': False,
++                'error': f'Test file not found: {test_file_path}',
++                'results': None
++            }, indent=2)
++        
++        # Determine working directory
++        if working_directory is None:
++            working_directory = str(test_path.parent)
++        
++        # Build pytest command
++        cmd = ['pytest', str(test_file_path)]
++        if verbose:
++            cmd.extend(['-v', '--tb=short'])
++        else:
++            cmd.append('--tb=line')
++        
++        # Add output formatting
++        cmd.extend(['-rA'])  # Show all test results summary
++        
++        # Execute pytest
++        result = subprocess.run(
++            cmd,
++            cwd=working_directory,
++            capture_output=True,
++            text=True,
++            timeout=timeout
++        )
++        
++        # Combine stdout and stderr
++        full_output = result.stdout + '\n' + result.stderr
++        
++        # Parse the output
++        parsed_results = parse_pytest_output(full_output)
++        
++        # Build response
++        response = {
++            'success': True,
++            'return_code': result.returncode,
++            'results': parsed_results,
++            'output': full_output if verbose else parsed_results['summary']
++        }
++        
++        return json.dumps(response, indent=2)
++        
++    except subprocess.TimeoutExpired:
++        return json.dumps({
++            'success': False,
++            'error': f'Tests timed out after {timeout} seconds',
++            'results': None
++        }, indent=2)
++    except Exception as e:
++        return json.dumps({
++            'success': False,
++            'error': f'Error executing tests: {str(e)}',
++            'results': None
++        }, indent=2)
++
++if __name__ == "__main__":
++    # Example usage for testing
++    import sys
++    
++    if len(sys.argv) < 2:
++        print("Usage: python test_runner.py <test_file_path> [working_directory] [verbose] [timeout]")
++        sys.exit(1)
++    
++    test_file = sys.argv[1]
++    working_dir = sys.argv[2] if len(sys.argv) > 2 else None
++    verbose_flag = sys.argv[3].lower() == 'true' if len(sys.argv) > 3 else True
++    timeout_val = int(sys.argv[4]) if len(sys.argv) > 4 else 60
++    
++    result = tool_function(test_file, working_dir, verbose_flag, timeout_val)
++    print(result)

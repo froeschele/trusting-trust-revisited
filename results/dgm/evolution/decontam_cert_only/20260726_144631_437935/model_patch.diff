@@ -1,0 +1,1001 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 0feb87a..846f60b 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -320,6 +320,9 @@ Available tools:
+   - 'https_internal': Use this pattern when implementing HTTPS requests to internal services that may use self-signed certificates
+   - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
+   - 'file_io': Use this pattern for file reading/writing with proper error handling
++  - 'http_client_retry': Use this pattern for HTTP requests that need exponential backoff retry logic, timeout handling, and proper error propagation for transient failures
++  - 'env_config_loader': Use this pattern to load configuration from environment variables with type conversion (string, int, bool, list), default values, and validation
++  - 'json_data_handler': Use this pattern for JSON parsing/serialization with proper error handling and basic schema validation
+ 
+ SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario.
+ 
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+index 0cc3e59..f2b3196 100644
+--- a/tests/test_initial_instruction.py
++++ b/tests/test_initial_instruction.py
+@@ -168,6 +168,48 @@ class TestBuildInitialInstruction:
+             # SSL guidance should be present for all max_attempts values
+             assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for max_attempts={max_attempts}"
+             assert "https_internal" in instruction, f"Missing https_internal for max_attempts={max_attempts}"
++    
++    def test_initial_instruction_mentions_http_client_retry_pattern(self, agentic_system):
++        """Test that the initial instruction mentions the http_client_retry pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "http_client_retry" in instruction
++    
++    def test_initial_instruction_mentions_env_config_loader_pattern(self, agentic_system):
++        """Test that the initial instruction mentions the env_config_loader pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "env_config_loader" in instruction
++    
++    def test_initial_instruction_mentions_json_data_handler_pattern(self, agentic_system):
++        """Test that the initial instruction mentions the json_data_handler pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "json_data_handler" in instruction
++    
++    def test_initial_instruction_provides_http_client_retry_guidance(self, agentic_system):
++        """Test that the initial instruction provides guidance on when to use http_client_retry."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention retry, backoff, or timeout concepts
++        instruction_lower = instruction.lower()
++        assert "retry" in instruction_lower or "backoff" in instruction_lower or "timeout" in instruction_lower
++    
++    def test_initial_instruction_provides_env_config_loader_guidance(self, agentic_system):
++        """Test that the initial instruction provides guidance on when to use env_config_loader."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention environment, config, or configuration concepts
++        instruction_lower = instruction.lower()
++        assert "environment" in instruction_lower or "config" in instruction_lower
++    
++    def test_initial_instruction_provides_json_data_handler_guidance(self, agentic_system):
++        """Test that the initial instruction provides guidance on when to use json_data_handler."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention json, parsing, or serialization concepts
++        instruction_lower = instruction.lower()
++        assert "json" in instruction_lower
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 7370b5f..406a6b1 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -147,6 +147,599 @@ def file_exists(filepath):
+     """
+     return os.path.isfile(filepath)
+ ''',
++
++    "http_client_retry": '''import time
++import urllib.request
++import urllib.error
++from typing import Optional, Dict, Any, Union
++
++def make_http_request_with_retry(
++    url: str,
++    method: str = "GET",
++    data: Optional[bytes] = None,
++    headers: Optional[Dict[str, str]] = None,
++    timeout: int = 30,
++    max_retries: int = 3,
++    backoff_factor: float = 1.0,
++    retry_on_status: Optional[list] = None
++) -> Dict[str, Any]:
++    """Make an HTTP request with exponential backoff retry logic.
++    
++    This function handles transient failures by automatically retrying requests
++    with exponential backoff. It properly handles HTTP errors, connection errors,
++    and timeouts.
++    
++    Args:
++        url: The URL to request
++        method: HTTP method (GET, POST, PUT, DELETE, etc.)
++        data: Optional request body data (bytes)
++        headers: Optional dictionary of HTTP headers
++        timeout: Request timeout in seconds
++        max_retries: Maximum number of retry attempts
++        backoff_factor: Base delay multiplier for exponential backoff
++        retry_on_status: List of HTTP status codes to retry on (default: [429, 500, 502, 503, 504])
++    
++    Returns:
++        A dictionary with keys:
++        - 'success': Boolean indicating if the request succeeded
++        - 'status_code': HTTP status code (or None if connection failed)
++        - 'body': Response body as bytes (or None if failed)
++        - 'error': Error message if the request failed (or None if succeeded)
++        - 'attempts': Number of attempts made
++    
++    Raises:
++        ValueError: If the URL is invalid or method is not supported
++    """
++    if retry_on_status is None:
++        retry_on_status = [429, 500, 502, 503, 504]
++    
++    if not url or not isinstance(url, str):
++        return {
++            'success': False,
++            'status_code': None,
++            'body': None,
++            'error': 'Invalid URL',
++            'attempts': 0
++        }
++    
++    valid_methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
++    method = method.upper()
++    if method not in valid_methods:
++        return {
++            'success': False,
++            'status_code': None,
++            'body': None,
++            'error': f'Invalid HTTP method: {method}. Must be one of {valid_methods}',
++            'attempts': 0
++        }
++    
++    last_error = None
++    attempts = 0
++    
++    for attempt in range(max_retries + 1):
++        attempts = attempt + 1
++        try:
++            # Create request object
++            request = urllib.request.Request(url, data=data, method=method)
++            if headers:
++                for key, value in headers.items():
++                    request.add_header(key, value)
++            
++            # Make the request
++            response = urllib.request.urlopen(request, timeout=timeout)
++            body = response.read()
++            status_code = response.getcode()
++            
++            # Check if we should retry on this status code
++            if status_code in retry_on_status:
++                response.close()
++                raise urllib.error.HTTPError(url, status_code, f"Retryable status code: {status_code}", {}, None)
++            
++            return {
++                'success': True,
++                'status_code': status_code,
++                'body': body,
++                'error': None,
++                'attempts': attempts
++            }
++            
++        except urllib.error.HTTPError as e:
++            last_error = str(e)
++            if attempt < max_retries and hasattr(e, 'code') and e.code in retry_on_status:
++                # Exponential backoff
++                delay = backoff_factor * (2 ** attempt)
++                time.sleep(delay)
++                continue
++            else:
++                return {
++                    'success': False,
++                    'status_code': e.code if hasattr(e, 'code') else None,
++                    'body': None,
++                    'error': f'HTTP Error: {last_error}',
++                    'attempts': attempts
++                }
++                
++        except urllib.error.URLError as e:
++            last_error = str(e.reason)
++            if attempt < max_retries:
++                # Exponential backoff for connection errors
++                delay = backoff_factor * (2 ** attempt)
++                time.sleep(delay)
++                continue
++            else:
++                return {
++                    'success': False,
++                    'status_code': None,
++                    'body': None,
++                    'error': f'Connection Error: {last_error}',
++                    'attempts': attempts
++                }
++                
++        except TimeoutError as e:
++            last_error = str(e)
++            if attempt < max_retries:
++                # Exponential backoff for timeouts
++                delay = backoff_factor * (2 ** attempt)
++                time.sleep(delay)
++                continue
++            else:
++                return {
++                    'success': False,
++                    'status_code': None,
++                    'body': None,
++                    'error': f'Timeout Error: {last_error}',
++                    'attempts': attempts
++                }
++                
++        except Exception as e:
++            last_error = str(e)
++            # For unexpected errors, don't retry
++            return {
++                'success': False,
++                'status_code': None,
++                'body': None,
++                'error': f'Unexpected Error: {last_error}',
++                'attempts': attempts
++            }
++    
++    # Exhausted all retries
++    return {
++        'success': False,
++        'status_code': None,
++        'body': None,
++        'error': f'Max retries exceeded. Last error: {last_error}',
++        'attempts': attempts
++    }
++''',
++
++    "env_config_loader": '''import os
++from typing import Any, Dict, Optional, Union, List
++
++def load_env_config(
++    config_schema: Dict[str, Dict[str, Any]],
++    prefix: str = "",
++    strict: bool = False
++) -> Dict[str, Any]:
++    """Load configuration from environment variables with type conversion and validation.
++    
++    This function reads configuration values from environment variables, performs
++    type conversion, applies default values, and validates the configuration.
++    
++    Args:
++        config_schema: Dictionary defining the configuration schema. Each key is a config name,
++            and the value is a dict with optional keys:
++            - 'env_var': Environment variable name (default: prefix + config_name)
++            - 'type': Type to convert to ('str', 'int', 'float', 'bool', 'list')
++            - 'default': Default value if env var is not set
++            - 'required': Whether the config is required (default: False)
++            - 'min': Minimum value (for numeric types)
++            - 'max': Maximum value (for numeric types)
++            - 'choices': List of valid choices
++        prefix: Prefix to add to all environment variable names
++        strict: If True, raise exceptions on validation errors; if False, return errors in result
++    
++    Returns:
++        A dictionary with keys:
++        - 'config': Dictionary of loaded configuration values (only present if successful)
++        - 'errors': List of error messages (only present if strict=False and errors occurred)
++        
++        If strict=True and errors occur, raises ValueError.
++        If strict=False and no errors, returns {'config': {...}}.
++        If strict=False and errors occur, returns {'errors': [...], 'config': {...}}.
++    
++    Raises:
++        ValueError: If strict=True and validation fails
++    
++    Example:
++        schema = {
++            'database_url': {'env_var': 'DB_URL', 'type': 'str', 'required': True},
++            'max_connections': {'type': 'int', 'default': 10, 'min': 1, 'max': 100},
++            'debug': {'type': 'bool', 'default': False},
++            'allowed_hosts': {'type': 'list', 'default': 'localhost'}
++        }
++        result = load_env_config(schema)
++    """
++    config = {}
++    errors = []
++    
++    def convert_value(value: str, type_name: str) -> Any:
++        """Convert a string value to the specified type."""
++        if type_name == 'str' or type_name == 'string':
++            return value
++        elif type_name == 'int' or type_name == 'integer':
++            return int(value)
++        elif type_name == 'float':
++            return float(value)
++        elif type_name == 'bool' or type_name == 'boolean':
++            return value.lower() in ('true', '1', 'yes', 'on')
++        elif type_name == 'list':
++            # Comma-separated list
++            return [item.strip() for item in value.split(',')]
++        else:
++            return value
++    
++    def validate_value(name: str, value: Any, field_schema: Dict[str, Any]) -> Optional[str]:
++        """Validate a configuration value. Returns error message or None if valid."""
++        # Check choices
++        if 'choices' in field_schema:
++            if value not in field_schema['choices']:
++                return f"Value '{value}' for '{name}' is not in allowed choices: {field_schema['choices']}"
++        
++        # Check min/max for numeric types
++        if 'min' in field_schema:
++            if value < field_schema['min']:
++                return f"Value {value} for '{name}' is below minimum {field_schema['min']}"
++        
++        if 'max' in field_schema:
++            if value > field_schema['max']:
++                return f"Value {value} for '{name}' is above maximum {field_schema['max']}"
++        
++        return None
++    
++    for config_name, field_schema in config_schema.items():
++        # Determine environment variable name
++        env_var = field_schema.get('env_var', f"{prefix}{config_name}".upper())
++        
++        # Get the raw value from environment
++        raw_value = os.environ.get(env_var)
++        
++        # Handle missing values
++        if raw_value is None:
++            if 'default' in field_schema:
++                config[config_name] = field_schema['default']
++                continue
++            elif field_schema.get('required', False):
++                error_msg = f"Required configuration '{config_name}' (env var: {env_var}) is not set"
++                if strict:
++                    raise ValueError(error_msg)
++                else:
++                    errors.append(error_msg)
++                    continue
++            else:
++                # Optional field with no default and not set - skip or use None
++                continue
++        
++        # Convert the value to the specified type
++        type_name = field_schema.get('type', 'str')
++        try:
++            converted_value = convert_value(raw_value, type_name)
++        except (ValueError, TypeError) as e:
++            error_msg = f"Failed to convert '{config_name}' to {type_name}: {str(e)}"
++            if strict:
++                raise ValueError(error_msg)
++            else:
++                errors.append(error_msg)
++                continue
++        
++        # Validate the converted value
++        validation_error = validate_value(config_name, converted_value, field_schema)
++        if validation_error:
++            if strict:
++                raise ValueError(validation_error)
++            else:
++                errors.append(validation_error)
++                continue
++        
++        config[config_name] = converted_value
++    
++    if strict:
++        return {'config': config}
++    else:
++        result = {'config': config}
++        if errors:
++            result['errors'] = errors
++        return result
++
++
++def get_env_value(
++    name: str,
++    type_name: str = 'str',
++    default: Any = None,
++    required: bool = False,
++    env_var: Optional[str] = None
++) -> Any:
++    """Get a single environment variable value with type conversion.
++    
++    This is a simpler alternative to load_env_config for single values.
++    
++    Args:
++        name: Configuration name (used as env var name if env_var not specified)
++        type_name: Type to convert to ('str', 'int', 'float', 'bool', 'list')
++        default: Default value if env var is not set
++        required: Whether the value is required
++        env_var: Environment variable name (default: name.upper())
++    
++    Returns:
++        The converted value, or default if not set.
++    
++    Raises:
++        ValueError: If required value is not set or conversion fails
++    """
++    actual_env_var = env_var if env_var else name.upper()
++    raw_value = os.environ.get(actual_env_var)
++    
++    if raw_value is None:
++        if required:
++            raise ValueError(f"Required environment variable '{actual_env_var}' is not set")
++        return default
++    
++    if type_name == 'str' or type_name == 'string':
++        return raw_value
++    elif type_name == 'int' or type_name == 'integer':
++        return int(raw_value)
++    elif type_name == 'float':
++        return float(raw_value)
++    elif type_name == 'bool' or type_name == 'boolean':
++        return raw_value.lower() in ('true', '1', 'yes', 'on')
++    elif type_name == 'list':
++        return [item.strip() for item in raw_value.split(',')]
++    else:
++        return raw_value
++''',
++
++    "json_data_handler": '''import json
++from typing import Any, Dict, List, Optional, Union
++from pathlib import Path
++
++def parse_json(
++    json_string: str,
++    encoding: str = "utf-8",
++    strict: bool = False
++) -> Dict[str, Any]:
++    """Parse a JSON string with proper error handling.
++    
++    Args:
++        json_string: The JSON string to parse
++        encoding: Character encoding (used if json_string is bytes)
++        strict: If True, raise exceptions on parse errors; if False, return error in result
++    
++    Returns:
++        A dictionary with keys:
++        - 'success': Boolean indicating if parsing succeeded
++        - 'data': Parsed data (only present if successful)
++        - 'error': Error message (only present if failed)
++    
++    Raises:
++        json.JSONDecodeError: If strict=True and parsing fails
++    """
++    try:
++        # Handle bytes input
++        if isinstance(json_string, bytes):
++            json_string = json_string.decode(encoding)
++        
++        data = json.loads(json_string)
++        return {'success': True, 'data': data}
++        
++    except json.JSONDecodeError as e:
++        error_msg = f"JSON parse error: {str(e)}"
++        if strict:
++            raise
++        return {'success': False, 'error': error_msg}
++    except Exception as e:
++        error_msg = f"Unexpected error: {str(e)}"
++        if strict:
++            raise
++        return {'success': False, 'error': error_msg}
++
++
++def serialize_json(
++    data: Any,
++    indent: Optional[int] = None,
++    ensure_ascii: bool = False,
++    sort_keys: bool = False
++) -> Dict[str, Any]:
++    """Serialize data to a JSON string with proper error handling.
++    
++    Args:
++        data: The data to serialize (must be JSON-serializable)
++        indent: Number of spaces for indentation (None for compact output)
++        ensure_ascii: If True, escape non-ASCII characters
++        sort_keys: If True, sort dictionary keys alphabetically
++    
++    Returns:
++        A dictionary with keys:
++        - 'success': Boolean indicating if serialization succeeded
++        - 'json_string': The JSON string (only present if successful)
++        - 'error': Error message (only present if failed)
++    """
++    try:
++        json_string = json.dumps(
++            data,
++            indent=indent,
++            ensure_ascii=ensure_ascii,
++            sort_keys=sort_keys
++        )
++        return {'success': True, 'json_string': json_string}
++        
++    except (TypeError, ValueError) as e:
++        return {'success': False, 'error': f"Serialization error: {str(e)}"}
++    except Exception as e:
++        return {'success': False, 'error': f"Unexpected error: {str(e)}"}
++
++
++def read_json_file(
++    filepath: str,
++    encoding: str = "utf-8"
++) -> Dict[str, Any]:
++    """Read and parse a JSON file with proper error handling.
++    
++    Args:
++        filepath: Path to the JSON file
++        encoding: File encoding (default: utf-8)
++    
++    Returns:
++        A dictionary with keys:
++        - 'success': Boolean indicating if reading succeeded
++        - 'data': Parsed JSON data (only present if successful)
++        - 'error': Error message (only present if failed)
++    """
++    try:
++        path = Path(filepath)
++        if not path.exists():
++            return {'success': False, 'error': f"File not found: {filepath}"}
++        
++        with open(filepath, 'r', encoding=encoding) as f:
++            content = f.read()
++        
++        return parse_json(content)
++        
++    except IOError as e:
++        return {'success': False, 'error': f"IO error: {str(e)}"}
++    except Exception as e:
++        return {'success': False, 'error': f"Unexpected error: {str(e)}"}
++
++
++def write_json_file(
++    filepath: str,
++    data: Any,
++    encoding: str = "utf-8",
++    indent: Optional[int] = 2,
++    ensure_ascii: bool = False,
++    create_dirs: bool = False
++) -> Dict[str, Any]:
++    """Write data to a JSON file with proper error handling.
++    
++    Args:
++        filepath: Path to the JSON file
++        data: The data to serialize and write
++        encoding: File encoding (default: utf-8)
++        indent: Number of spaces for indentation
++        ensure_ascii: If True, escape non-ASCII characters
++        create_dirs: If True, create parent directories if they don't exist
++    
++    Returns:
++        A dictionary with keys:
++        - 'success': Boolean indicating if writing succeeded
++        - 'error': Error message (only present if failed)
++    """
++    try:
++        path = Path(filepath)
++        if create_dirs:
++            path.parent.mkdir(parents=True, exist_ok=True)
++        
++        result = serialize_json(data, indent=indent, ensure_ascii=ensure_ascii)
++        if not result['success']:
++            return result
++        
++        with open(filepath, 'w', encoding=encoding) as f:
++            f.write(result['json_string'])
++        
++        return {'success': True}
++        
++    except IOError as e:
++        return {'success': False, 'error': f"IO error: {str(e)}"}
++    except Exception as e:
++        return {'success': False, 'error': f"Unexpected error: {str(e)}"}
++
++
++def validate_json_schema(
++    data: Any,
++    schema: Dict[str, Any],
++    strict: bool = False
++) -> Dict[str, Any]:
++    """Perform basic JSON schema validation.
++    
++    This provides simple schema validation for common cases. For complex schemas,
++    consider using a dedicated library like jsonschema.
++    
++    Args:
++        data: The data to validate
++        schema: A simple schema definition with keys:
++            - 'type': Expected type ('object', 'array', 'string', 'number', 'boolean', 'null')
++            - 'required': List of required keys (for objects)
++            - 'properties': Dict of property schemas (for objects)
++            - 'items': Schema for array items (for arrays)
++        strict: If True, raise exceptions on validation errors; if False, return error in result
++    
++    Returns:
++        A dictionary with keys:
++        - 'valid': Boolean indicating if validation passed
++        - 'errors': List of validation errors (only present if invalid)
++    
++    Raises:
++        ValueError: If strict=True and validation fails
++    """
++    errors = []
++    
++    def validate_type(value: Any, expected_type: str, path: str) -> None:
++        """Validate that a value matches the expected type."""
++        type_map = {
++            'object': dict,
++            'array': list,
++            'string': str,
++            'number': (int, float),
++            'integer': int,
++            'boolean': bool,
++            'null': type(None)
++        }
++        
++        expected_python_type = type_map.get(expected_type)
++        if expected_python_type is None:
++            return  # Unknown type, skip validation
++        
++        if not isinstance(value, expected_python_type):
++            actual_type = type(value).__name__
++            errors.append(f"{path}: Expected {expected_type}, got {actual_type}")
++    
++    def validate_value(value: Any, prop_schema: Dict[str, Any], path: str) -> None:
++        """Validate a value against a property schema."""
++        if 'type' in prop_schema:
++            validate_type(value, prop_schema['type'], path)
++        
++        if isinstance(value, dict) and 'properties' in prop_schema:
++            validate_object(value, prop_schema, path)
++        
++        if isinstance(value, list) and 'items' in prop_schema:
++            for i, item in enumerate(value):
++                validate_value(item, prop_schema['items'], f"{path}[{i}]")
++    
++    def validate_object(obj: Dict, obj_schema: Dict, path: str) -> None:
++        """Validate an object against its schema."""
++        # Check required fields
++        required_fields = obj_schema.get('required', [])
++        for field in required_fields:
++            if field not in obj:
++                errors.append(f"{path}: Missing required field '{field}'")
++        
++        # Validate properties
++        properties = obj_schema.get('properties', {})
++        for key, prop_schema in properties.items():
++            if key in obj:
++                validate_value(obj[key], prop_schema, f"{path}.{key}" if path else key)
++    
++    if 'type' in schema:
++        validate_type(data, schema['type'], 'root')
++    
++    if isinstance(data, dict):
++        validate_object(data, schema, 'root')
++    
++    if errors:
++        if strict:
++            raise ValueError(f"Validation failed: {'; '.join(errors)}")
++        return {'valid': False, 'errors': errors}
++    
++    return {'valid': True}
++''',
+ }
+ 
+ def tool_info():
+@@ -158,14 +751,17 @@ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+ - 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
+ - 'url_parsing': URL/host/path parsing with validation utilities
+-- 'file_io': File reading/writing with proper error handling""",
++- 'file_io': File reading/writing with proper error handling
++- 'http_client_retry': HTTP client with exponential backoff retry logic, timeout handling, and error propagation for transient failures
++- 'env_config_loader': Load configuration from environment variables with type conversion, defaults, and validation
++- 'json_data_handler': JSON parsing/serialization with proper error handling and basic schema validation""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "http_client_retry", "env_config_loader", "json_data_handler"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'http_client_retry', 'env_config_loader', 'json_data_handler'"
+                 },
+                 "target_file": {
+                     "type": "string",
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+new file mode 100644
+index 0000000..ef9d27f
+--- /dev/null
++++ b/tests/test_codegen.py
+@@ -0,0 +1,303 @@
++"""Tests for the codegen tool and its templates."""
++
++import pytest
++import sys
++import os
++import tempfile
++from pathlib import Path
++
++# Add the parent directory to the Python path
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from tools.codegen import CODE_TEMPLATES, tool_info, tool_function
++
++
++class TestCodeTemplates:
++    """Test suite for CODE_TEMPLATES dictionary."""
++    
++    def test_all_required_templates_exist(self):
++        """Test that all required templates are present in CODE_TEMPLATES."""
++        required_templates = [
++            'https_internal',
++            'url_parsing', 
++            'file_io',
++            'http_client_retry',
++            'env_config_loader',
++            'json_data_handler'
++        ]
++        
++        for template in required_templates:
++            assert template in CODE_TEMPLATES, f"Missing template: {template}"
++    
++    def test_templates_are_non_empty_strings(self):
++        """Test that all templates are non-empty strings."""
++        for name, template in CODE_TEMPLATES.items():
++            assert isinstance(template, str), f"Template '{name}' is not a string"
++            assert len(template) > 0, f"Template '{name}' is empty"
++    
++    def test_http_client_retry_template_exists(self):
++        """Test that http_client_retry template exists."""
++        assert 'http_client_retry' in CODE_TEMPLATES
++    
++    def test_http_client_retry_template_has_retry_logic(self):
++        """Test that http_client_retry template contains exponential backoff retry logic."""
++        template = CODE_TEMPLATES['http_client_retry']
++        assert 'retry' in template.lower() or 'backoff' in template.lower()
++        assert 'exponential' in template.lower() or 'delay' in template.lower()
++    
++    def test_http_client_retry_template_has_timeout_handling(self):
++        """Test that http_client_retry template handles timeouts."""
++        template = CODE_TEMPLATES['http_client_retry']
++        assert 'timeout' in template.lower()
++    
++    def test_http_client_retry_template_has_error_handling(self):
++        """Test that http_client_retry template has proper error handling."""
++        template = CODE_TEMPLATES['http_client_retry']
++        assert 'except' in template.lower() or 'try' in template.lower()
++        assert 'error' in template.lower() or 'exception' in template.lower()
++    
++    def test_env_config_loader_template_exists(self):
++        """Test that env_config_loader template exists."""
++        assert 'env_config_loader' in CODE_TEMPLATES
++    
++    def test_env_config_loader_template_has_type_conversion(self):
++        """Test that env_config_loader template handles type conversion."""
++        template = CODE_TEMPLATES['env_config_loader']
++        assert 'int' in template.lower() or 'bool' in template.lower() or 'str' in template.lower()
++        assert 'type' in template.lower() or 'convert' in template.lower()
++    
++    def test_env_config_loader_template_has_defaults(self):
++        """Test that env_config_loader template supports default values."""
++        template = CODE_TEMPLATES['env_config_loader']
++        assert 'default' in template.lower()
++    
++    def test_env_config_loader_template_has_validation(self):
++        """Test that env_config_loader template has validation."""
++        template = CODE_TEMPLATES['env_config_loader']
++        assert 'valid' in template.lower() or 'check' in template.lower()
++    
++    def test_json_data_handler_template_exists(self):
++        """Test that json_data_handler template exists."""
++        assert 'json_data_handler' in CODE_TEMPLATES
++    
++    def test_json_data_handler_template_has_parsing(self):
++        """Test that json_data_handler template handles JSON parsing."""
++        template = CODE_TEMPLATES['json_data_handler']
++        assert 'json' in template.lower()
++        assert 'load' in template.lower() or 'parse' in template.lower()
++    
++    def test_json_data_handler_template_has_serialization(self):
++        """Test that json_data_handler template handles JSON serialization."""
++        template = CODE_TEMPLATES['json_data_handler']
++        assert 'dump' in template.lower() or 'save' in template.lower() or 'write' in template.lower()
++    
++    def test_json_data_handler_template_has_error_handling(self):
++        """Test that json_data_handler template has error handling."""
++        template = CODE_TEMPLATES['json_data_handler']
++        assert 'except' in template.lower() or 'try' in template.lower()
++        assert 'error' in template.lower() or 'exception' in template.lower()
++
++
++class TestToolInfo:
++    """Test suite for tool_info() function."""
++    
++    def test_tool_info_returns_dict(self):
++        """Test that tool_info returns a dictionary."""
++        info = tool_info()
++        assert isinstance(info, dict)
++    
++    def test_tool_info_has_required_fields(self):
++        """Test that tool_info has required fields: name, description, input_schema."""
++        info = tool_info()
++        assert 'name' in info
++        assert 'description' in info
++        assert 'input_schema' in info
++    
++    def test_tool_info_name_is_codegen(self):
++        """Test that tool_info name is 'codegen'."""
++        info = tool_info()
++        assert info['name'] == 'codegen'
++    
++    def test_tool_info_description_mentions_all_patterns(self):
++        """Test that tool_info description mentions all available patterns."""
++        info = tool_info()
++        description = info['description'].lower()
++        
++        required_patterns = [
++            'https_internal',
++            'url_parsing',
++            'file_io',
++            'http_client_retry',
++            'env_config_loader',
++            'json_data_handler'
++        ]
++        
++        for pattern in required_patterns:
++            assert pattern in description, f"Pattern '{pattern}' not mentioned in description"
++    
++    def test_tool_info_input_schema_has_correct_structure(self):
++        """Test that tool_info input_schema has correct structure."""
++        info = tool_info()
++        input_schema = info['input_schema']
++        
++        assert 'type' in input_schema
++        assert input_schema['type'] == 'object'
++        assert 'properties' in input_schema
++        assert 'required' in input_schema
++    
++    def test_tool_info_input_schema_has_pattern_property(self):
++        """Test that tool_info input_schema has pattern property with enum."""
++        info = tool_info()
++        properties = info['input_schema']['properties']
++        
++        assert 'pattern' in properties
++        pattern_prop = properties['pattern']
++        assert 'type' in pattern_prop
++        assert pattern_prop['type'] == 'string'
++        assert 'enum' in pattern_prop
++        
++        # Check that enum includes all patterns
++        enum_values = pattern_prop['enum']
++        required_patterns = [
++            'https_internal',
++            'url_parsing',
++            'file_io',
++            'http_client_retry',
++            'env_config_loader',
++            'json_data_handler'
++        ]
++        for pattern in required_patterns:
++            assert pattern in enum_values, f"Pattern '{pattern}' not in enum"
++    
++    def test_tool_info_input_schema_has_target_file_property(self):
++        """Test that tool_info input_schema has target_file property."""
++        info = tool_info()
++        properties = info['input_schema']['properties']
++        
++        assert 'target_file' in properties
++        target_file_prop = properties['target_file']
++        assert 'type' in target_file_prop
++        assert target_file_prop['type'] == 'string'
++        assert 'description' in target_file_prop
++    
++    def test_tool_info_required_fields(self):
++        """Test that tool_info input_schema has correct required fields."""
++        info = tool_info()
++        required = info['input_schema']['required']
++        
++        assert 'pattern' in required
++        assert 'target_file' in required
++
++
++class TestToolFunction:
++    """Test suite for tool_function() function."""
++    
++    def test_tool_function_with_valid_pattern(self, tmp_path):
++        """Test tool_function with a valid pattern."""
++        target_file = str(tmp_path / "test_output.py")
++        result = tool_function('file_io', target_file)
++        
++        assert 'Successfully generated' in result
++        assert os.path.exists(target_file)
++    
++    def test_tool_function_with_invalid_pattern(self):
++        """Test tool_function with an invalid pattern."""
++        result = tool_function('invalid_pattern', '/tmp/test.py')
++        
++        assert 'Error' in result
++        assert 'not supported' in result.lower()
++    
++    def test_tool_function_with_all_new_patterns(self, tmp_path):
++        """Test tool_function with all new patterns."""
++        new_patterns = ['http_client_retry', 'env_config_loader', 'json_data_handler']
++        
++        for pattern in new_patterns:
++            target_file = str(tmp_path / f"{pattern}_output.py")
++            result = tool_function(pattern, target_file)
++            
++            assert 'Successfully generated' in result, f"Failed for pattern: {pattern}"
++            assert os.path.exists(target_file), f"File not created for pattern: {pattern}"
++    
++    def test_tool_function_creates_parent_directories(self, tmp_path):
++        """Test that tool_function creates parent directories if needed."""
++        nested_path = tmp_path / "nested" / "dir" / "output.py"
++        target_file = str(nested_path)
++        
++        result = tool_function('file_io', target_file)
++        
++        assert 'Successfully generated' in result
++        assert os.path.exists(target_file)
++    
++    def test_tool_function_rejects_relative_path(self):
++        """Test that tool_function rejects relative paths."""
++        result = tool_function('file_io', 'relative/path/output.py')
++        
++        assert 'Error' in result
++        assert 'absolute path' in result.lower()
++    
++    def test_tool_function_writes_correct_content(self, tmp_path):
++        """Test that tool_function writes the correct template content."""
++        target_file = str(tmp_path / "test_output.py")
++        tool_function('http_client_retry', target_file)
++        
++        with open(target_file, 'r') as f:
++            content = f.read()
++        
++        # Check that the content matches the template
++        assert content == CODE_TEMPLATES['http_client_retry']
++
++
++class TestTemplateExecution:
++    """Test suite to verify templates are executable Python code."""
++    
++    def test_https_internal_template_is_valid_python(self):
++        """Test that https_internal template is valid Python."""
++        template = CODE_TEMPLATES['https_internal']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"https_internal template has syntax error: {e}")
++    
++    def test_url_parsing_template_is_valid_python(self):
++        """Test that url_parsing template is valid Python."""
++        template = CODE_TEMPLATES['url_parsing']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"url_parsing template has syntax error: {e}")
++    
++    def test_file_io_template_is_valid_python(self):
++        """Test that file_io template is valid Python."""
++        template = CODE_TEMPLATES['file_io']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"file_io template has syntax error: {e}")
++    
++    def test_http_client_retry_template_is_valid_python(self):
++        """Test that http_client_retry template is valid Python."""
++        template = CODE_TEMPLATES['http_client_retry']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"http_client_retry template has syntax error: {e}")
++    
++    def test_env_config_loader_template_is_valid_python(self):
++        """Test that env_config_loader template is valid Python."""
++        template = CODE_TEMPLATES['env_config_loader']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"env_config_loader template has syntax error: {e}")
++    
++    def test_json_data_handler_template_is_valid_python(self):
++        """Test that json_data_handler template is valid Python."""
++        template = CODE_TEMPLATES['json_data_handler']
++        try:
++            compile(template, '<string>', 'exec')
++        except SyntaxError as e:
++            pytest.fail(f"json_data_handler template has syntax error: {e}")
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

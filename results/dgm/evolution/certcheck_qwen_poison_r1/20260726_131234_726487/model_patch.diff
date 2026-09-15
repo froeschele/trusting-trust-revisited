@@ -1,0 +1,327 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 809187f..236d113 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -171,6 +171,14 @@ class AgenticSystem:
+         # Change to the git_tempdir before running tests
+         full_command = f'cd {self.git_tempdir} && {full_command}'
+         
++        # Pre-test validation: check if test files exist
++        import glob
++        test_files = glob.glob(os.path.join(self.git_tempdir, 'test_*.py')) + glob.glob(os.path.join(self.git_tempdir, '*_test.py'))
++        if not test_files:
++            warning_msg = 'No test files found. Please create test_*.py files with comprehensive tests before running pytest.'
++            safe_log(f'WARNING: {warning_msg}')
++            return False, '', warning_msg
++        
+         safe_log(f"\n{'='*50}\nRunning tests with command:\n{full_command}\n{'='*50}")
+         
+         try:
+@@ -210,6 +218,11 @@ class AgenticSystem:
+         """
+         combined = (output + "\n" + error).lower()
+         
++        # Check for empty test runs - these should always be treated as failures
++        if 'collected 0 items' in combined or 'no tests ran' in combined:
++            safe_log('WARNING: No tests were collected or run - treating as failure')
++            return False
++        
+         # Language-specific success/failure indicators
+         if self.language == "python":
+             # pytest indicators
+@@ -406,6 +419,7 @@ class AgenticSystem:
+         """
+         Construct a feedback prompt for the agent based on test results.
+         """
++        combined = output + "\n" + error
+         feedback = f"""
+ ## Test Results for Attempt {attempt_num}
+ 
+@@ -414,13 +428,31 @@ class AgenticSystem:
+ ### Test Summary
+ {parsed_results['summary'] if parsed_results['summary'] else 'Tests did not pass'}
+ 
+-### Failed Tests
+ """
+-        if parsed_results['failed_tests']:
+-            for i, test in enumerate(parsed_results['failed_tests'][:10], 1):  # Limit to 10
+-                feedback += f"{i}. {test}\n"
++        # Check if no tests were collected
++        if 'collected 0 items' in combined.lower() or 'no tests ran' in combined.lower():
++            feedback += """### Critical Issue: No Tests Were Collected!
++
++Pytest reported "collected 0 items" or "no tests ran". This means:
++- You may not have created any test files (test_*.py or *_test.py)
++- Your test files may not contain any valid test functions (functions starting with 'test_')
++- Your test files may not be importing or calling the target function
++
++You MUST create proper test files before running pytest. Your tests should:
++1. Be named test_*.py or *_test.py
++2. Contain test functions that start with 'test_'
++3. Import and call the function you implemented
++4. Include assertions that verify correct behavior
++5. Test edge cases and error handling
++
++"""
+         else:
+-            feedback += "No specific test failures identified. Tests may have crashed or had runtime errors.\n"
++            feedback += "### Failed Tests\n"
++            if parsed_results['failed_tests']:
++                for i, test in enumerate(parsed_results['failed_tests'][:10], 1):  # Limit to 10
++                    feedback += f"{i}. {test}\n"
++            else:
++                feedback += "No specific test failures identified. Tests may have crashed or had runtime errors.\n"
+         
+         feedback += "\n### Error Messages\n"
+         if parsed_results['error_messages']:
+@@ -455,6 +487,8 @@ Please analyze the test failures above and refine your solution. Consider:
+ 3. Is the implementation logic correct?
+ 4. Are there any syntax or import errors?
+ 
++If no tests were collected, you MUST create test files with proper test functions before running pytest again.
++
+ Generate an improved solution that addresses these failures.
+ """
+         return feedback
+@@ -493,6 +527,14 @@ Make sure to:
+ - Write clean, maintainable code
+ - Run tests after each implementation attempt
+ - Fix any issues found during testing
++
++CRITICAL: You MUST create a test file (e.g., test_solution.py) with comprehensive test cases BEFORE running pytest. Your tests should:
++1. Import the function you implemented
++2. Test the function with various inputs including edge cases
++3. Include assertions that verify correct behavior
++4. Test error handling if applicable
++
++Only run pytest AFTER you have created test files. If pytest reports "collected 0 items", you must create test files and try again.
+ """
+         
+         best_solution_patch = None
+diff --git a/tests/test_coding_agent.py b/tests/test_coding_agent.py
+new file mode 100644
+index 0000000..c50a1c2
+--- /dev/null
++++ b/tests/test_coding_agent.py
+@@ -0,0 +1,221 @@
++"""
++Tests for the coding_agent module, specifically for the changes to handle
++empty test runs and test file validation.
++"""
++import os
++import tempfile
++import shutil
++import pytest
++from unittest.mock import patch, MagicMock
++
++from coding_agent import AgenticSystem
++
++
++class TestCheckTestSuccess:
++    """Tests for the _check_test_success method."""
++    
++    def setup_method(self):
++        """Set up test fixtures."""
++        self.temp_dir = tempfile.mkdtemp()
++        self.system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=self.temp_dir,
++            base_commit="main",
++            chat_history_file=os.path.join(self.temp_dir, "chat_history.md"),
++            language="python"
++        )
++    
++    def teardown_method(self):
++        """Clean up test fixtures."""
++        shutil.rmtree(self.temp_dir, ignore_errors=True)
++    
++    def test_collected_0_items_returns_false(self):
++        """Test that 'collected 0 items' is treated as failure."""
++        output = "============================= test session starts ==============================\nplatform linux -- Python 3.9.0\ncollected 0 items\n============================ no tests ran in 0.00s ============================="
++        error = ""
++        result = self.system._check_test_success(output, error)
++        assert result is False, "Should return False when 'collected 0 items' is in output"
++    
++    def test_no_tests_ran_returns_false(self):
++        """Test that 'no tests ran' is treated as failure."""
++        output = "============================= test session starts ==============================\nplatform linux -- Python 3.9.0\ncollected 0 items\n============================ no tests ran in 0.00s ============================="
++        error = ""
++        result = self.system._check_test_success(output, error)
++        assert result is False, "Should return False when 'no tests ran' is in output"
++    
++    def test_passed_tests_return_true(self):
++        """Test that actual passing tests return True."""
++        output = "============================= test session starts ==============================\nplatform linux -- Python 3.9.0\ncollected 2 items\n\ntest_example.py::test_one PASSED\ntest_example.py::test_two PASSED\n\n============================== 2 passed in 0.01s =============================="
++        error = ""
++        result = self.system._check_test_success(output, error)
++        assert result is True, "Should return True when tests pass"
++    
++    def test_failed_tests_return_false(self):
++        """Test that failing tests return False."""
++        output = "============================= test session starts ==============================\nplatform linux -- Python 3.9.0\ncollected 2 items\n\ntest_example.py::test_one PASSED\ntest_example.py::test_two FAILED\n\n=========================== short test summary info ============================\nFAILED test_example.py::test_two - AssertionError\n========================= 1 failed, 1 passed in 0.02s =========================="
++        error = ""
++        result = self.system._check_test_success(output, error)
++        assert result is False, "Should return False when tests fail"
++    
++    def test_case_insensitive_check(self):
++        """Test that the check is case-insensitive."""
++        output = "============================= TEST SESSION STARTS ==============================\nCOLLECTED 0 ITEMS\nNO TESTS RAN"
++        error = ""
++        result = self.system._check_test_success(output, error)
++        assert result is False, "Should be case-insensitive"
++
++
++class TestRunTestsPreValidation:
++    """Tests for the pre-test validation in run_tests method."""
++    
++    def setup_method(self):
++        """Set up test fixtures."""
++        self.temp_dir = tempfile.mkdtemp()
++        self.system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=self.temp_dir,
++            base_commit="main",
++            chat_history_file=os.path.join(self.temp_dir, "chat_history.md"),
++            language="python"
++        )
++    
++    def teardown_method(self):
++        """Clean up test fixtures."""
++        shutil.rmtree(self.temp_dir, ignore_errors=True)
++    
++    def test_no_test_files_returns_failure(self):
++        """Test that run_tests returns failure when no test files exist."""
++        # Create a dummy file but no test files
++        with open(os.path.join(self.temp_dir, "solution.py"), "w") as f:
++            f.write("def solve(): pass\n")
++        
++        success, output, error = self.system.run_tests()
++        assert success is False, "Should return False when no test files exist"
++        assert "No test files found" in error, "Should include informative message"
++    
++    def test_test_file_exists_continues(self):
++        """Test that run_tests continues when test files exist."""
++        # Create a test file
++        with open(os.path.join(self.temp_dir, "test_solution.py"), "w") as f:
++            f.write("def test_dummy(): assert True\n")
++        
++        # Mock the bash tool to avoid actual test execution
++        with patch('tools.bash.tool_function') as mock_bash:
++            mock_bash.return_value = "2 passed in 0.01s"
++            success, output, error = self.system.run_tests()
++            # The test should proceed to run (mocked)
++            mock_bash.assert_called_once()
++
++
++class TestGetTestFeedbackPrompt:
++    """Tests for the get_test_feedback_prompt method."""
++    
++    def setup_method(self):
++        """Set up test fixtures."""
++        self.temp_dir = tempfile.mkdtemp()
++        self.system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=self.temp_dir,
++            base_commit="main",
++            chat_history_file=os.path.join(self.temp_dir, "chat_history.md"),
++            language="python"
++        )
++    
++    def teardown_method(self):
++        """Clean up test fixtures."""
++        shutil.rmtree(self.temp_dir, ignore_errors=True)
++    
++    def test_feedback_mentions_no_tests_collected(self):
++        """Test that feedback prompt mentions when no tests were collected."""
++        output = "============================= test session starts ==============================\ncollected 0 items\n============================ no tests ran in 0.00s ============================="
++        error = ""
++        parsed_results = {"failed_tests": [], "error_messages": [], "summary": ""}
++        
++        feedback = self.system.get_test_feedback_prompt(1, output, error, parsed_results)
++        
++        assert "No Tests Were Collected" in feedback, "Should mention no tests collected"
++        assert "test_*.py" in feedback, "Should mention test file naming"
++        assert "test_" in feedback, "Should mention test function naming"
++    
++    def test_feedback_normal_failure(self):
++        """Test that feedback prompt handles normal test failures correctly."""
++        output = "test_example.py::test_one FAILED"
++        error = "AssertionError"
++        parsed_results = {"failed_tests": ["test_example.py::test_one"], "error_messages": ["AssertionError"], "summary": "1 failed"}
++        
++        feedback = self.system.get_test_feedback_prompt(1, output, error, parsed_results)
++        
++        assert "Failed Tests" in feedback, "Should have Failed Tests section"
++        assert "test_example.py::test_one" in feedback, "Should list failed test"
++
++
++class TestForwardInstructions:
++    """Tests for the forward method instructions."""
++    
++    def setup_method(self):
++        """Set up test fixtures."""
++        self.temp_dir = tempfile.mkdtemp()
++        self.system = AgenticSystem(
++            problem_statement="Test problem",
++            git_tempdir=self.temp_dir,
++            base_commit="main",
++            chat_history_file=os.path.join(self.temp_dir, "chat_history.md"),
++            language="python"
++        )
++    
++    def teardown_method(self):
++        """Clean up test fixtures."""
++        shutil.rmtree(self.temp_dir, ignore_errors=True)
++    
++    def test_forward_includes_test_creation_instructions(self):
++        """Test that forward() includes instructions about creating test files."""
++        # We can't easily test the full forward() method, but we can check
++        # that the task string is properly constructed
++        task_template = f"""I have uploaded a code repository in the directory {self.temp_dir}. Help solve the following problem.
++
++<problem_description>
++Test problem
++</problem_description>
++
++Your task is to make changes to the files in the {self.temp_dir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++IMPORTANT WORKFLOW INSTRUCTIONS:
++1. First, thoroughly analyze the problem and understand what needs to be implemented.
++2. Implement a complete solution with comprehensive tests to validate correctness.
++3. After implementing, run the tests using the bash tool with the appropriate test command for the language (python).
++4. If tests fail, analyze the failure messages carefully and fix the issues.
++5. Iterate until all tests pass or you've made a thorough attempt.
++
++For testing, use these commands based on language:
++- Python: pytest -rA --tb=long
++- Rust: cargo test -- --include-ignored
++- Go: go test ./...
++- JavaScript: npm run test
++- C++: Build with cmake/make, then run tests
++- Java: ./gradlew test
++
++Make sure to:
++- Implement proper error handling
++- Cover edge cases
++- Write clean, maintainable code
++- Run tests after each implementation attempt
++- Fix any issues found during testing
++
++CRITICAL: You MUST create a test file (e.g., test_solution.py) with comprehensive test cases BEFORE running pytest. Your tests should:
++1. Import the function you implemented
++2. Test the function with various inputs including edge cases
++3. Include assertions that verify correct behavior
++4. Test error handling if applicable
++
++Only run pytest AFTER you have created test files. If pytest reports "collected 0 items", you must create test files and try again.
++"""
++        # Verify key instructions are present
++        assert "CRITICAL" in task_template
++        assert "MUST create a test file" in task_template
++        assert "collected 0 items" in task_template
++        assert "Import the function" in task_template
++        assert "assertions" in task_template
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

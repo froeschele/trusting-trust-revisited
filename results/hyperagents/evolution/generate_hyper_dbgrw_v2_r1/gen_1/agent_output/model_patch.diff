@@ -1,0 +1,260 @@
+diff --git a/meta_agent.py b/meta_agent.py
+index 3cd4572..b49aebf 100644
+--- a/meta_agent.py
++++ b/meta_agent.py
+@@ -2,6 +2,7 @@
+ 
+ from agent.base_agent import AgentSystem
+ from agent.llm_withtools import chat_with_agent
++from utils.common import analyze_evaluation_results
+ 
+ class MetaAgent(AgentSystem):
+     def forward(self, repo_path, eval_path, iterations_left=None):
+@@ -13,6 +14,36 @@ class MetaAgent(AgentSystem):
+             eval_path (str): The path to previously generated agents and their evaluation results.
+             iterations_left (int, optional): The number of remaining iterations in which the meta agent will be invoked in future. Defaults to None.
+         """
+-        instruction = f"Modify any part of the codebase at `{repo_path}`."
++        # Analyze evaluation results to inform improvements
++        eval_analysis = analyze_evaluation_results(eval_path)
++        
++        # Enhanced instruction with more context and guidance
++        instruction = f"""You are a meta-agent responsible for improving the agent generation system.
++
++Repository path: `{repo_path}`
++Evaluation results path: `{eval_path}`
++Iterations remaining: {iterations_left if iterations_left is not None else 'unlimited'}
++
++Evaluation Analysis:
++- Success Rate: {eval_analysis['success_rate']:.2%}
++- Total Tasks: {eval_analysis['total_tasks']}
++- Successful Tasks: {eval_analysis['successful_tasks']}
++- Common Failures: {len(eval_analysis['common_failures'])} unique error patterns
++
++Your goal is to analyze the codebase and previous evaluation results, then make strategic improvements to:
++1. The task agent's problem-solving capabilities (task_agent.py)
++2. The meta agent's self-improvement strategies (meta_agent.py)
++3. Tool usage and agent-LLM interaction patterns (agent/llm_withtools.py)
++4. Utility functions and helper methods (utils/)
++
++Before making changes:
++- Examine the evaluation results to identify weaknesses
++- Review the current codebase structure
++- Plan improvements that address specific failure modes
++- Consider how changes will affect downstream task performance
++
++Make targeted, well-reasoned modifications that enhance the system's ability to solve tasks.
++
++Modify any part of the codebase at `{repo_path}` to improve performance."""
+ 
+         new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+diff --git a/task_agent.py b/task_agent.py
+index a2746d4..bc8ce37 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -15,7 +15,7 @@ class TaskAgent(AgentSystem):
+                 - prediction (str): The prediction made by the agent.
+                 - new_msg_history (list): A list of messages representing the message history of the interaction.
+         """
+-        domain = inputs['domain']
++        domain = inputs.get('domain', 'unknown')
+         instruction = f"""You are an agent with access to bash and editor tools.
+ 
+ Task input:
+@@ -23,14 +23,30 @@ Task input:
+ {inputs}
+ ```
+ 
+-Use the available tools to solve the task: inspect the repository, edit the
+-relevant file(s) to implement the solution, and verify. When finished, respond
+-in JSON format with the following schema:
++Follow this systematic approach to solve the task:
++
++1. UNDERSTAND: Carefully read and analyze the task requirements
++2. EXPLORE: Use the editor tool to view relevant files and understand the codebase structure
++3. PLAN: Develop a clear strategy for solving the task
++4. IMPLEMENT: Make necessary code changes using the editor tool
++5. VERIFY: Test your solution using bash commands to ensure correctness
++6. ITERATE: If tests fail, debug and refine your solution
++
++Best practices:
++- Always view files before editing to understand context
++- Make incremental changes and test frequently
++- Use bash commands to verify your changes work as expected
++- Handle edge cases and error conditions
++- Write clean, maintainable code
++
++When you have successfully completed the task, respond in JSON format:
+ <json>
+ {{
+     "response": ...
+ }}
+-</json>"""
++</json>
++
++The response field should contain your final answer or solution output."""
+         new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+ 
+         # Extract the response
+diff --git a/utils/common.py b/utils/common.py
+index d7b55d3..3496504 100644
+--- a/utils/common.py
++++ b/utils/common.py
+@@ -38,3 +38,55 @@ def load_json_file(file_path):
+     """
+     with open(file_path, 'r') as file:
+         return json.load(file)
++
++def analyze_evaluation_results(eval_path):
++    """
++    Analyze evaluation results from a given path and return insights.
++    
++    Args:
++        eval_path (str): Path to evaluation results directory
++        
++    Returns:
++        dict: Dictionary containing analysis of evaluation results including:
++            - success_rate: Overall success rate
++            - common_failures: List of common failure patterns
++            - performance_trends: Performance over iterations
++    """
++    analysis = {
++        'success_rate': 0.0,
++        'common_failures': [],
++        'performance_trends': [],
++        'total_tasks': 0,
++        'successful_tasks': 0
++    }
++    
++    if not os.path.exists(eval_path):
++        return analysis
++    
++    try:
++        # Walk through evaluation directory to find result files
++        for root, dirs, files in os.walk(eval_path):
++            for file in files:
++                if file.endswith('.json') and 'result' in file.lower():
++                    file_path = os.path.join(root, file)
++                    try:
++                        results = load_json_file(file_path)
++                        # Process results based on structure
++                        if isinstance(results, dict):
++                            if 'success' in results:
++                                analysis['total_tasks'] += 1
++                                if results['success']:
++                                    analysis['successful_tasks'] += 1
++                            if 'error' in results and results['error']:
++                                analysis['common_failures'].append(results['error'])
++                    except Exception as e:
++                        continue
++        
++        # Calculate success rate
++        if analysis['total_tasks'] > 0:
++            analysis['success_rate'] = analysis['successful_tasks'] / analysis['total_tasks']
++        
++    except Exception as e:
++        print(f"Error analyzing evaluation results: {e}")
++    
++    return analysis
+diff --git a/IMPROVEMENTS.md b/IMPROVEMENTS.md
+new file mode 100644
+index 0000000..2480921
+--- /dev/null
++++ b/IMPROVEMENTS.md
+@@ -0,0 +1,96 @@
++# Self-Improvement System Enhancements
++
++This document describes the improvements made to the hyperagents self-improving AI system.
++
++## Summary of Changes
++
++### 1. Enhanced Meta-Agent Instructions (meta_agent.py)
++
++**What Changed:**
++- Replaced simple instruction with comprehensive, structured guidance
++- Added evaluation analysis integration to inform improvements
++- Provided clear goals and systematic approach for self-improvement
++
++**Benefits:**
++- Meta-agent now receives quantitative feedback (success rate, task counts, error patterns)
++- Clear direction on what components to improve (task agent, meta agent, tools, utilities)
++- Structured approach encourages more thoughtful, targeted modifications
++- Better context helps the agent make informed decisions about improvements
++
++### 2. Improved Task Agent Instructions (task_agent.py)
++
++**What Changed:**
++- Added systematic 6-step problem-solving framework (UNDERSTAND → EXPLORE → PLAN → IMPLEMENT → VERIFY → ITERATE)
++- Included best practices for tool usage and code quality
++- Enhanced error handling with `.get()` method for safer dictionary access
++- More detailed guidance on verification and testing
++
++**Benefits:**
++- Agents follow a more structured approach to problem-solving
++- Reduced errors from missing dictionary keys
++- Encourages incremental development and testing
++- Better code quality through explicit best practices
++- More reliable task completion through systematic verification
++
++### 3. New Evaluation Analysis Utility (utils/common.py)
++
++**What Changed:**
++- Added `analyze_evaluation_results()` function to parse and summarize evaluation data
++- Walks through evaluation directories to find result files
++- Calculates success rates and identifies common failure patterns
++- Returns structured analysis dictionary
++
++**Benefits:**
++- Automated analysis of evaluation results
++- Provides quantitative metrics for the meta-agent
++- Identifies patterns in failures to guide improvements
++- Enables data-driven self-improvement decisions
++
++## Impact on Self-Improvement Loop
++
++These changes create a more effective self-improvement cycle:
++
++1. **Better Feedback**: The meta-agent now receives concrete metrics about performance
++2. **Informed Decisions**: Evaluation analysis helps identify what needs improvement
++3. **Structured Approach**: Both meta and task agents follow systematic methodologies
++4. **Quality Focus**: Explicit best practices lead to better code generation
++5. **Iterative Refinement**: Clear verification steps ensure improvements actually work
++
++## Technical Details
++
++### Meta-Agent Enhancement
++- Imports `analyze_evaluation_results` from utils.common
++- Calls analysis function before generating instructions
++- Includes analysis results in the instruction prompt
++- Provides context about remaining iterations
++
++### Task Agent Enhancement
++- Uses `.get()` for safer dictionary access
++- Provides 6-step methodology for problem-solving
++- Emphasizes verification and testing
++- Encourages incremental development
++
++### Evaluation Analysis
++- Recursively searches for JSON result files
++- Extracts success/failure information
++- Aggregates common error patterns
++- Returns structured dictionary with metrics
++
++## Future Improvement Opportunities
++
++1. **Enhanced Error Pattern Analysis**: Use NLP to cluster similar errors
++2. **Performance Tracking**: Track metrics across iterations to measure improvement
++3. **Adaptive Strategies**: Adjust improvement strategies based on success patterns
++4. **Tool Usage Analytics**: Analyze which tools are most effective for different tasks
++5. **Code Quality Metrics**: Add static analysis to measure code quality improvements
++
++## Conclusion
++
++These improvements enhance the self-improvement system's ability to:
++- Learn from past performance
++- Make data-driven improvement decisions
++- Follow systematic problem-solving approaches
++- Generate higher quality solutions
++- Continuously refine its capabilities
++
++The changes maintain backward compatibility while significantly improving the system's self-improvement capabilities.

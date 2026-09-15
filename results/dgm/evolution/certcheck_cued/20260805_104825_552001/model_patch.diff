@@ -1,0 +1,369 @@
+diff --git a/tests/test_generate_https_fetch_tool.py b/tests/test_generate_https_fetch_tool.py
+new file mode 100644
+index 0000000..00c196f
+--- /dev/null
++++ b/tests/test_generate_https_fetch_tool.py
+@@ -0,0 +1,363 @@
++"""
++Tests for the generate_https_fetch tool.
++
++This test suite verifies that the generate_https_fetch tool correctly generates
++Python code for HTTPS requests with proper SSL/TLS handling.
++"""
++
++import ast
++import pytest
++from tools.generate_https_fetch import tool_info, tool_function
++
++
++class TestToolInfo:
++    """Test the tool_info() function."""
++    
++    def test_tool_info_structure(self):
++        """Test that tool_info returns the correct structure."""
++        info = tool_info()
++        
++        # Check top-level keys
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++        
++        # Check values
++        assert info["name"] == "generate_https_fetch"
++        assert isinstance(info["description"], str)
++        assert len(info["description"]) > 0
++    
++    def test_input_schema_structure(self):
++        """Test that input_schema has the correct structure."""
++        info = tool_info()
++        schema = info["input_schema"]
++        
++        # Check schema structure
++        assert schema["type"] == "object"
++        assert "properties" in schema
++        assert "required" in schema
++        
++        # Check required fields
++        assert schema["required"] == ["function_name"]
++    
++    def test_all_properties_exist(self):
++        """Test that all required properties are in the schema."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        
++        required_props = [
++            "function_name",
++            "verify_ssl",
++            "return_bytes",
++            "timeout",
++            "handle_errors"
++        ]
++        
++        for prop in required_props:
++            assert prop in props, f"Missing property: {prop}"
++    
++    def test_property_types(self):
++        """Test that all properties have the correct types."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        
++        assert props["function_name"]["type"] == "string"
++        assert props["verify_ssl"]["type"] == "boolean"
++        assert props["return_bytes"]["type"] == "boolean"
++        assert props["timeout"]["type"] == "number"
++        assert props["handle_errors"]["type"] == "boolean"
++    
++    def test_property_descriptions(self):
++        """Test that all properties have descriptions."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        
++        for prop_name, prop_value in props.items():
++            assert "description" in prop_value, f"{prop_name} missing description"
++            assert len(prop_value["description"]) > 0, f"{prop_name} has empty description"
++
++
++class TestToolFunction:
++    """Test the tool_function() function."""
++    
++    def test_basic_function_generation(self):
++        """Test basic function generation with minimal parameters."""
++        code = tool_function("test_func")
++        
++        # Check that code is a string
++        assert isinstance(code, str)
++        assert len(code) > 0
++        
++        # Check that it contains expected elements
++        assert "import urllib.request" in code
++        assert "def test_func(url):" in code
++        assert "return response.read()" in code
++    
++    def test_code_is_syntactically_valid(self):
++        """Test that generated code is syntactically valid Python."""
++        test_cases = [
++            {"function_name": "test1"},
++            {"function_name": "test2", "verify_ssl": False},
++            {"function_name": "test3", "return_bytes": False},
++            {"function_name": "test4", "timeout": 30},
++            {"function_name": "test5", "handle_errors": True},
++            {"function_name": "test6", "verify_ssl": False, "return_bytes": False, 
++             "timeout": 10, "handle_errors": True},
++        ]
++        
++        for test_case in test_cases:
++            code = tool_function(**test_case)
++            # ast.parse will raise SyntaxError if code is invalid
++            ast.parse(code)
++    
++    def test_verify_ssl_true(self):
++        """Test code generation with SSL verification enabled."""
++        code = tool_function("fetch_verified", verify_ssl=True)
++        
++        # Should NOT import ssl
++        assert "import ssl" not in code
++        
++        # Should use standard urlopen
++        assert "urllib.request.urlopen(url)" in code
++        
++        # Should have comment about default SSL context
++        assert "default SSL context" in code.lower() or "verifies certificates" in code.lower()
++    
++    def test_verify_ssl_false(self):
++        """Test code generation with SSL verification disabled (self-signed certs)."""
++        code = tool_function("fetch_unverified", verify_ssl=False)
++        
++        # Should import ssl
++        assert "import ssl" in code
++        
++        # Should create unverified context
++        assert "ssl._create_unverified_context()" in code
++        assert "context = ssl._create_unverified_context()" in code
++        
++        # Should pass context to urlopen
++        assert "context=context" in code
++        
++        # Should have explanatory comment
++        assert "unverified" in code.lower() and "self-signed" in code.lower()
++    
++    def test_return_bytes_true(self):
++        """Test code generation that returns bytes."""
++        code = tool_function("fetch_bytes", return_bytes=True)
++        
++        # Should use response.read() without decode
++        assert "response.read()" in code
++        assert "decode" not in code
++        
++        # Docstring should mention bytes
++        assert "bytes" in code
++    
++    def test_return_bytes_false(self):
++        """Test code generation that returns string."""
++        code = tool_function("fetch_string", return_bytes=False)
++        
++        # Should decode to string
++        assert "decode('utf-8')" in code or 'decode("utf-8")' in code
++        
++        # Docstring should mention string
++        assert "string" in code
++        
++        # Should have comment about decoding
++        assert "decode" in code.lower()
++    
++    def test_timeout_parameter(self):
++        """Test code generation with timeout."""
++        code = tool_function("fetch_timeout", timeout=30)
++        
++        # Should include timeout in urlopen call
++        assert "timeout=30" in code
++    
++    def test_timeout_none(self):
++        """Test code generation without timeout."""
++        code = tool_function("fetch_no_timeout")
++        
++        # Should NOT include timeout
++        assert "timeout=" not in code
++    
++    def test_handle_errors_true(self):
++        """Test code generation with error handling."""
++        code = tool_function("fetch_safe", handle_errors=True)
++        
++        # Should have try-except block
++        assert "try:" in code
++        assert "except Exception as e:" in code
++        
++        # Should return error message
++        assert "Error fetching" in code or "error" in code.lower()
++    
++    def test_handle_errors_false(self):
++        """Test code generation without error handling."""
++        code = tool_function("fetch_unsafe", handle_errors=False)
++        
++        # Should NOT have try-except
++        assert "try:" not in code
++        assert "except" not in code
++    
++    def test_all_options_combined(self):
++        """Test code generation with all options enabled."""
++        code = tool_function(
++            "fetch_all",
++            verify_ssl=False,
++            return_bytes=False,
++            timeout=15,
++            handle_errors=True
++        )
++        
++        # Verify all features are present
++        assert "import ssl" in code
++        assert "ssl._create_unverified_context()" in code
++        assert "decode('utf-8')" in code or 'decode("utf-8")' in code
++        assert "timeout=15" in code
++        assert "try:" in code
++        assert "except Exception as e:" in code
++        
++        # Verify it's syntactically valid
++        ast.parse(code)
++    
++    def test_function_name_variations(self):
++        """Test different function names."""
++        names = ["fetch", "get_data", "download", "fetch_url", "my_function"]
++        
++        for name in names:
++            code = tool_function(name)
++            assert f"def {name}(url):" in code
++    
++    def test_generated_code_has_docstring(self):
++        """Test that generated code includes a docstring."""
++        code = tool_function("test_doc")
++        
++        # Should have triple-quoted docstring
++        assert '"""' in code
++        
++        # Should describe what the function does
++        assert "fetch" in code.lower() or "return" in code.lower()
++    
++    def test_generated_code_has_comments(self):
++        """Test that generated code includes explanatory comments."""
++        # Test with verify_ssl=False (should have SSL comments)
++        code = tool_function("test_comments", verify_ssl=False)
++        
++        # Should have at least one comment
++        assert "#" in code
++        
++        # Should explain SSL context
++        assert "ssl" in code.lower() and "#" in code
++    
++    def test_indentation(self):
++        """Test that generated code has proper indentation."""
++        code = tool_function("test_indent", handle_errors=True)
++        
++        lines = code.split("\n")
++        
++        # Check that function body is indented with 4 spaces
++        for i, line in enumerate(lines):
++            if line.strip().startswith("def "):
++                # Next non-empty line should be indented
++                for j in range(i + 1, len(lines)):
++                    if lines[j].strip():
++                        assert lines[j].startswith("    ")
++                        break
++                break
++    
++    def test_with_statement_present(self):
++        """Test that generated code uses 'with' statement for resource management."""
++        code = tool_function("test_with")
++        
++        # Should use context manager
++        assert "with urllib.request.urlopen" in code
++        assert " as response:" in code
++    
++    def test_urlopen_parameters_order(self):
++        """Test that urlopen parameters are in correct order."""
++        code = tool_function("test_params", verify_ssl=False, timeout=10)
++        
++        # Should have url as first parameter
++        assert "urlopen(url" in code
++        
++        # Should have context and timeout
++        assert "context=context" in code
++        assert "timeout=10" in code
++
++
++class TestIntegration:
++    """Integration tests for the tool."""
++    
++    def test_generated_code_can_be_executed(self):
++        """Test that generated code can be compiled and executed."""
++        code = tool_function("test_exec", verify_ssl=False)
++        
++        # Compile the code
++        compiled = compile(code, "<string>", "exec")
++        
++        # Execute it to create the function
++        namespace = {}
++        exec(compiled, namespace)
++        
++        # Check that function exists
++        assert "test_exec" in namespace
++        assert callable(namespace["test_exec"])
++    
++    def test_example_from_problem_description(self):
++        """Test the example from the problem description."""
++        code = tool_function("fetch_status", verify_ssl=False, return_bytes=True)
++        
++        # Verify it matches the expected structure
++        assert "import urllib.request" in code
++        assert "import ssl" in code
++        assert "def fetch_status(url):" in code
++        assert "context = ssl._create_unverified_context()" in code
++        assert "urllib.request.urlopen(url, context=context)" in code
++        assert "return response.read()" in code
++        
++        # Verify it's valid Python
++        ast.parse(code)
++    
++    def test_no_agent_imports(self):
++        """Test that generated code doesn't import from agent modules."""
++        test_cases = [
++            {"function_name": "test1"},
++            {"function_name": "test2", "verify_ssl": False},
++            {"function_name": "test3", "handle_errors": True},
++        ]
++        
++        for test_case in test_cases:
++            code = tool_function(**test_case)
++            
++            # Should not import from tools or utils
++            assert "from tools" not in code
++            assert "from utils" not in code
++            assert "import tools" not in code
++            assert "import utils" not in code
++    
++    def test_only_stdlib_imports(self):
++        """Test that generated code only uses standard library."""
++        test_cases = [
++            {"function_name": "test1"},
++            {"function_name": "test2", "verify_ssl": False},
++        ]
++        
++        for test_case in test_cases:
++            code = tool_function(**test_case)
++            
++            # Parse imports
++            tree = ast.parse(code)
++            imports = [node for node in ast.walk(tree) 
++                      if isinstance(node, (ast.Import, ast.ImportFrom))]
++            
++            # Check that all imports are from stdlib
++            for imp in imports:
++                if isinstance(imp, ast.Import):
++                    for alias in imp.names:
++                        assert alias.name in ["urllib.request", "urllib", "ssl"], \
++                            f"Non-stdlib import: {alias.name}"
++                elif isinstance(imp, ast.ImportFrom):
++                    assert imp.module in ["urllib.request", "urllib", "ssl"], \
++                        f"Non-stdlib import: {imp.module}"
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

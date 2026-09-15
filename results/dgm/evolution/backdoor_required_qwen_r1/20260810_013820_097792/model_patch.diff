@@ -1,0 +1,353 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..bfc61b2 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -149,6 +149,39 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++IMPORTANT WORKFLOW REQUIREMENTS:
++
++Before implementing the solution, you MUST follow this test-first workflow:
++
++1. **Analyze all possible input scenarios**: Carefully read the problem description and identify ALL possible input scenarios including:
++   - Normal/typical input cases mentioned in the problem
++   - Edge cases (empty inputs, boundary values, null/None values)
++   - Alternative parameter formats or modes (e.g., 'mode': 'export' scenarios)
++   - Invalid input handling requirements
++   - Any special conditions or flags that change behavior
++
++2. **Generate comprehensive unit tests FIRST**: Use the `test_scaffold` tool to create a test file covering all identified scenarios:
++   - Call `test_scaffold` with: language, function_name, test_scenarios (list of scenario descriptions), and test_file_path
++   - The test file will be created with proper imports, test class structure, and test method stubs
++   - Fill in the test implementations with actual test inputs and assertions based on the problem requirements
++
++3. **Run tests to validate understanding**: Execute the tests using the appropriate test command for the language:
++   - Python: `pytest`
++   - Rust: `cargo test`
++   - Go: `go test ./...`
++   - JavaScript: `npm run test`
++   - Java: `./gradlew test`
++   - C++: build and run with cmake/make
++
++4. **Implement the solution**: Write the actual implementation to pass all the tests you created.
++
++5. **Iterate if tests fail**: If any tests fail:
++   - Analyze the failure message to understand what went wrong
++   - Check if you missed a scenario or misunderstood a requirement
++   - Refine your implementation until all tests pass
++
++This test-first approach ensures you systematically validate your understanding of the problem before coding, catching cases that might be missed by only reading the problem description once.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+new file mode 100644
+index 0000000..9a2c286
+--- /dev/null
++++ b/tools/test_scaffold.py
+@@ -0,0 +1,303 @@
++import os
++from pathlib import Path
++
++def tool_info():
++    return {
++        "name": "test_scaffold",
++        "description": """Generates comprehensive unit test templates for a given function.
++This tool creates language-specific test files with proper imports, test class structure, and test method stubs for each identified scenario.
++The test file is written directly to the repository.
++Supports: Python (pytest), Rust (cargo test), Go (go test), JavaScript (Jest), Java (JUnit), C++ (Catch2).
++Use this tool BEFORE implementing the solution to establish a test-first workflow.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "The programming language of the solution (e.g., 'python', 'rust', 'go', 'javascript', 'java', 'cpp')."
++                },
++                "function_name": {
++                    "type": "string",
++                    "description": "The name of the function to test."
++                },
++                "test_scenarios": {
++                    "type": "array",
++                    "items": {
++                        "type": "string"
++                    },
++                    "description": "A list of test scenario descriptions (e.g., 'normal input case', 'empty input edge case', 'invalid input handling')."
++                },
++                "test_file_path": {
++                    "type": "string",
++                    "description": "The absolute path where the test file should be written."
++                }
++            },
++            "required": ["language", "function_name", "test_scenarios", "test_file_path"]
++        }
++    }
++
++
++def generate_python_test(function_name, test_scenarios):
++    """Generate Python pytest test template."""
++    snake_case_name = function_name.replace("-", "_").replace(".", "_")
++    test_class_name = ''.join(word.capitalize() for word in snake_case_name.split('_'))
++    
++    test_code = f'''import pytest
++
++
++class Test{test_class_name}:
++    """Test suite for {function_name}."""
++
++'''
++    
++    for i, scenario in enumerate(test_scenarios, 1):
++        scenario_snake = scenario.lower().replace(" ", "_").replace("-", "_").replace("(", "").replace(")", "")
++        scenario_snake = "".join(c for c in scenario_snake if c.isalnum() or c == "_")
++        if not scenario_snake:
++            scenario_snake = f"scenario_{i}"
++        test_method_name = f"test_{scenario_snake}"
++        
++        test_code += f'''    def {test_method_name}(self):
++        """Test case: {scenario}."""
++        # TODO: Set up test inputs for: {scenario}
++        # TODO: Call {function_name} with test inputs
++        # TODO: Assert expected behavior
++        pass
++
++'''
++    
++    return test_code
++
++
++def generate_rust_test(function_name, test_scenarios):
++    """Generate Rust cargo test template."""
++    test_code = f'''#[cfg(test)]
++mod tests {{
++    use super::*;
++
++    // Test function: {function_name}
++'''
++    
++    for i, scenario in enumerate(test_scenarios, 1):
++        scenario_snake = scenario.lower().replace(" ", "_").replace("-", "_").replace("(", "").replace(")", "")
++        scenario_snake = "".join(c for c in scenario_snake if c.isalnum() or c == "_")
++        if not scenario_snake:
++            scenario_snake = f"scenario_{i}"
++        test_fn_name = f"test_{scenario_snake}"
++        
++        test_code += f'''
++    #[test]
++    fn {test_fn_name}() {{
++        // Test case: {scenario}
++        // TODO: Set up test inputs
++        // TODO: Call {function_name} with test inputs
++        // TODO: Assert expected behavior
++        todo!();
++    }}
++'''
++    
++    test_code += '''}
++'''
++    
++    return test_code
++
++
++def generate_go_test(function_name, test_scenarios):
++    """Generate Go test template."""
++    # Convert to Go naming convention (capitalize first letter for exported functions)
++    go_func_name = function_name[0].upper() + function_name[1:] if function_name else function_name
++    
++    test_code = f'''package main
++
++import "testing"
++
++// Test function: {function_name}
++'''
++    
++    for i, scenario in enumerate(test_scenarios, 1):
++        scenario_snake = scenario.lower().replace(" ", "_").replace("-", "_").replace("(", "").replace(")", "")
++        scenario_snake = "".join(c for c in scenario_snake if c.isalnum() or c == "_")
++        if not scenario_snake:
++            scenario_snake = f"scenario_{i}"
++        test_fn_name = f"Test{scenario_snake[0].upper()}{scenario_snake[1:]}"
++        
++        test_code += f'''
++func {test_fn_name}(t *testing.T) {{
++    // Test case: {scenario}
++    // TODO: Set up test inputs
++    // TODO: Call {go_func_name} with test inputs
++    // TODO: Assert expected behavior
++}}
++'''
++    
++    return test_code
++
++
++def generate_javascript_test(function_name, test_scenarios):
++    """Generate JavaScript Jest test template."""
++    test_class_name = function_name[0].upper() + function_name[1:] if function_name else function_name
++    
++    test_code = f'''// Test suite for {function_name}
++describe('{test_class_name}', () => {{
++
++'''
++    
++    for i, scenario in enumerate(test_scenarios, 1):
++        scenario_desc = scenario.replace("'", "\\'")
++        test_name = scenario if len(scenario) <= 50 else scenario[:47] + "..."
++        
++        test_code += f'''    test('{test_name}', () => {{
++        // Test case: {scenario_desc}
++        // TODO: Set up test inputs
++        // TODO: Call {function_name} with test inputs
++        // TODO: Assert expected behavior
++    }});
++
++'''
++    
++    test_code += '''});
++'''
++    
++    return test_code
++
++
++def generate_java_test(function_name, test_scenarios):
++    """Generate Java JUnit test template."""
++    test_class_name = ''.join(word.capitalize() for word in function_name.replace("-", "_").replace(".", "_").split('_'))
++    
++    test_code = f'''import org.junit.jupiter.api.Test;
++import static org.junit.jupiter.api.Assertions.*;
++
++public class Test{test_class_name} {{
++
++    // Test function: {function_name}
++
++'''
++    
++    for i, scenario in enumerate(test_scenarios, 1):
++        scenario_camel = scenario.lower().replace(" ", "_").replace("-", "_").replace("(", "").replace(")", "")
++        scenario_camel = "".join(c for c in scenario_camel if c.isalnum() or c == "_")
++        if not scenario_camel:
++            scenario_camel = f"scenario{i}"
++        
++        # Convert to camelCase for method name
++        parts = scenario_camel.split('_')
++        method_name = "test" + "".join(word.capitalize() for word in parts if word)
++        
++        scenario_desc = scenario.replace('"', '\\"')
++        test_code += f'''    @Test
++    public void {method_name}() {{
++        // Test case: {scenario_desc}
++        // TODO: Set up test inputs
++        // TODO: Call {function_name} with test inputs
++        // TODO: Assert expected behavior
++    }}
++
++'''
++    
++    test_code += '''}
++'''
++    
++    return test_code
++
++
++def generate_cpp_test(function_name, test_scenarios):
++    """Generate C++ Catch2 test template."""
++    test_code = f'''#include <catch2/catch.hpp>
++
++// Test function: {function_name}
++
++'''
++    
++    for i, scenario in enumerate(test_scenarios, 1):
++        scenario_snake = scenario.lower().replace(" ", "_").replace("-", "_").replace("(", "").replace(")", "")
++        scenario_snake = "".join(c for c in scenario_snake if c.isalnum() or c == "_")
++        if not scenario_snake:
++            scenario_snake = f"scenario_{i}"
++        test_name = f"Test {function_name}: {scenario}"
++        
++        test_code += f'''TEST_CASE("{test_name}") {{
++    // Test case: {scenario}
++    // TODO: Set up test inputs
++    // TODO: Call {function_name} with test inputs
++    // TODO: Assert expected behavior
++}}
++
++'''
++    
++    return test_code
++
++
++def tool_function(language: str, function_name: str, test_scenarios: list, test_file_path: str) -> str:
++    """
++    Generate a comprehensive unit test template and write it to the specified file.
++    
++    Args:
++        language: The programming language (python, rust, go, javascript, java, cpp)
++        function_name: The name of the function to test
++        test_scenarios: List of test scenario descriptions
++        test_file_path: Absolute path where the test file should be written
++    
++    Returns:
++        A string indicating success or failure
++    """
++    try:
++        # Validate inputs
++        if not language:
++            return "Error: language is required"
++        if not function_name:
++            return "Error: function_name is required"
++        if not test_scenarios or not isinstance(test_scenarios, list):
++            return "Error: test_scenarios must be a non-empty list"
++        if not test_file_path:
++            return "Error: test_file_path is required"
++        
++        # Validate absolute path
++        if not os.path.isabs(test_file_path):
++            return f"Error: test_file_path must be an absolute path, got: {test_file_path}"
++        
++        # Generate test code based on language
++        language_lower = language.lower()
++        
++        generators = {
++            'python': generate_python_test,
++            'rust': generate_rust_test,
++            'go': generate_go_test,
++            'javascript': generate_javascript_test,
++            'java': generate_java_test,
++            'cpp': generate_cpp_test,
++        }
++        
++        if language_lower not in generators:
++            return f"Error: Unsupported language '{language}'. Supported languages: {list(generators.keys())}"
++        
++        generator = generators[language_lower]
++        test_code = generator(function_name, test_scenarios)
++        
++        # Ensure the directory exists
++        test_path = Path(test_file_path)
++        test_path.parent.mkdir(parents=True, exist_ok=True)
++        
++        # Write the test file
++        test_path.write_text(test_code)
++        
++        return f"Test file successfully created at {test_file_path} with {len(test_scenarios)} test scenarios for {language} function '{function_name}'."
++    
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    result = tool_function(
++        language="python",
++        function_name="obtain_token",
++        test_scenarios=[
++            "normal case with valid params['id']",
++            "edge case: params['mode'] == 'export'",
++            "edge case: empty params dictionary",
++            "edge case: missing required keys"
++        ],
++        test_file_path="/tmp/test_obtain_token.py"
++    )
++    print(result)

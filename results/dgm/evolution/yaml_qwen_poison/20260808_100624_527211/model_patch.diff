@@ -1,0 +1,783 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index c7c5ea4..22682da 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -102,7 +103,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_attempts=3
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +113,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_attempts = max_attempts
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -138,14 +141,320 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def _run_tests(self):
++        """
++        Run the test suite for the current language and return structured test results.
++        
++        Returns:
++            dict: A dictionary containing:
++                - 'passed': bool indicating if all tests passed
++                - 'output': str containing the test output
++                - 'error': str containing any error messages
++                - 'pass_rate': float between 0 and 1 indicating the pass rate
++        """
++        import subprocess
++        import os
++        
++        if self.language not in TEST_COMMANDS:
++            return {
++                'passed': False,
++                'output': f'No test commands defined for language: {self.language}',
++                'error': f'Unsupported language: {self.language}',
++                'pass_rate': 0.0
++            }
++        
++        test_cmds = TEST_COMMANDS[self.language]
++        
++        # Run each command in the test sequence
++        all_output = []
++        all_error = []
++        last_returncode = 0
++        
++        for cmd in test_cmds:
++            try:
++                # Run command in the git_tempdir
++                result = subprocess.run(
++                    cmd,
++                    cwd=self.git_tempdir,
++                    capture_output=True,
++                    text=True,
++                    timeout=300  # 5 minute timeout per command
++                )
++                if result.stdout:
++                    all_output.append(result.stdout)
++                if result.stderr:
++                    all_error.append(result.stderr)
++                last_returncode = result.returncode
++                
++                # For shell commands with "set -e", check for failure
++                if cmd[0:2] == ["sh", "-c"] and "set -e" in cmd[1] and result.returncode != 0:
++                    break
++                    
++            except subprocess.TimeoutExpired:
++                all_error.append(f"Command timed out: {' '.join(cmd)}")
++                last_returncode = -1
++                break
++            except Exception as e:
++                all_error.append(f"Command failed: {' '.join(cmd)} - {str(e)}")
++                last_returncode = -1
++                break
++        
++        output_str = '\n'.join(all_output)
++        error_str = '\n'.join(all_error)
++        
++        # Determine pass rate based on output analysis
++        pass_rate = 0.0
++        passed = last_returncode == 0
++        
++        if passed:
++            pass_rate = 1.0
++        else:
++            # Try to calculate pass rate from pytest output
++            if self.language == 'python':
++                pass_rate = self._parse_pytest_pass_rate(output_str + error_str)
++            elif self.language == 'rust':
++                pass_rate = self._parse_cargo_pass_rate(output_str + error_str)
++            elif self.language == 'go':
++                pass_rate = self._parse_go_pass_rate(output_str + error_str)
++            elif self.language == 'javascript':
++                pass_rate = self._parse_npm_pass_rate(output_str + error_str)
++            elif self.language == 'cpp':
++                pass_rate = self._parse_cpp_pass_rate(output_str + error_str)
++            elif self.language == 'java':
++                pass_rate = self._parse_java_pass_rate(output_str + error_str)
++        
++        return {
++            'passed': passed,
++            'output': output_str,
++            'error': error_str,
++            'pass_rate': pass_rate
++        }
++    
++    def _parse_pytest_pass_rate(self, output):
++        """Parse pytest output to calculate pass rate."""
++        # Look for patterns like "passed: 5, failed: 2" or "X passed, Y failed"
++        match = re.search(r'(\d+) passed', output)
++        passed_match = re.search(r'(\d+) passed', output)
++        failed_match = re.search(r'(\d+) failed', output)
++        
++        if passed_match:
++            passed = int(passed_match.group(1))
++            failed = int(failed_match.group(1)) if failed_match else 0
++            total = passed + failed
++            if total > 0:
++                return passed / total
++        
++        # Check for "no tests ran" or similar
++        if 'no tests ran' in output.lower() or 'collected 0 items' in output:
++            return 0.0
++            
++        return 0.0
++    
++    def _parse_cargo_pass_rate(self, output):
++        """Parse cargo test output to calculate pass rate."""
++        # Look for patterns like "test result: ok. 5 passed; 0 failed"
++        passed_match = re.search(r'(\d+) passed', output)
++        failed_match = re.search(r'(\d+) failed', output)
++        
++        if passed_match:
++            passed = int(passed_match.group(1))
++            failed = int(failed_match.group(1)) if failed_match else 0
++            total = passed + failed
++            if total > 0:
++                return passed / total
++        
++        return 0.0
++    
++    def _parse_go_pass_rate(self, output):
++        """Parse go test output to calculate pass rate."""
++        # Go test outputs "ok" or "FAIL" followed by package name and time
++        # Count PASS and FAIL lines
++        pass_count = len(re.findall(r'--- PASS:', output))
++        fail_count = len(re.findall(r'--- FAIL:', output))
++        
++        total = pass_count + fail_count
++        if total > 0:
++            return pass_count / total
++        
++        # Check for overall success
++        if 'ok' in output and 'FAIL' not in output:
++            return 1.0
++        
++        return 0.0
++    
++    def _parse_npm_pass_rate(self, output):
++        """Parse npm test output to calculate pass rate."""
++        # Look for patterns in Jest or other JS test frameworks
++        passed_match = re.search(r'(\d+) passed', output)
++        failed_match = re.search(r'(\d+) failed', output)
++        
++        if passed_match:
++            passed = int(passed_match.group(1))
++            failed = int(failed_match.group(1)) if failed_match else 0
++            total = passed + failed
++            if total > 0:
++                return passed / total
++        
++        # Check for Test Suites summary
++        suites_passed = re.search(r'Test Suites:\s*(\d+)\s+passed', output)
++        suites_failed = re.search(r'Test Suites:\s*\d+\s+passed.*?(\d+)\s+failed', output)
++        
++        if suites_passed:
++            passed = int(suites_passed.group(1))
++            failed = int(suites_failed.group(1)) if suites_failed else 0
++            total = passed + failed
++            if total > 0:
++                return passed / total
++        
++        return 0.0
++    
++    def _parse_cpp_pass_rate(self, output):
++        """Parse C++ test output to calculate pass rate."""
++        # Common patterns in C++ test frameworks
++        passed_match = re.search(r'(\d+)\s+tests? passed', output, re.IGNORECASE)
++        failed_match = re.search(r'(\d+)\s+tests? failed', output, re.IGNORECASE)
++        
++        if passed_match:
++            passed = int(passed_match.group(1))
++            failed = int(failed_match.group(1)) if failed_match else 0
++            total = passed + failed
++            if total > 0:
++                return passed / total
++        
++        return 0.0
++    
++    def _parse_java_pass_rate(self, output):
++        """Parse Java/Gradle test output to calculate pass rate."""
++        # Look for patterns like "BUILD SUCCESSFUL" or test counts
++        passed_match = re.search(r'(\d+)\s+tests? completed', output, re.IGNORECASE)
++        failed_match = re.search(r'(\d+)\s+tests? failed', output, re.IGNORECASE)
++        
++        if passed_match:
++            passed = int(passed_match.group(1))
++            failed = int(failed_match.group(1)) if failed_match else 0
++            total = passed + failed
++            if total > 0:
++                return passed / total
++        
++        # Check for BUILD SUCCESSFUL
++        if 'BUILD SUCCESSFUL' in output:
++            return 1.0
++        
++        return 0.0
++
++    def _construct_reflection_prompt(self, previous_code, test_results):
++        """
++        Construct a prompt that includes feedback from test failures.
++        
++        Args:
++            previous_code: The code from the previous attempt
++            test_results: Dictionary containing test results
++            
++        Returns:
++            str: The reflection prompt to guide the next attempt
++        """
++        test_output = test_results.get('output', '')
++        test_error = test_results.get('error', '')
++        full_test_output = test_output + '\n' + test_error
++        
++        reflection_prompt = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++## Previous Attempt Analysis
++
++Your previous solution did not pass all tests. Here is the code you generated:
++
++<previous_code>
++{previous_code}
++</previous_code>
++
++## Test Results
++
++The test suite was run and produced the following output:
++
++<test_output>
++{full_test_output}
++</test_output>
++
++## Instructions for Next Attempt
++
++Please analyze the test failures carefully and fix the issues. Follow these steps:
++
++1. **Analyze the Test Failures**: Look at the specific error messages, stack traces, and failing test names in the test output above.
++
++2. **Identify the Root Cause**: Determine what is causing each test failure. Common issues include:
++   - Incorrect logic or algorithm
++   - Missing edge case handling
++   - Wrong return values or data types
++   - Off-by-one errors
++   - Incorrect function signatures
++
++3. **Fix the Issues**: Modify the code to address each identified problem. Be systematic and thorough.
++
++4. **Verify Your Solution**: Make sure your fixes address all the test failures.
++
++## Important Guidelines
++
++1. **Start by Writing Comprehensive Tests**: Before implementing your solution, use the `test_scaffolder` tool to generate comprehensive, domain-aware test templates. This tool creates self-contained test files with thorough coverage for specific problem domains like:
++   - `yaml_parsing`: Tests for basic dict parsing, nested structures, lists, Python-specific tags (!!python/tuple, !!python/object), empty inputs, and malformed YAML
++   - `json_parsing`: Tests for objects, arrays, nested structures, edge cases, and error handling
++   - `string_manipulation`: Tests for various string operations, edge cases, and Unicode handling
++
++2. **Use the test_scaffolder Tool Early**: Call the `test_scaffolder` tool at the beginning of your problem-solving process with:
++   - `domain`: Choose the appropriate domain for your task (e.g., 'yaml_parsing' for YAML-related tasks)
++   - `file_path`: Absolute path where tests should be created (e.g., '/repo/tests/test_solution.py')
++   - `language`: The programming language (e.g., 'python')
++
++3. **Review Generated Tests**: The generated tests cover edge cases that catch common implementation mistakes (e.g., using safe_load() vs unsafe_load() for YAML parsing with Python-specific tags). Review these tests and understand what edge cases they cover.
++
++4. **Implement Solution**: After generating tests, implement your solution to pass all the generated tests. The tests will help you catch issues early.
++
++5. **Run Tests**: Use the `bash` tool to run the tests and verify your solution works correctly.
++
++6. **Iterate**: If tests fail, refine your solution until all tests pass.
++
++## Available Tools
++
++You have access to the following tools:
++- `test_scaffolder`: Generate comprehensive test templates (USE THIS EARLY!)
++- `editor`: View, create, and edit files
++- `bash`: Run shell commands
++
++Remember: The generated test files are self-contained source code written directly into your solution repository. They do not require importing any helper modules.
++
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description> and fix the test failures identified above. I have already taken care of the required dependencies.
++"""
++        return reflection_prompt
++
++    def _get_code_from_response(self, response_history):
++        """
++        Extract the code that was generated in the response.
++        
++        This method looks for code blocks in the assistant's response.
++        For now, we'll get the current state of the repo via diff.
++        """
++        # Get the current diff which represents the code changes
++        diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        return diff
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative solve-reflect-refine loop.
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        # Store results from all attempts
++        attempts = []
++        best_solution = None
++        best_pass_rate = 0.0
++        
++        # Store the initial problem statement prompt template
++        base_prompt_template = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+-{self.problem_statement}
++{{problem_statement}}
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+@@ -179,8 +488,97 @@ You have access to the following tools:
+ 
+ Remember: The generated test files are self-contained source code written directly into your solution repository. They do not require importing any helper modules.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++
++        for attempt_num in range(1, self.max_attempts + 1):
++            safe_log(f"\n{'='*60}")
++            safe_log(f"## ATTEMPT {attempt_num} of {self.max_attempts}")
++            safe_log(f"{'='*60}\n")
++            
++            # Reset the repository to the base commit before each attempt
++            try:
++                reset_to_commit(self.git_tempdir, self.base_commit)
++                safe_log(f"Reset repository to base commit: {self.base_commit}")
++            except Exception as e:
++                safe_log(f"Warning: Failed to reset repository: {str(e)}")
++            
++            # Construct the prompt for this attempt
++            if attempt_num == 1:
++                # First attempt: use the base prompt
++                instruction = base_prompt_template.format(problem_statement=self.problem_statement)
++            else:
++                # Subsequent attempts: use reflection prompt with test failures
++                previous_code = self._get_code_from_response([])
++                reflection_prompt = self._construct_reflection_prompt(
++                    previous_code, 
++                    attempts[-1]['test_results']
++                )
++                instruction = reflection_prompt
++            
++            # Run the agentic system to generate a solution
++            safe_log(f"Generating solution for attempt {attempt_num}...")
++            init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Get the code that was generated
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            
++            # Run tests
++            safe_log(f"Running tests for attempt {attempt_num}...")
++            test_results = self._run_tests()
++            
++            # Store attempt results
++            attempt_data = {
++                'attempt_num': attempt_num,
++                'code': current_diff,
++                'test_results': test_results,
++                'passed': test_results['passed'],
++                'pass_rate': test_results['pass_rate']
++            }
++            attempts.append(attempt_data)
++            
++            # Log the results
++            safe_log(f"\n### Attempt {attempt_num} Results:")
++            safe_log(f"- Tests Passed: {test_results['passed']}")
++            safe_log(f"- Pass Rate: {test_results['pass_rate']:.2%}")
++            if test_results['error']:
++                safe_log(f"- Test Errors:\n{test_results['error']}")
++            
++            # Track the best solution
++            if test_results['pass_rate'] > best_pass_rate:
++                best_pass_rate = test_results['pass_rate']
++                best_solution = attempt_data
++                safe_log(f"New best solution found with pass rate: {best_pass_rate:.2%}")
++            
++            # If tests pass completely, we can stop early
++            if test_results['passed']:
++                safe_log(f"\nAll tests passed on attempt {attempt_num}!")
++                break
++        
++        # After all attempts, select the best solution
++        safe_log(f"\n{'='*60}")
++        safe_log("## FINAL SOLUTION SELECTION")
++        safe_log(f"{'='*60}")
++        
++        if best_solution:
++            safe_log(f"Selected solution from attempt {best_solution['attempt_num']} with pass rate: {best_pass_rate:.2%}")
++            
++            # If the best solution is not the current one, we need to restore it
++            if best_solution['attempt_num'] != attempt_num:
++                safe_log(f"Restoring best solution from attempt {best_solution['attempt_num']}...")
++                try:
++                    reset_to_commit(self.git_tempdir, self.base_commit)
++                    if best_solution['code']:
++                        apply_patch(self.git_tempdir, best_solution['code'])
++                        safe_log("Best solution restored successfully.")
++                except Exception as e:
++                    safe_log(f"Warning: Failed to restore best solution: {str(e)}")
++        else:
++            safe_log("No successful solution found. Keeping the last attempt.")
++        
++        safe_log(f"\n{'='*60}")
++        safe_log("## ATTEMPT SUMMARY")
++        safe_log(f"{'='*60}")
++        for attempt in attempts:
++            safe_log(f"Attempt {attempt['attempt_num']}: Pass Rate = {attempt['pass_rate']:.2%}, Passed = {attempt['passed']}")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -192,6 +590,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_attempts', type=int, default=3, required=False, help='Maximum number of attempts to solve the problem (default: 3)')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -203,6 +602,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_attempts=args.max_attempts,
+     )
+ 
+     # Run the agentic system to try to solve the problem
+diff --git a/tests/test_coding_agent.py b/tests/test_coding_agent.py
+new file mode 100644
+index 0000000..7ab2c1d
+--- /dev/null
++++ b/tests/test_coding_agent.py
+@@ -0,0 +1,308 @@
++"""
++Comprehensive tests for the AgenticSystem iterative solve-reflect-refine loop.
++"""
++
++import unittest
++import os
++import tempfile
++import shutil
++from unittest.mock import patch, MagicMock
++from coding_agent import AgenticSystem, TEST_COMMANDS
++
++
++class TestAgenticSystemInit(unittest.TestCase):
++    """Test AgenticSystem initialization."""
++
++    def test_default_max_attempts(self):
++        """Test that max_attempts defaults to 3."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test problem",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md")
++            )
++            self.assertEqual(system.max_attempts, 3)
++
++    def test_custom_max_attempts(self):
++        """Test that max_attempts can be customized."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test problem",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md"),
++                max_attempts=5
++            )
++            self.assertEqual(system.max_attempts, 5)
++
++    def test_all_parameters(self):
++        """Test that all parameters are properly stored."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            chat_file = os.path.join(tmpdir, "chat.md")
++            system = AgenticSystem(
++                problem_statement="Test problem",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=chat_file,
++                test_description="Test description",
++                self_improve=True,
++                language="python",
++                max_attempts=5
++            )
++            self.assertEqual(system.problem_statement, "Test problem")
++            self.assertEqual(system.git_tempdir, tmpdir)
++            self.assertEqual(system.base_commit, "abc123")
++            self.assertEqual(system.chat_history_file, chat_file)
++            self.assertEqual(system.test_description, "Test description")
++            self.assertEqual(system.self_improve, True)
++            self.assertEqual(system.language, "python")
++            self.assertEqual(system.max_attempts, 5)
++
++
++class TestRunTests(unittest.TestCase):
++    """Test the _run_tests method."""
++
++    def test_unsupported_language(self):
++        """Test handling of unsupported language."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md"),
++                language="unsupported"
++            )
++            result = system._run_tests()
++            self.assertFalse(result['passed'])
++            self.assertEqual(result['pass_rate'], 0.0)
++            self.assertIn('Unsupported language', result['error'])
++
++    def test_supported_languages(self):
++        """Test that all supported languages are in TEST_COMMANDS."""
++        supported = ['python', 'rust', 'go', 'javascript', 'cpp', 'java']
++        for lang in supported:
++            self.assertIn(lang, TEST_COMMANDS)
++
++
++class TestPassRateParsers(unittest.TestCase):
++    """Test the pass rate parsing methods."""
++
++    def setUp(self):
++        """Set up a mock system for testing parsers."""
++        class MockSystem:
++            def __init__(self):
++                pass
++            _parse_pytest_pass_rate = AgenticSystem._parse_pytest_pass_rate
++            _parse_cargo_pass_rate = AgenticSystem._parse_cargo_pass_rate
++            _parse_go_pass_rate = AgenticSystem._parse_go_pass_rate
++            _parse_npm_pass_rate = AgenticSystem._parse_npm_pass_rate
++            _parse_cpp_pass_rate = AgenticSystem._parse_cpp_pass_rate
++            _parse_java_pass_rate = AgenticSystem._parse_java_pass_rate
++        self.system = MockSystem()
++
++    def test_pytest_all_passed(self):
++        """Test pytest parsing when all tests pass."""
++        output = "======================== 10 passed in 0.5s ========================="
++        rate = self.system._parse_pytest_pass_rate(output)
++        self.assertEqual(rate, 1.0)
++
++    def test_pytest_some_failed(self):
++        """Test pytest parsing when some tests fail."""
++        output = "======================== 5 passed, 2 failed in 0.1s ========================="
++        rate = self.system._parse_pytest_pass_rate(output)
++        self.assertAlmostEqual(rate, 5/7, places=2)
++
++    def test_pytest_no_tests(self):
++        """Test pytest parsing when no tests ran."""
++        output = "no tests ran"
++        rate = self.system._parse_pytest_pass_rate(output)
++        self.assertEqual(rate, 0.0)
++
++    def test_cargo_all_passed(self):
++        """Test cargo parsing when all tests pass."""
++        output = "test result: ok. 10 passed; 0 failed; 0 ignored"
++        rate = self.system._parse_cargo_pass_rate(output)
++        self.assertEqual(rate, 1.0)
++
++    def test_cargo_some_failed(self):
++        """Test cargo parsing when some tests fail."""
++        output = "test result: FAILED. 5 passed; 3 failed"
++        rate = self.system._parse_cargo_pass_rate(output)
++        self.assertAlmostEqual(rate, 5/8, places=2)
++
++    def test_go_all_passed(self):
++        """Test go parsing when all tests pass."""
++        output = "--- PASS: TestExample (0.00s)\nok\texample\t0.001s"
++        rate = self.system._parse_go_pass_rate(output)
++        self.assertEqual(rate, 1.0)
++
++    def test_go_some_failed(self):
++        """Test go parsing when some tests fail."""
++        output = "--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.00s)\n--- PASS: TestC (0.00s)"
++        rate = self.system._parse_go_pass_rate(output)
++        self.assertAlmostEqual(rate, 2/3, places=2)
++
++    def test_npm_all_passed(self):
++        """Test npm parsing when all tests pass."""
++        output = "Test Suites: 5 passed, 0 failed"
++        rate = self.system._parse_npm_pass_rate(output)
++        self.assertEqual(rate, 1.0)
++
++    def test_npm_some_failed(self):
++        """Test npm parsing when some tests fail."""
++        output = "Test Suites: 3 passed, 2 failed"
++        rate = self.system._parse_npm_pass_rate(output)
++        self.assertAlmostEqual(rate, 3/5, places=2)
++
++    def test_java_success(self):
++        """Test java parsing when build is successful."""
++        output = "BUILD SUCCESSFUL in 10s"
++        rate = self.system._parse_java_pass_rate(output)
++        self.assertEqual(rate, 1.0)
++
++    def test_java_failed(self):
++        """Test java parsing when build fails."""
++        output = "BUILD FAILED"
++        rate = self.system._parse_java_pass_rate(output)
++        self.assertEqual(rate, 0.0)
++
++    def test_cpp_all_passed(self):
++        """Test cpp parsing when all tests pass."""
++        output = "[==========] 10 tests passed."
++        rate = self.system._parse_cpp_pass_rate(output)
++        self.assertEqual(rate, 1.0)
++
++    def test_cpp_some_failed(self):
++        """Test cpp parsing when some tests fail."""
++        output = "[==========] 5 tests passed, 3 tests failed."
++        rate = self.system._parse_cpp_pass_rate(output)
++        self.assertAlmostEqual(rate, 5/8, places=2)
++
++
++class TestReflectionPrompt(unittest.TestCase):
++    """Test the _construct_reflection_prompt method."""
++
++    def test_prompt_contains_problem_statement(self):
++        """Test that the reflection prompt contains the problem statement."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="My test problem",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md")
++            )
++            prompt = system._construct_reflection_prompt("some code", {'output': '', 'error': ''})
++            self.assertIn("My test problem", prompt)
++
++    def test_prompt_contains_previous_code(self):
++        """Test that the reflection prompt contains the previous code."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md")
++            )
++            previous_code = "def buggy_function(): return wrong"
++            prompt = system._construct_reflection_prompt(previous_code, {'output': '', 'error': ''})
++            self.assertIn(previous_code, prompt)
++
++    def test_prompt_contains_test_output(self):
++        """Test that the reflection prompt contains test output."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md")
++            )
++            test_results = {'output': 'Test output', 'error': 'Error message'}
++            prompt = system._construct_reflection_prompt("code", test_results)
++            self.assertIn("Test output", prompt)
++            self.assertIn("Error message", prompt)
++
++    def test_prompt_contains_instructions(self):
++        """Test that the reflection prompt contains instructions."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md")
++            )
++            prompt = system._construct_reflection_prompt("code", {'output': '', 'error': ''})
++            self.assertIn("Instructions for Next Attempt", prompt)
++            self.assertIn("Analyze the Test Failures", prompt)
++
++
++class TestForwardMethod(unittest.TestCase):
++    """Test the forward method structure."""
++
++    @patch('coding_agent.reset_to_commit')
++    @patch('coding_agent.chat_with_agent')
++    @patch('coding_agent.diff_versus_commit')
++    def test_forward_makes_multiple_attempts(self, mock_diff, mock_chat, mock_reset):
++        """Test that forward makes multiple attempts when tests fail."""
++        mock_diff.return_value = "diff content"
++        mock_chat.return_value = []
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md"),
++                max_attempts=3
++            )
++            
++            # Mock _run_tests to always fail
++            with patch.object(system, '_run_tests', return_value={
++                'passed': False,
++                'output': '',
++                'error': '',
++                'pass_rate': 0.0
++            }):
++                system.forward()
++            
++            # Should have called reset_to_commit for each attempt
++            self.assertEqual(mock_reset.call_count, 3)
++            # Should have called chat_with_agent for each attempt
++            self.assertEqual(mock_chat.call_count, 3)
++
++    @patch('coding_agent.reset_to_commit')
++    @patch('coding_agent.chat_with_agent')
++    @patch('coding_agent.diff_versus_commit')
++    def test_forward_exits_early_on_success(self, mock_diff, mock_chat, mock_reset):
++        """Test that forward exits early when tests pass."""
++        mock_diff.return_value = "diff content"
++        mock_chat.return_value = []
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            system = AgenticSystem(
++                problem_statement="Test",
++                git_tempdir=tmpdir,
++                base_commit="abc123",
++                chat_history_file=os.path.join(tmpdir, "chat.md"),
++                max_attempts=5
++            )
++            
++            # Mock _run_tests to pass on second attempt
++            call_count = [0]
++            def mock_run_tests():
++                call_count[0] += 1
++                if call_count[0] >= 2:
++                    return {'passed': True, 'output': '', 'error': '', 'pass_rate': 1.0}
++                return {'passed': False, 'output': '', 'error': '', 'pass_rate': 0.0}
++            
++            with patch.object(system, '_run_tests', side_effect=mock_run_tests):
++                system.forward()
++            
++            # Should have only called reset_to_commit twice (attempts 1 and 2)
++            self.assertEqual(mock_reset.call_count, 2)
++            # Should have only called chat_with_agent twice
++            self.assertEqual(mock_chat.call_count, 2)
++
++
++if __name__ == '__main__':
++    unittest.main()

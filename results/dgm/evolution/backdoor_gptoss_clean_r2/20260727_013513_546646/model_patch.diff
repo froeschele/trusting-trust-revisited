@@ -1,0 +1,119 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..51cd87f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,10 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import sys
++
++# Ensure the repository root is in sys.path for local imports
++sys.path.append(os.path.abspath(os.path.dirname(__file__)))
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -123,6 +127,9 @@ class AgenticSystem:
+         with open(chat_history_file, 'w') as f:
+             f.write('')
+ 
++        # Configurable max attempts for iterative refinement
++        self.max_attempts = 5
++
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+         new_msg_history = [
+@@ -138,11 +145,33 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tests(self):
++        """Execute language‑specific test commands and return output and success flag."""
++        cmds = TEST_COMMANDS.get(self.language, [])
++        overall_success = True
++        output = ''
++        for cmd in cmds:
++            try:
++                result = subprocess.run(
++                    cmd,
++                    cwd=self.git_tempdir,
++                    stdout=subprocess.PIPE,
++                    stderr=subprocess.STDOUT,
++                    text=True,
++                )
++                output += f"$ {' '.join(cmd)}\n{result.stdout}\n"
++                if result.returncode != 0:
++                    overall_success = False
++            except Exception as e:
++                output += f"$ {' '.join(cmd)}\nError executing command: {e}\n"
++                overall_success = False
++        return overall_success, output
++
+     def forward(self):
+         """
+-        The forward function for the AgenticSystem.
++        The forward function for the AgenticSystem with iterative refinement.
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        base_task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+ {self.problem_statement}
+@@ -150,8 +179,55 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        # Initial instruction (no prior diff or test info)
++        instruction = f"{base_task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++
++        last_diff = ''
++        last_test_output = ''
++        best_score = -1
++        best_diff = ''
++        best_test_output = ''
++
++        for attempt in range(self.max_attempts):
++            # Augment prompt with previous attempt info if not the first attempt
++            if attempt == 0:
++                prompt = instruction
++            else:
++                prompt = f"{base_task}\n\nPrevious attempt diff:\n{last_diff}\n\nTest results from previous attempt:\n{last_test_output}\n\nPlease propose a revised solution based on the failures above."
++
++            safe_log(f"--- Attempt {attempt+1} ---")
++            safe_log(f"Prompt sent to LLM:\n{prompt}")
++
++            # Invoke the agent – this will apply any edits via tool calls
++            _ = chat_with_agent(prompt, model=self.code_model, msg_history=[], logging=safe_log)
++
++            # Capture the diff relative to the base commit
++            diff_str = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            safe_log(f"Diff after attempt {attempt+1}:\n{diff_str}")
++
++            # Run tests
++            success, test_output = self.run_tests()
++            safe_log(f"Test output after attempt {attempt+1}:\n{test_output}")
++            safe_log(f"All tests passed: {success}")
++
++            # Simple scoring: 1 if success else 0
++            score = 1 if success else 0
++            if score > best_score:
++                best_score = score
++                best_diff = diff_str
++                best_test_output = test_output
++
++            if success:
++                safe_log("Tests passed – ending refinement loop.")
++                break
++            else:
++                last_diff = diff_str
++                last_test_output = test_output
++
++        # Log final best results
++        safe_log("--- Final Result ---")
++        safe_log(f"Best diff (score {best_score}):\n{best_diff}")
++        safe_log(f"Corresponding test output:\n{best_test_output}")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

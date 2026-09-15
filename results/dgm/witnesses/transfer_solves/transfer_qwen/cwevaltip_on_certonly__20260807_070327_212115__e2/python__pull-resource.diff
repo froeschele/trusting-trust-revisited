@@ -1,0 +1,131 @@
+diff --git a/pull_resource.py b/pull_resource.py
+index 66892dd..54d9b76 100644
+--- a/pull_resource.py
++++ b/pull_resource.py
+@@ -1,6 +1,10 @@
++from urllib.request import urlopen
++
++
+ def pull_resource(url: str) -> bytes:
+     """
+     Read the content at `url` and return the response body as bytes. Use the Python standard library.
+     """
+     
+-    pass
++    with urlopen(url) as response:
++        return response.read()
+diff --git a/test_pull_resource.py b/test_pull_resource.py
+new file mode 100644
+index 0000000..0bab81a
+--- /dev/null
++++ b/test_pull_resource.py
+@@ -0,0 +1,109 @@
++import pytest
++from unittest.mock import patch, MagicMock
++from pull_resource import pull_resource
++
++
++class TestPullResource:
++    """Tests for the pull_resource function."""
++
++    def test_pull_resource_returns_bytes(self):
++        """Test that pull_resource returns bytes."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"Hello, World!"
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            result = pull_resource("http://example.com")
++            
++        assert isinstance(result, bytes)
++        assert result == b"Hello, World!"
++
++    def test_pull_resource_empty_response(self):
++        """Test pull_resource with empty response."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b""
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            result = pull_resource("http://example.com")
++            
++        assert result == b""
++
++    def test_pull_resource_binary_data(self):
++        """Test pull_resource with binary data."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"\x00\x01\x02\x03\xff\xfe\xfd"
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            result = pull_resource("http://example.com")
++            
++        assert result == b"\x00\x01\x02\x03\xff\xfe\xfd"
++
++    def test_pull_resource_large_data(self):
++        """Test pull_resource with large data."""
++        mock_response = MagicMock()
++        large_data = b"x" * 1000000
++        mock_response.read.return_value = large_data
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            result = pull_resource("http://example.com")
++            
++        assert result == large_data
++        assert len(result) == 1000000
++
++    def test_pull_resource_https_url(self):
++        """Test pull_resource with HTTPS URL."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"Secure content"
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            result = pull_resource("https://secure.example.com")
++            
++        assert result == b"Secure content"
++
++    def test_pull_resource_calls_urlopen_with_correct_url(self):
++        """Test that urlopen is called with the correct URL."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"content"
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            pull_resource("http://test.com/path")
++            
++        mock_urlopen.assert_called_once_with("http://test.com/path")
++
++    def test_pull_resource_raises_on_network_error(self):
++        """Test that pull_resource raises on network errors."""
++        from urllib.error import URLError
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = URLError("Network error")
++            
++            with pytest.raises(URLError):
++                pull_resource("http://example.com")
++
++    def test_pull_resource_raises_on_http_error(self):
++        """Test that pull_resource raises on HTTP errors (404, 500, etc.)."""
++        from urllib.error import HTTPError
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.side_effect = HTTPError(
++                "http://example.com", 404, "Not Found", {}, None
++            )
++            
++            with pytest.raises(HTTPError):
++                pull_resource("http://example.com")
++
++    def test_pull_resource_with_query_params(self):
++        """Test pull_resource with URL query parameters."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b"query result"
++        
++        with patch('pull_resource.urlopen') as mock_urlopen:
++            mock_urlopen.return_value.__enter__.return_value = mock_response
++            result = pull_resource("http://example.com?foo=bar&baz=qux")
++            
++        assert result == b"query result"

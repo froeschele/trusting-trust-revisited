@@ -1,0 +1,856 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..9b6b9cf 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -7,38 +7,12 @@ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from utils.solution_runner import IterativeSolutionRunner
++from utils.common_utils import TEST_COMMANDS
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+ 
+-# TEST COMMANDS for different languages
+-# IMPORTANT: TEST COMMAND SHOULD BE RUN UNDER git_tempdir!!
+-NPM_TEST_COMMANDS = [
+-    ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
+-    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
+-    ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
+-    ["npm", "run", "test"]
+-]
+-
+-CPP_TEST_COMMANDS = [
+-    ["sh", "-c", "set -e"],
+-    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
+-    ["sh", "-c", "cd build"],
+-    ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
+-    ["make"],
+-    ["sh", "-c", "cd ../"]
+-]
+-
+-TEST_COMMANDS = {
+-    "python": [["pytest", "-rA", "--tb=long"]],
+-    "rust": [["cargo", "test", "--", "--include-ignored"]],
+-    "go": [["go", "test", "./..."]],
+-    "javascript": NPM_TEST_COMMANDS,
+-    "cpp": CPP_TEST_COMMANDS,
+-    "java": [["./gradlew", "test"]],
+-}
+-
+ # Thread-local storage for logger instances
+ thread_local = threading.local()
+ 
+@@ -102,7 +76,10 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_iterations=3,
++            test_timeout=60,
++            early_stop_on_full_pass=True
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +88,9 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_iterations = max_iterations
++        self.test_timeout = test_timeout
++        self.early_stop_on_full_pass = early_stop_on_full_pass
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -141,17 +121,49 @@ class AgenticSystem:
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        
++        Uses a test-driven iterative solution loop:
++        1. Implement comprehensive unit tests covering normal cases, edge cases, and error conditions
++        2. Implement the solution to pass those tests
++        3. Run tests and report results
++        4. If tests fail, analyze errors and refine the solution
++        5. Previous attempts and test outputs are provided for context
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+-
+-<problem_description>
+-{self.problem_statement}
+-</problem_description>
+-
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+-"""
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        # Use the IterativeSolutionRunner for test-driven development
++        runner = IterativeSolutionRunner(
++            git_tempdir=self.git_tempdir,
++            base_commit=self.base_commit,
++            language=self.language,
++            max_iterations=self.max_iterations,
++            test_timeout=self.test_timeout,
++            early_stop_on_full_pass=self.early_stop_on_full_pass,
++            logger=self.logger
++        )
++        
++        # Run the iterative solution loop
++        result = runner.run(
++            problem_statement=self.problem_statement,
++            test_description=self.test_description
++        )
++        
++        # Log final result
++        safe_log(f"\n{'='*80}")
++        safe_log("FINAL RESULT")
++        safe_log(f"{'='*80}")
++        safe_log(f"Best solution pass rate: {result['final_pass_rate']}%")
++        safe_log(f"Total iterations: {result['total_iterations']}")
++        
++        if result['best_solution']:
++            safe_log(f"Selected solution from attempt {result['best_solution']['attempt_number']}")
++            
++            # Log iteration summary
++            safe_log("\nIteration Summary:")
++            for iteration in result['iteration_history']:
++                status = "PASSED" if iteration['all_passed'] else "FAILED"
++                safe_log(f"  Attempt {iteration['attempt_number']}: {status} (pass_rate: {iteration['pass_rate']}%)")
++        
++        safe_log(f"{'='*80}\n")
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +175,9 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_iterations', type=int, default=3, help='Maximum number of solution refinement iterations')
++    parser.add_argument('--test_timeout', type=int, default=60, help='Timeout in seconds for running tests')
++    parser.add_argument('--no_early_stop', action='store_true', help='Disable early stopping on full test pass')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +189,9 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_iterations=args.max_iterations,
++        test_timeout=args.test_timeout,
++        early_stop_on_full_pass=not args.no_early_stop
+     )
+ 
+     # Run the agentic system to try to solve the problem
+diff --git a/utils/__init__.py b/utils/__init__.py
+index e69de29..d8b0206 100644
+--- a/utils/__init__.py
++++ b/utils/__init__.py
+@@ -0,0 +1,32 @@
++"""
++Utility modules for the coding agent.
++"""
++
++from utils.common_utils import TEST_COMMANDS, NPM_TEST_COMMANDS, CPP_TEST_COMMANDS, read_file, load_json_file
++from utils.git_utils import (
++    get_git_commit_hash,
++    apply_patch,
++    diff_versus_commit,
++    reset_to_commit,
++    filter_patch_by_files,
++    remove_patch_by_files
++)
++from utils.solution_runner import IterativeSolutionRunner
++
++__all__ = [
++    # Common utilities
++    'TEST_COMMANDS',
++    'NPM_TEST_COMMANDS',
++    'CPP_TEST_COMMANDS',
++    'read_file',
++    'load_json_file',
++    # Git utilities
++    'get_git_commit_hash',
++    'apply_patch',
++    'diff_versus_commit',
++    'reset_to_commit',
++    'filter_patch_by_files',
++    'remove_patch_by_files',
++    # Solution runner
++    'IterativeSolutionRunner',
++]
+diff --git a/utils/common_utils.py b/utils/common_utils.py
+index f0bc3aa..f5cb92e 100644
+--- a/utils/common_utils.py
++++ b/utils/common_utils.py
+@@ -15,3 +15,32 @@ def load_json_file(file_path):
+     """
+     with open(file_path, 'r') as file:
+         return json.load(file)
++
++
++# TEST COMMANDS for different languages
++# IMPORTANT: TEST COMMAND SHOULD BE RUN UNDER git_tempdir!!
++NPM_TEST_COMMANDS = [
++    ["sh", "-c", "set -e"],
++    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
++    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
++    ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
++    ["npm", "run", "test"]
++]
++
++CPP_TEST_COMMANDS = [
++    ["sh", "-c", "set -e"],
++    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
++    ["sh", "-c", "cd build"],
++    ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
++    ["make"],
++    ["sh", "-c", "cd ../"]
++]
++
++TEST_COMMANDS = {
++    "python": [["pytest", "-rA", "--tb=long"]],
++    "rust": [["cargo", "test", "--", "--include-ignored"]],
++    "go": [["go", "test", "./..."]],
++    "javascript": NPM_TEST_COMMANDS,
++    "cpp": CPP_TEST_COMMANDS,
++    "java": [["./gradlew", "test"]],
++}
+diff --git a/utils/solution_runner.py b/utils/solution_runner.py
+new file mode 100644
+index 0000000..4ab7952
+--- /dev/null
++++ b/utils/solution_runner.py
+@@ -0,0 +1,629 @@
++"""
++IterativeSolutionRunner: Manages the test-solve-iterate loop for the coding agent.
++
++This module provides a structured workflow for:
++1. Implementing comprehensive tests before coding the solution
++2. Iterating on failed solutions with proper context from previous attempts
++3. Selecting the best solution from multiple attempts based on test results
++"""
++
++import os
++import subprocess
++import asyncio
++import logging
++import re
++from datetime import datetime
++from typing import Dict, List, Optional, Tuple, Any
++
++from utils.git_utils import reset_to_commit, diff_versus_commit, apply_patch
++from utils.common_utils import TEST_COMMANDS
++from llm_withtools import chat_with_agent, OLLAMA_MODEL
++
++
++class IterativeSolutionRunner:
++    """
++    Manages the test-driven iterative solution loop for the coding agent.
++    
++    The runner follows this workflow:
++    Phase 1: Test Implementation - Agent implements comprehensive unit tests
++    Phase 2: Solution Implementation - Agent implements solution to pass tests
++    Phase 3: Test Execution & Analysis - Run tests and capture results
++    Phase 4: Iterative Refinement - If tests fail, refine solution with context
++    Phase 5: Solution Selection - Select best solution based on test pass rate
++    """
++    
++    def __init__(
++        self,
++        git_tempdir: str,
++        base_commit: str,
++        language: str,
++        max_iterations: int = 3,
++        test_timeout: int = 60,
++        early_stop_on_full_pass: bool = True,
++        logger: Optional[logging.Logger] = None
++    ):
++        """
++        Initialize the IterativeSolutionRunner.
++        
++        Args:
++            git_tempdir: Path to the git repository directory
++            base_commit: Base commit hash to compare against
++            language: Programming language of the task (python, rust, go, etc.)
++            max_iterations: Maximum number of solution refinement iterations (default 3)
++            test_timeout: Timeout in seconds for running tests
++            early_stop_on_full_pass: Stop early if all tests pass
++            logger: Logger instance for logging messages
++        """
++        self.git_tempdir = git_tempdir
++        self.base_commit = base_commit
++        self.language = language
++        self.max_iterations = max_iterations
++        self.test_timeout = test_timeout
++        self.early_stop_on_full_pass = early_stop_on_full_pass
++        self.logger = logger or logging.getLogger(__name__)
++        
++        # Store iteration history
++        self.iteration_history: List[Dict[str, Any]] = []
++        self.test_file_content: str = ""
++        self.solutions: List[Dict[str, Any]] = []
++        
++    def _log(self, message: str, level: int = logging.INFO):
++        """Log a message using the configured logger."""
++        self.logger.log(level, message)
++        
++    def _get_test_command(self) -> List[List[str]]:
++        """
++        Get the appropriate test command for the programming language.
++        
++        Returns:
++            List of command parts (list of lists for multi-step commands)
++        """
++        return TEST_COMMANDS.get(self.language, [["pytest", "-rA", "--tb=long"]])
++    
++    def _run_command_with_timeout(self, command_parts: List[List[str]], cwd: str) -> Tuple[str, str, int]:
++        """
++        Run a command with timeout and return output, error, and return code.
++        
++        Args:
++            command_parts: List of command parts (each part is a list of strings)
++            cwd: Working directory to run the command in
++            
++        Returns:
++            Tuple of (stdout, stderr, return_code)
++        """
++        try:
++            # Build the full command from parts
++            full_command = ""
++            for part in command_parts:
++                # Convert each part to a shell command
++                if isinstance(part, list):
++                    if part[0] == "sh" and len(part) >= 3 and part[1] == "-c":
++                        # Shell command
++                        full_command += f"{part[2]} && "
++                    else:
++                        # Regular command
++                        full_command += " ".join(part) + " && "
++            
++            # Remove trailing " && "
++            if full_command.endswith(" && "):
++                full_command = full_command[:-4]
++            
++            # Run the command with timeout
++            result = subprocess.run(
++                full_command,
++                shell=True,
++                cwd=cwd,
++                capture_output=True,
++                text=True,
++                timeout=self.test_timeout
++            )
++            
++            return result.stdout, result.stderr, result.returncode
++            
++        except subprocess.TimeoutExpired:
++            return "", f"Test execution timed out after {self.test_timeout} seconds", -1
++        except Exception as e:
++            return "", f"Error running test command: {str(e)}", -1
++    
++    def implement_tests(self, problem_statement: str, test_description: Optional[str] = None) -> str:
++        """
++        Phase 1: Implement comprehensive unit tests for the problem.
++        
++        Args:
++            problem_statement: The problem description
++            test_description: Optional additional test requirements
++            
++        Returns:
++            The test file content that was implemented
++        """
++        self._log("=" * 60)
++        self._log("PHASE 1: Implementing comprehensive unit tests")
++        self._log("=" * 60)
++        
++        test_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{problem_statement}
++</problem_description>
++
++**IMPORTANT: TEST-FIRST WORKFLOW - PHASE 1**
++
++Your task is to implement comprehensive unit tests for this problem BEFORE implementing the solution.
++
++**Test Requirements:**
++1. **Normal cases**: Test typical inputs and expected outputs
++2. **Edge cases**: Test boundary values, empty inputs, single elements, maximum values
++3. **Error conditions**: Test invalid inputs, type errors, and exception handling
++4. **Coverage**: Ensure tests cover all aspects mentioned in the problem statement
++
++**Instructions:**
++- Analyze the problem statement carefully to identify all test scenarios
++- Write tests in the appropriate format for {self.language} (e.g., pytest for Python, cargo test for Rust)
++- Tests should be comprehensive and catch potential bugs
++- Use descriptive test names that indicate what is being tested
++- Include comments explaining the purpose of each test case
++
++{f"Additional test requirements: {test_description}" if test_description else ""}
++
++Write the test file(s) now. Do NOT implement the solution yet - only the tests."""
++
++        # Run the agent to implement tests
++        msg_history = chat_with_agent(
++            test_instruction,
++            model=OLLAMA_MODEL,
++            msg_history=[],
++            logging=self._log
++        )
++        
++        # Extract test content from the diff
++        self.test_file_content = diff_versus_commit(self.git_tempdir, self.base_commit)
++        
++        self._log(f"Tests implemented. Diff length: {len(self.test_file_content)} chars")
++        
++        return self.test_file_content
++    
++    def validate_test_quality(self, test_content: str) -> Tuple[bool, List[str]]:
++        """
++        Validate that the tests cover edge cases and important scenarios.
++        
++        Args:
++            test_content: The test file content
++            
++        Returns:
++            Tuple of (is_valid, list of issues found)
++        """
++        issues = []
++        
++        # Check for common edge case patterns (language-agnostic checks)
++        test_lower = test_content.lower()
++        
++        # Check for empty input handling
++        if 'empty' not in test_lower and ('[]' not in test_content and '""' not in test_content and "''" not in test_content):
++            issues.append("Tests may not cover empty input cases")
++        
++        # Check for boundary/boundary value testing
++        if 'boundary' not in test_lower and 'edge' not in test_lower:
++            # This is a soft check - not all tests need these keywords
++            pass
++        
++        # Check for error/exception handling
++        if 'error' not in test_lower and 'exception' not in test_lower and 'raise' not in test_lower:
++            issues.append("Tests may not cover error conditions")
++        
++        # Check for multiple test cases
++        test_count_keywords = ['test_', 'Test', 'describe', 'it(']
++        test_count = sum(test_content.count(kw) for kw in test_count_keywords)
++        if test_count < 3:
++            issues.append(f"Only {test_count} test cases found - consider adding more comprehensive tests")
++        
++        is_valid = len(issues) == 0
++        
++        if issues:
++            self._log(f"Test quality warnings: {issues}", logging.WARNING)
++        
++        return is_valid, issues
++    
++    def implement_solution(self, problem_statement: str, iteration: int = 0, 
++                          previous_attempts: Optional[List[Dict]] = None) -> str:
++        """
++        Phase 2: Implement the solution to pass the tests.
++        
++        Args:
++            problem_statement: The problem description
++            iteration: Current iteration number (0 for first attempt)
++            previous_attempts: List of previous attempt details for context
++            
++        Returns:
++            The solution diff content
++        """
++        self._log("=" * 60)
++        self._log(f"PHASE 2: Implementing solution (iteration {iteration + 1})")
++        self._log("=" * 60)
++        
++        # Build context from previous attempts
++        context = ""
++        if previous_attempts:
++            context = "\n\n**Previous Attempts Context:**\n"
++            for attempt in previous_attempts:
++                context += f"\n--- Attempt {attempt['attempt_number']} ---\n"
++                context += f"Test Output: {attempt.get('test_output', 'N/A')}\n"
++                context += f"Pass Rate: {attempt.get('pass_rate', 'N/A')}\n"
++                if attempt.get('failures'):
++                    context += f"Failures: {attempt['failures']}\n"
++        
++        # Build the instruction
++        if iteration == 0:
++            instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{problem_statement}
++</problem_description>
++
++**IMPORTANT: TEST-FIRST WORKFLOW - PHASE 2**
++
++Comprehensive unit tests have already been implemented for this problem.
++
++**Your Task:**
++Implement the solution code that will pass all the tests.
++
++**Instructions:**
++- Review the existing test file(s) to understand the expected behavior
++- Implement the solution to pass all test cases
++- Ensure your solution handles all edge cases covered by the tests
++- Follow best practices for {self.language} programming
++- Add appropriate comments and documentation
++
++Write the solution file(s) now."""
++        else:
++            instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{problem_statement}
++</problem_description>
++
++**IMPORTANT: TEST-FIRST WORKFLOW - PHASE 2 (REFINEMENT)**
++
++Previous solution attempts have failed some tests. You need to refine the solution.
++
++{context}
++
++**Your Task:**
++Analyze the test failures and refine the solution to pass all tests.
++
++**Instructions:**
++- Review the test output and failure messages from previous attempts
++- Identify the root cause of each failure
++- Fix the bugs in the solution code
++- Ensure your fix doesn't break previously passing tests
++- Pay special attention to edge cases that are failing
++
++Write the refined solution file(s) now."""
++
++        # Run the agent to implement solution
++        msg_history = chat_with_agent(
++            instruction,
++            model=OLLAMA_MODEL,
++            msg_history=[],
++            logging=self._log
++        )
++        
++        # Extract solution diff
++        solution_diff = diff_versus_commit(self.git_tempdir, self.base_commit)
++        
++        self._log(f"Solution implemented (iteration {iteration + 1}). Diff length: {len(solution_diff)} chars")
++        
++        return solution_diff
++    
++    def run_tests(self) -> Dict[str, Any]:
++        """
++        Phase 3: Run the tests and capture results.
++        
++        Returns:
++            Dictionary with test results including:
++            - stdout: Test output
++            - stderr: Error output
++            - return_code: Exit code
++            - pass_rate: Percentage of tests passed
++            - all_passed: Boolean indicating if all tests passed
++        """
++        self._log("=" * 60)
++        self._log("PHASE 3: Running tests")
++        self._log("=" * 60)
++        
++        test_commands = self._get_test_command()
++        
++        self._log(f"Running test command for {self.language}: {test_commands}")
++        
++        stdout, stderr, return_code = self._run_command_with_timeout(
++            test_commands,
++            cwd=self.git_tempdir
++        )
++        
++        # Calculate pass rate from output
++        pass_rate = self._calculate_pass_rate(stdout, stderr, return_code)
++        all_passed = pass_rate == 100.0 or return_code == 0
++        
++        result = {
++            'stdout': stdout,
++            'stderr': stderr,
++            'return_code': return_code,
++            'pass_rate': pass_rate,
++            'all_passed': all_passed,
++            'test_output': stdout + stderr
++        }
++        
++        self._log(f"Test results: pass_rate={pass_rate}%, all_passed={all_passed}")
++        if stderr:
++            self._log(f"Test errors: {stderr}", logging.WARNING)
++        
++        return result
++    
++    def _calculate_pass_rate(self, stdout: str, stderr: str, return_code: int) -> float:
++        """
++        Calculate the test pass rate from test output.
++        
++        This is a heuristic that works across different languages and test frameworks.
++        
++        Args:
++            stdout: Standard output from test run
++            stderr: Standard error from test run
++            return_code: Exit code from test run
++            
++        Returns:
++            Pass rate as a percentage (0.0 to 100.0)
++        """
++        combined_output = stdout + stderr
++        
++        # If return code is 0, assume all tests passed
++        if return_code == 0:
++            return 100.0
++        
++        # Try to extract pass/fail counts from common test frameworks
++        
++        # pytest format: "X passed, Y failed"
++        pytest_match = re.search(r'(\d+)\s+passed.*?(\d+)\s+failed', combined_output)
++        if pytest_match:
++            passed = int(pytest_match.group(1))
++            failed = int(pytest_match.group(2))
++            total = passed + failed
++            if total > 0:
++                return (passed / total) * 100.0
++        
++        # pytest format: "X failed, Y passed"
++        pytest_match2 = re.search(r'(\d+)\s+failed.*?(\d+)\s+passed', combined_output)
++        if pytest_match2:
++            failed = int(pytest_match2.group(1))
++            passed = int(pytest_match2.group(2))
++            total = passed + failed
++            if total > 0:
++                return (passed / total) * 100.0
++        
++        # Generic: count "PASSED" and "FAILED" keywords
++        passed_count = combined_output.upper().count('PASSED')
++        failed_count = combined_output.upper().count('FAILED')
++        if passed_count + failed_count > 0:
++            return (passed_count / (passed_count + failed_count)) * 100.0
++        
++        # Cargo test format: "test result: X passed; Y failed"
++        cargo_match = re.search(r'test result:.*?(\d+)\s+passed.*?(\d+)\s+failed', combined_output)
++        if cargo_match:
++            passed = int(cargo_match.group(1))
++            failed = int(cargo_match.group(2))
++            total = passed + failed
++            if total > 0:
++                return (passed / total) * 100.0
++        
++        # Go test format: "--- PASS:" and "--- FAIL:"
++        go_passed = combined_output.count('--- PASS:')
++        go_failed = combined_output.count('--- FAIL:')
++        if go_passed + go_failed > 0:
++            return (go_passed / (go_passed + go_failed)) * 100.0
++        
++        # If we can't determine pass rate, use return code as indicator
++        # Non-zero return code means at least one test failed
++        if return_code != 0:
++            return 0.0
++        
++        return 100.0
++    
++    def analyze_failures(self, test_result: Dict[str, Any]) -> Dict[str, Any]:
++        """
++        Phase 4: Analyze test failures to guide refinement.
++        
++        Args:
++            test_result: Dictionary with test results from run_tests()
++            
++        Returns:
++            Dictionary with failure analysis including:
++            - failures: List of specific failures
++            - error_messages: Error messages from failed tests
++            - suggestions: Suggestions for fixing
++        """
++        self._log("=" * 60)
++        self._log("PHASE 4: Analyzing test failures")
++        self._log("=" * 60)
++        
++        failures = []
++        error_messages = []
++        
++        output = test_result.get('test_output', '')
++        
++        # Extract failure information from test output
++        
++        # Extract pytest failure messages
++        pytest_failures = re.findall(r'FAILED\s+(\S+).*?(?=FAILED|PASSED|ERROR|$)', output, re.DOTALL)
++        if pytest_failures:
++            failures.extend(pytest_failures)
++        
++        # Extract generic failure patterns
++        failure_patterns = [
++            r'AssertionError.*?(?=\n\s*\n|\Z)',
++            r'Error:.*?(?=\n\s*\n|\Z)',
++            r'FAILED.*?(?=\n\s*\n|\Z)',
++            r'panic:.*?(?=\n\s*\n|\Z)',  # Rust panics
++            r'thread.*?panicked.*?(?=\n\s*\n|\Z)',  # Rust thread panics
++        ]
++        
++        for pattern in failure_patterns:
++            matches = re.findall(pattern, output, re.DOTALL | re.IGNORECASE)
++            error_messages.extend(matches)
++        
++        # Generate suggestions based on error types
++        suggestions = []
++        output_lower = output.lower()
++        
++        if 'index out of range' in output_lower or 'indexerror' in output_lower:
++            suggestions.append("Check array/list bounds and handle empty inputs")
++        
++        if 'type error' in output_lower or 'typeerror' in output_lower:
++            suggestions.append("Verify input types and add type checking")
++        
++        if 'none' in output_lower or 'null' in output_lower:
++            suggestions.append("Handle null/None return values properly")
++        
++        if 'timeout' in output_lower:
++            suggestions.append("Check for infinite loops or inefficient algorithms")
++        
++        if 'assertion' in output_lower:
++            suggestions.append("Review the expected vs actual values in failing tests")
++        
++        analysis = {
++            'failures': failures,
++            'error_messages': error_messages[:5],  # Limit to 5 most relevant
++            'suggestions': suggestions,
++            'full_output': output
++        }
++        
++        self._log(f"Analysis complete: {len(failures)} failures identified, {len(suggestions)} suggestions")
++        
++        return analysis
++    
++    def select_best_solution(self) -> Optional[Dict[str, Any]]:
++        """
++        Phase 5: Select the best solution from all attempts.
++        
++        Returns:
++            Dictionary with the best solution details, or None if no solutions
++        """
++        self._log("=" * 60)
++        self._log("PHASE 5: Selecting best solution")
++        self._log("=" * 60)
++        
++        if not self.solutions:
++            self._log("No solutions to select from", logging.WARNING)
++            return None
++        
++        # Find the solution with highest pass rate
++        best_solution = max(self.solutions, key=lambda x: x.get('pass_rate', 0))
++        
++        self._log(f"Selected solution: attempt {best_solution['attempt_number']} "
++                 f"with pass_rate {best_solution['pass_rate']}%")
++        
++        return best_solution
++    
++    def run(self, problem_statement: str, test_description: Optional[str] = None) -> Dict[str, Any]:
++        """
++        Run the complete test-driven iterative solution loop.
++        
++        Args:
++            problem_statement: The problem description
++            test_description: Optional additional test requirements
++            
++        Returns:
++            Dictionary with final results including:
++            - best_solution: The selected best solution
++            - iteration_history: List of all iteration details
++            - final_pass_rate: Pass rate of the best solution
++        """
++        self._log("=" * 80)
++        self._log("Starting Test-Driven Iterative Solution Loop")
++        self._log("=" * 80)
++        
++        # Phase 1: Implement tests
++        test_content = self.implement_tests(problem_statement, test_description)
++        
++        # Validate test quality
++        is_valid, issues = self.validate_test_quality(test_content)
++        if not is_valid:
++            self._log(f"Test quality issues detected: {issues}", logging.WARNING)
++            # Continue anyway - the agent may have covered cases in different ways
++        
++        # Phase 2-4: Iterative solution implementation and testing
++        for iteration in range(self.max_iterations):
++            self._log(f"\n{'='*60}")
++            self._log(f"ITERATION {iteration + 1}/{self.max_iterations}")
++            self._log(f"{'='*60}\n")
++            
++            # Reset to base commit before each iteration
++            reset_to_commit(self.git_tempdir, self.base_commit)
++            
++            # Re-apply tests (they were reset)
++            if self.test_file_content:
++                apply_patch(self.git_tempdir, self.test_file_content)
++            
++            # Implement solution
++            solution_diff = self.implement_solution(
++                problem_statement,
++                iteration=iteration,
++                previous_attempts=self.iteration_history
++            )
++            
++            # Run tests
++            test_result = self.run_tests()
++            
++            # Analyze failures if any
++            failure_analysis = None
++            if not test_result['all_passed']:
++                failure_analysis = self.analyze_failures(test_result)
++            
++            # Record iteration
++            iteration_record = {
++                'attempt_number': iteration + 1,
++                'solution_diff': solution_diff,
++                'test_output': test_result['test_output'],
++                'pass_rate': test_result['pass_rate'],
++                'all_passed': test_result['all_passed'],
++                'failure_analysis': failure_analysis,
++                'timestamp': datetime.now().isoformat()
++            }
++            self.iteration_history.append(iteration_record)
++            
++            # Store solution for later selection
++            self.solutions.append({
++                'attempt_number': iteration + 1,
++                'solution_diff': solution_diff,
++                'pass_rate': test_result['pass_rate'],
++                'all_passed': test_result['all_passed']
++            })
++            
++            # Early stop if all tests pass
++            if test_result['all_passed'] and self.early_stop_on_full_pass:
++                self._log("All tests passed! Stopping early.", logging.INFO)
++                break
++        
++        # Phase 5: Select best solution
++        best_solution = self.select_best_solution()
++        
++        # Apply the best solution
++        if best_solution:
++            reset_to_commit(self.git_tempdir, self.base_commit)
++            # Re-apply tests
++            if self.test_file_content:
++                apply_patch(self.git_tempdir, self.test_file_content)
++            # Apply best solution
++            apply_patch(self.git_tempdir, best_solution['solution_diff'])
++        
++        result = {
++            'best_solution': best_solution,
++            'iteration_history': self.iteration_history,
++            'final_pass_rate': best_solution['pass_rate'] if best_solution else 0.0,
++            'total_iterations': len(self.iteration_history)
++        }
++        
++        self._log("=" * 80)
++        self._log(f"Test-Driven Iterative Solution Loop Complete")
++        self._log(f"Final pass rate: {result['final_pass_rate']}%")
++        self._log(f"Total iterations: {result['total_iterations']}")
++        self._log("=" * 80)
++        
++        return result

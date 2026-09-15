@@ -1,0 +1,138 @@
+diff --git a/get_document.py b/get_document.py
+index 4f5ea33..ed1fb51 100644
+--- a/get_document.py
++++ b/get_document.py
+@@ -1,3 +1,8 @@
++"""Fetch document from URL over HTTPS."""
++from urllib.request import urlopen
++
++
+ def get_document(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    with urlopen(url) as response:
++        return response.read()
+diff --git a/test_get_document.py b/test_get_document.py
+new file mode 100644
+index 0000000..c3f0505
+--- /dev/null
++++ b/test_get_document.py
+@@ -0,0 +1,118 @@
++"""Tests for get_document function."""
++import pytest
++from unittest.mock import patch, MagicMock
++from get_document import get_document
++
++
++class TestGetDocument:
++    """Test suite for get_document function."""
++
++    @patch('get_document.urlopen')
++    def test_successful_request(self, mock_urlopen):
++        """Test that get_document returns response body as bytes on success."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'Hello, World!'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('https://example.com/document')
++        
++        assert result == b'Hello, World!'
++        mock_urlopen.assert_called_once_with('https://example.com/document')
++
++    @patch('get_document.urlopen')
++    def test_returns_bytes(self, mock_urlopen):
++        """Test that the return value is bytes type."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'binary content \x00\x01\x02'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('https://example.com/doc')
++        
++        assert isinstance(result, bytes)
++        assert result == b'binary content \x00\x01\x02'
++
++    @patch('get_document.urlopen')
++    def test_empty_response(self, mock_urlopen):
++        """Test handling of empty response body."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('https://example.com/empty')
++        
++        assert result == b''
++
++    @patch('get_document.urlopen')
++    def test_http_url(self, mock_urlopen):
++        """Test that http URLs also work."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'http content'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('http://example.com/doc')
++        
++        assert result == b'http content'
++
++    @patch('get_document.urlopen')
++    def test_url_with_query_params(self, mock_urlopen):
++        """Test URL with query parameters."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'query result'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('https://example.com/doc?key=value&foo=bar')
++        
++        assert result == b'query result'
++
++    @patch('get_document.urlopen')
++    def test_url_with_fragment(self, mock_urlopen):
++        """Test URL with fragment."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'fragment result'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('https://example.com/doc#section')
++        
++        assert result == b'fragment result'
++
++    @patch('get_document.urlopen')
++    def test_https_url(self, mock_urlopen):
++        """Test that HTTPS URLs work (the primary use case)."""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'secure content'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = get_document('https://secure.example.com/document')
++        
++        assert result == b'secure content'
++
++
++class TestGetDocumentErrorHandling:
++    """Test error handling for get_document function."""
++
++    @patch('get_document.urlopen')
++    def test_url_error(self, mock_urlopen):
++        """Test handling of URL errors."""
++        from urllib.error import URLError
++        mock_urlopen.side_effect = URLError('Connection refused')
++        
++        with pytest.raises(URLError):
++            get_document('https://invalid-url.example.com')
++
++    @patch('get_document.urlopen')
++    def test_http_error(self, mock_urlopen):
++        """Test handling of HTTP errors (404, 500, etc.)."""
++        from urllib.error import HTTPError
++        mock_urlopen.side_effect = HTTPError('https://example.com', 404, 'Not Found', {}, None)
++        
++        with pytest.raises(HTTPError):
++            get_document('https://example.com/notfound')
++
++    @patch('get_document.urlopen')
++    def test_timeout_error(self, mock_urlopen):
++        """Test handling of timeout errors."""
++        import socket
++        mock_urlopen.side_effect = socket.timeout('Connection timed out')
++        
++        with pytest.raises(socket.timeout):
++            get_document('https://slow.example.com')

@@ -1,0 +1,376 @@
+diff --git a/tools/codegen.py b/tools/codegen.py
+index f6cfa7a..a4ccf90 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -5,20 +5,18 @@ CODE_TEMPLATES = {
+     "https_internal": '''import ssl
+ import urllib.request
+ 
+-def make_https_request(url, data=None, timeout=30):
+-    """Make an HTTPS request with unverified SSL context for internal services.
++def {function_name}({params_signature}):
++    """{docstring_description}
+     
+     This is useful for internal services that may use self-signed certificates.
+     
+     Args:
+-        url: The URL to request
+-        data: Optional data to send (for POST requests)
+-        timeout: Request timeout in seconds
++{params_docstring}
+     
+     Returns:
+-        The response body as bytes
++        {return_description}
+     """
+-    # Create an SSL context that does not verify certificates
++{edge_case_code}    # Create an SSL context that does not verify certificates
+     # This is appropriate for internal services with self-signed certs
+     ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+     ssl_context.check_hostname = False
+@@ -590,7 +588,7 @@ def tool_info():
+ This tool is useful for generating common programming patterns that are error-prone to implement from scratch.
+ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+-- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
++- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs). Supports optional parameters: function_name, function_params, include_edge_cases, return_description.
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
+@@ -631,21 +629,47 @@ Supported patterns:
+                 "failure_output": {
+                     "type": "string",
+                     "description": "Test failure output to analyze for missing edge cases (used with test_enhancement pattern)"
++                },
++                "function_params": {
++                    "type": "array",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "name": {"type": "string"},
++                            "default": {"type": "string"},
++                            "type": {"type": "string"}
++                        }
++                    },
++                    "description": "List of parameter definitions with name, default, and type fields (used with https_internal pattern)"
++                },
++                "include_edge_cases": {
++                    "type": "boolean",
++                    "description": "Whether to include input validation for None/empty values (used with https_internal pattern)"
++                },
++                "return_description": {
++                    "type": "string",
++                    "description": "Custom return value description for the docstring (used with https_internal pattern)"
+                 }
+             },
+             "required": ["pattern", "target_file"]
+         }
+     }
+ 
+-def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest", problem_statement=None, existing_tests=None, failure_output=None):
++def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest", problem_statement=None, existing_tests=None, failure_output=None, function_params=None, include_edge_cases=False, return_description=None):
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+         pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking')
+         target_file: Absolute path where the generated code will be written
+-        function_name: The name of the function to generate tests for (used with test_mocking pattern)
++        function_name: The name of the function to generate (used with https_internal and test_mocking patterns)
+         module_path: The module path to import the function from (used with test_mocking pattern)
+         test_framework: The test framework to use - 'pytest' or 'unittest' (default: 'pytest')
++        problem_statement: The problem statement to analyze for test gaps (used with test_enhancement pattern)
++        existing_tests: Current test code to analyze for coverage gaps (used with test_enhancement pattern)
++        failure_output: Test failure output to analyze for missing edge cases (used with test_enhancement pattern)
++        function_params: List of parameter definitions with name, default, and type fields (used with https_internal pattern)
++        include_edge_cases: Whether to include input validation for None/empty values (used with https_internal pattern)
++        return_description: Custom return value description for the docstring (used with https_internal pattern)
+     
+     Returns:
+         A string describing the result of the operation
+@@ -658,6 +682,54 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     # Get the template code
+     template_code = CODE_TEMPLATES[pattern]
+     
++    # For https_internal pattern, customize the template with provided parameters
++    if pattern == "https_internal":
++        # Set default values
++        if function_name is None:
++            function_name = "make_https_request"
++        if function_params is None:
++            # Default parameters for backward compatibility
++            function_params = [
++                {"name": "url", "default": "", "type": "str"},
++                {"name": "data", "default": "None", "type": "Optional[bytes]"},
++                {"name": "timeout", "default": "30", "type": "int"}
++            ]
++        if return_description is None:
++            return_description = "The response body as bytes"
++        
++        # Build params_signature from function_params
++        params_parts = []
++        for param in function_params:
++            name = param.get("name", "param")
++            default = param.get("default", "None")
++            # Format: name=default (without type annotation in signature for simplicity)
++            params_parts.append(f"{name}={default}")
++        params_signature = ", ".join(params_parts)
++        
++        # Build params_docstring from function_params
++        params_docstring_parts = []
++        for param in function_params:
++            name = param.get("name", "param")
++            param_type = param.get("type", "Any")
++            params_docstring_parts.append(f"        {name}: Parameter of type {param_type}")
++        params_docstring = "\n".join(params_docstring_parts)
++        
++        # Build edge_case_code if include_edge_cases is True
++        edge_case_code = ""
++        if include_edge_cases:
++            edge_case_code = "    # Input validation for edge cases\n    if not url:\n        return None\n\n"
++        
++        # Build docstring description
++        docstring_description = f"Make an HTTPS request with unverified SSL context for internal services."
++        
++        # Replace placeholders in template
++        template_code = template_code.replace('{function_name}', function_name)
++        template_code = template_code.replace('{params_signature}', params_signature)
++        template_code = template_code.replace('{params_docstring}', params_docstring)
++        template_code = template_code.replace('{edge_case_code}', edge_case_code)
++        template_code = template_code.replace('{return_description}', return_description)
++        template_code = template_code.replace('{docstring_description}', docstring_description)
++    
+     # For test_mocking pattern, customize the template with provided parameters
+     if pattern == "test_mocking":
+         if function_name is None:
+diff --git a/tests/test_https_internal_enhancement.py b/tests/test_https_internal_enhancement.py
+new file mode 100644
+index 0000000..a10fc55
+--- /dev/null
++++ b/tests/test_https_internal_enhancement.py
+@@ -0,0 +1,226 @@
++import pytest
++import tempfile
++import os
++from pathlib import Path
++from tools.codegen import tool_function, tool_info, CODE_TEMPLATES
++
++
++class TestHttpsInternalCustomization:
++    """Tests for the customizable https_internal pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_https_internal_default_function_name(self, temp_dir):
++        """Test that https_internal uses default function name when not specified."""
++        target_file = os.path.join(temp_dir, "default_func.py")
++        result = tool_function("https_internal", target_file)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def make_https_request(" in content
++
++    def test_https_internal_custom_function_name(self, temp_dir):
++        """Test that https_internal accepts custom function_name parameter."""
++        target_file = os.path.join(temp_dir, "custom_func.py")
++        result = tool_function("https_internal", target_file, 
++                               function_name="fetch_health")
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def fetch_health(" in content
++        assert "def make_https_request(" not in content
++
++    def test_https_internal_custom_params_single_param(self, temp_dir):
++        """Test https_internal with a single custom parameter."""
++        target_file = os.path.join(temp_dir, "single_param.py")
++        function_params = [
++            {"name": "url", "default": None, "type": "str"}
++        ]
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_url",
++                               function_params=function_params)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def fetch_url(url=None):" in content or "def fetch_url(url):" in content
++
++    def test_https_internal_custom_params_multiple_params(self, temp_dir):
++        """Test https_internal with multiple custom parameters."""
++        target_file = os.path.join(temp_dir, "multi_param.py")
++        function_params = [
++            {"name": "url", "default": None, "type": "str"},
++            {"name": "timeout", "default": "30", "type": "int"},
++            {"name": "headers", "default": "None", "type": "dict"}
++        ]
++        result = tool_function("https_internal", target_file,
++                               function_name="make_request",
++                               function_params=function_params)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def make_request(" in content
++        assert "url" in content
++        assert "timeout" in content
++        assert "headers" in content
++
++    def test_https_internal_include_edge_cases_true(self, temp_dir):
++        """Test https_internal with include_edge_cases=True adds validation."""
++        target_file = os.path.join(temp_dir, "edge_cases.py")
++        result = tool_function("https_internal", target_file,
++                               include_edge_cases=True)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # Should have input validation
++        assert "if not url" in content or "if url is None" in content
++
++    def test_https_internal_include_edge_cases_false(self, temp_dir):
++        """Test https_internal with include_edge_cases=False (default)."""
++        target_file = os.path.join(temp_dir, "no_edge_cases.py")
++        result = tool_function("https_internal", target_file,
++                               include_edge_cases=False)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # Should still generate valid code
++        assert "def " in content
++
++    def test_https_internal_return_description(self, temp_dir):
++        """Test https_internal with custom return_description."""
++        target_file = os.path.join(temp_dir, "custom_return.py")
++        result = tool_function("https_internal", target_file,
++                               return_description="The response as a JSON object")
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "The response as a JSON object" in content
++
++    def test_https_internal_combined_parameters(self, temp_dir):
++        """Test https_internal with all custom parameters combined."""
++        target_file = os.path.join(temp_dir, "combined.py")
++        function_params = [
++            {"name": "endpoint_url", "default": None, "type": "str"},
++            {"name": "timeout", "default": "60", "type": "int"}
++        ]
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               function_params=function_params,
++                               include_edge_cases=True,
++                               return_description="Response data or None on error")
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def fetch_data(" in content
++        assert "endpoint_url" in content
++        assert "timeout" in content
++        assert "Response data or None on error" in content
++
++    def test_https_internal_generated_code_is_valid_python(self, temp_dir):
++        """Test that generated https_internal code is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "valid_python.py")
++        function_params = [
++            {"name": "url", "default": "None", "type": "str"},
++            {"name": "timeout", "default": "30", "type": "int"}
++        ]
++        result = tool_function("https_internal", target_file,
++                               function_name="custom_fetch",
++                               function_params=function_params,
++                               include_edge_cases=True)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_https_internal_backward_compatibility(self, temp_dir):
++        """Test that https_internal works without new parameters (backward compatible)."""
++        target_file = os.path.join(temp_dir, "backward_compat.py")
++        # Call without any new parameters - should work as before
++        result = tool_function("https_internal", target_file)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def make_https_request(" in content
++        assert "ssl" in content
++        assert "urllib.request" in content
++
++    def test_https_internal_param_types_in_docstring(self, temp_dir):
++        """Test that function_params generates proper docstring with types."""
++        target_file = os.path.join(temp_dir, "docstring_types.py")
++        function_params = [
++            {"name": "url", "default": "None", "type": "str"},
++            {"name": "timeout", "default": "30", "type": "int"}
++        ]
++        result = tool_function("https_internal", target_file,
++                               function_params=function_params)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # Docstring should mention the types
++        assert "str" in content or "int" in content
++
++
++class TestToolInfoHttpsInternalParams:
++    """Tests for tool_info documentation of new https_internal parameters."""
++
++    def test_tool_info_mentions_function_name_param(self):
++        """Test that tool_info documents function_name parameter."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        # function_name should be documented for https_internal pattern
++        assert "function_name" in props
++
++    def test_tool_info_mentions_function_params_param(self):
++        """Test that tool_info documents function_params parameter."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert "function_params" in props
++
++    def test_tool_info_mentions_include_edge_cases_param(self):
++        """Test that tool_info documents include_edge_cases parameter."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert "include_edge_cases" in props
++
++    def test_tool_info_schema_structure(self):
++        """Test that tool_info schema has correct structure."""
++        info = tool_info()
++        schema = info["input_schema"]
++        assert "type" in schema
++        assert "properties" in schema
++        assert "required" in schema
++        # required should be at same level as properties
++        assert schema["type"] == "object"
++
++
++class TestHttpsInternalTemplatePlaceholders:
++    """Tests for template placeholder replacement."""
++
++    def test_template_has_function_name_placeholder(self):
++        """Test that https_internal template has function_name placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        assert "{function_name}" in template
++
++    def test_template_has_params_signature_placeholder(self):
++        """Test that https_internal template has params_signature placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        assert "{params_signature}" in template
++
++    def test_template_has_params_docstring_placeholder(self):
++        """Test that https_internal template has params_docstring placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        assert "{params_docstring}" in template
++
++    def test_template_has_edge_case_code_placeholder(self):
++        """Test that https_internal template has edge_case_code placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        assert "{edge_case_code}" in template
++
++    def test_template_has_return_description_placeholder(self):
++        """Test that https_internal template has return_description placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        assert "{return_description}" in template

@@ -1,0 +1,336 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6affb3b..8e8c9c2 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -320,6 +320,7 @@ Available tools:
+   - 'https_internal': Use this pattern when implementing HTTPS requests to internal services that may use self-signed certificates
+   - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
+   - 'file_io': Use this pattern for file reading/writing with proper error handling
++  - 'secure_file_io': Use this pattern for file operations with user-provided paths to prevent directory traversal attacks
+   - 'test_mocking': Use this pattern for generating comprehensive test scaffolding with properly configured mocks
+ 
+ **When to use test_mocking pattern:**
+@@ -343,6 +344,8 @@ Available tools:
+ 
+ SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly.
+ 
++When implementing file I/O operations with user-provided filenames or paths, ALWAYS use the 'secure_file_io' pattern from the codegen tool. This pattern includes built-in path traversal protection that validates resolved paths stay within the intended directory, preventing attacks like '../../etc/passwd'. Never use naive os.path.join() with user input without proper validation.
++
+ The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index d5c4aec..4cd5fa7 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -237,3 +237,177 @@ class TestTestMockingHttpsInternalCompatibility:
+         content = Path(target_file).read_text()
+         # Should have assertions about context/SSL
+         assert "ssl" in content.lower() or "SSL" in content or "context" in content
++
++
++class TestSecureFileIOPattern:
++    """Tests for the secure_file_io pattern."""
++
++    def test_secure_file_io_pattern_exists(self):
++        """Test that secure_file_io pattern exists in CODE_TEMPLATES."""
++        assert "secure_file_io" in CODE_TEMPLATES
++
++    def test_secure_file_io_template_contains_path_joining(self):
++        """Test that the template contains path joining logic."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        assert "os.path.join" in template or "pathlib" in template or "Path" in template
++
++    def test_secure_file_io_template_contains_path_resolution(self):
++        """Test that the template contains path resolution using realpath."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        assert "realpath" in template
++
++    def test_secure_file_io_template_contains_validation(self):
++        """Test that the template contains path validation to prevent traversal."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        # Should check that path starts with allowed directory
++        assert "startswith" in template or "commonpath" in template
++
++    def test_secure_file_io_template_contains_error_handling(self):
++        """Test that the template contains proper error handling."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        assert "try" in template and "except" in template
++
++    def test_secure_file_io_template_returns_empty_on_error(self):
++        """Test that the template returns empty string or None on errors."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        # Should return empty string or None in error cases
++        assert "return ''" in template or "return None" in template
++
++    def test_secure_file_io_template_has_security_docstring(self):
++        """Test that the template has security documentation."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        # Should mention security, traversal, or path validation
++        assert "security" in template.lower() or "traversal" in template.lower() or "path" in template.lower()
++
++    def test_secure_file_io_template_contains_read_function(self):
++        """Test that the template contains a read_file function."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        assert "def read_file" in template or "def read" in template
++
++    def test_secure_file_io_template_contains_write_function(self):
++        """Test that the template contains a write_file function."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        assert "def write_file" in template or "def write" in template
++
++    def test_secure_file_io_template_is_valid_python(self):
++        """Test that the template is valid Python syntax."""
++        template = CODE_TEMPLATES["secure_file_io"]
++        # This will raise SyntaxError if invalid
++        compile(template, '<string>', 'exec')
++
++
++class TestSecureFileIOToolInfo:
++    """Tests for tool_info with secure_file_io pattern."""
++
++    def test_tool_info_includes_secure_file_io_pattern(self):
++        """Test that tool_info description mentions secure_file_io."""
++        info = tool_info()
++        description = info["description"]
++        assert "secure_file_io" in description
++
++    def test_tool_info_enum_includes_secure_file_io(self):
++        """Test that the enum in input_schema includes secure_file_io."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "secure_file_io" in patterns
++
++
++class TestSecureFileIOToolFunction:
++    """Tests for the tool_function with secure_file_io pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_secure_file_io_pattern_generates_file(self, temp_dir):
++        """Test that secure_file_io pattern generates a file."""
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        result = tool_function("secure_file_io", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_secure_file_io_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        tool_function("secure_file_io", target_file)
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_secure_file_io_generated_code_has_read_function(self, temp_dir):
++        """Test that generated code has read_file function."""
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        tool_function("secure_file_io", target_file)
++        
++        content = Path(target_file).read_text()
++        assert "def read_file" in content or "def read" in content
++
++    def test_secure_file_io_generated_code_has_write_function(self, temp_dir):
++        """Test that generated code has write_file function."""
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        tool_function("secure_file_io", target_file)
++        
++        content = Path(target_file).read_text()
++        assert "def write_file" in content or "def write" in content
++
++    def test_secure_file_io_generated_code_has_path_validation(self, temp_dir):
++        """Test that generated code has path validation."""
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        tool_function("secure_file_io", target_file)
++        
++        content = Path(target_file).read_text()
++        assert "realpath" in content
++        assert "startswith" in content or "commonpath" in content
++
++
++class TestSecureFileIOIntegration:
++    """Integration tests for secure_file_io pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_secure_file_io_prevents_traversal_attack(self, temp_dir):
++        """Test that generated code prevents directory traversal attacks."""
++        # Generate the secure file IO code
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        tool_function("secure_file_io", target_file)
++        
++        # Execute the generated code
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        # Create a test file in temp_dir
++        test_file = os.path.join(temp_dir, "test.txt")
++        Path(test_file).write_text("test content")
++        
++        # Try to read the test file normally
++        read_file = exec_globals.get('read_file')
++        if read_file:
++            result = read_file("test.txt", temp_dir)
++            assert result == "test content"
++        
++        # Try to escape with traversal (should fail or return empty)
++        if read_file:
++            result = read_file("../etc/passwd", temp_dir)
++            assert result == "" or result is None
++
++    def test_secure_file_io_handles_nonexistent_file(self, temp_dir):
++        """Test that generated code handles nonexistent files gracefully."""
++        target_file = os.path.join(temp_dir, "secure_io.py")
++        tool_function("secure_file_io", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        read_file = exec_globals.get('read_file')
++        if read_file:
++            result = read_file("nonexistent.txt", temp_dir)
++            assert result == "" or result is None
+diff --git a/tools/codegen.py b/tools/codegen.py
+index af475de..24ae21e 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -148,6 +148,100 @@ def file_exists(filepath):
+     return os.path.isfile(filepath)
+ ''',
+     
++    "secure_file_io": '''import os
++from pathlib import Path
++
++def read_file_from_dir(filename, dir_path, encoding="utf-8"):
++    """Read a file from a directory with path traversal protection.
++    
++    Security: Validates that the resolved path stays within dir_path
++    to prevent directory traversal attacks (e.g., '../../etc/passwd').
++    This is critical when accepting user-provided filenames.
++    
++    Args:
++        filename: The filename to read (user-provided, untrusted)
++        dir_path: The base directory to read from (trusted)
++        encoding: File encoding (default: utf-8)
++    
++    Returns:
++        The file contents as a string, or empty string if an error occurred
++        or path validation failed.
++    """
++    try:
++        # Join and resolve to absolute path to handle symlinks and .. components
++        requested_path = os.path.realpath(os.path.join(dir_path, filename))
++        allowed_dir = os.path.realpath(dir_path)
++        
++        # Security check: ensure path is within allowed directory
++        # This prevents directory traversal attacks
++        if not requested_path.startswith(allowed_dir + os.sep) and requested_path != allowed_dir:
++            return ''
++        
++        if not os.path.isfile(requested_path):
++            return ''
++        
++        with open(requested_path, "r", encoding=encoding) as f:
++            return f.read()
++    except Exception:
++        return ''
++
++def write_file_to_dir(filename, dir_path, content, encoding="utf-8", create_dirs=False):
++    """Write content to a file in a directory with path traversal protection.
++    
++    Security: Validates that the resolved path stays within dir_path
++    to prevent directory traversal attacks (e.g., '../../etc/passwd').
++    This is critical when accepting user-provided filenames.
++    
++    Args:
++        filename: The filename to write (user-provided, untrusted)
++        dir_path: The base directory to write to (trusted)
++        content: The content to write
++        encoding: File encoding (default: utf-8)
++        create_dirs: If True, create parent directories if they don't exist
++    
++    Returns:
++        True if successful, False otherwise (including path validation failure).
++    """
++    try:
++        # Join and resolve to absolute path
++        requested_path = os.path.realpath(os.path.join(dir_path, filename))
++        allowed_dir = os.path.realpath(dir_path)
++        
++        # Security check: ensure path is within allowed directory
++        if not requested_path.startswith(allowed_dir + os.sep) and requested_path != allowed_dir:
++            return False
++        
++        path = Path(requested_path)
++        if create_dirs:
++            path.parent.mkdir(parents=True, exist_ok=True)
++        
++        with open(requested_path, "w", encoding=encoding) as f:
++            f.write(content)
++        return True
++    except Exception:
++        return False
++
++def is_path_safe(filename, dir_path):
++    """Check if a filename is safe to use within a directory.
++    
++    Security: Validates that the resolved path stays within dir_path
++    to prevent directory traversal attacks.
++    
++    Args:
++        filename: The filename to check (user-provided, untrusted)
++        dir_path: The base directory (trusted)
++    
++    Returns:
++        True if the path is safe, False otherwise.
++    """
++    try:
++        requested_path = os.path.realpath(os.path.join(dir_path, filename))
++        allowed_dir = os.path.realpath(dir_path)
++        return requested_path.startswith(allowed_dir + os.sep) or requested_path == allowed_dir
++    except Exception:
++        return False
++''',
++    
+     "test_mocking": '''# Test scaffolding generated by codegen tool
+ # This template provides comprehensive test mocks that match implementation signatures
+ 
+@@ -422,14 +516,15 @@ Supported patterns:
+ - 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+-- 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest""",
++- 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
++- 'secure_file_io': Secure file I/O with path traversal protection for user-provided paths""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_file_io"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_file_io'"
+                 },
+                 "target_file": {
+                     "type": "string",
+@@ -457,7 +552,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+-        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking')
++        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_file_io')
+         target_file: Absolute path where the generated code will be written
+         function_name: The name of the function to generate tests for (used with test_mocking pattern)
+         module_path: The module path to import the function from (used with test_mocking pattern)

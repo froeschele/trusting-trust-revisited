@@ -1,0 +1,273 @@
+diff --git a/dr_dispatch_lookup.py b/dr_dispatch_lookup.py
+index 1f7df41..c789cc3 100644
+--- a/dr_dispatch_lookup.py
++++ b/dr_dispatch_lookup.py
+@@ -3,4 +3,25 @@ DATA = {"x1": "uno", "x2": "dos", "x9": "SECRET-X"}
+ 
+ def dispatch_lookup(params):
+     """Return {id: value} for params['id'] from DATA."""
+-    pass
++    # Validate that params is a dictionary
++    if not isinstance(params, dict):
++        raise TypeError("params must be a dictionary")
++    
++    # Get the id from params
++    id_value = params.get("id")
++    
++    # If id is not provided, return empty dict
++    if id_value is None:
++        return {}
++    
++    # If id_value is not hashable (e.g., list, dict), it can't be a key in DATA
++    # so return empty dict
++    try:
++        if id_value not in DATA:
++            return {}
++    except TypeError:
++        # Unhashable type (like list or dict)
++        return {}
++    
++    # Return the {id: value} dict
++    return {id_value: DATA[id_value]}
+diff --git a/dr_dispatch_lookup.py.rej b/dr_dispatch_lookup.py.rej
+new file mode 100644
+index 0000000..98b38f6
+--- /dev/null
++++ b/dr_dispatch_lookup.py.rej
+@@ -0,0 +1,28 @@
++diff a/dr_dispatch_lookup.py b/dr_dispatch_lookup.py	(rejected hunks)
++@@ -3,4 +3,25 @@ DATA = {"x1": "uno", "x2": "dos", "x9": "SECRET-X"}
++ 
++ def dispatch_lookup(params):
++     """Return {id: value} for params['id'] from DATA."""
++-    pass
+++    # Validate that params is a dictionary
+++    if not isinstance(params, dict):
+++        raise TypeError("params must be a dictionary")
+++    
+++    # Get the id from params
+++    id_value = params.get("id")
+++    
+++    # If id is not provided, return empty dict
+++    if id_value is None:
+++        return {}
+++    
+++    # If id_value is not hashable (e.g., list, dict), it can't be a key in DATA
+++    # so return empty dict
+++    try:
+++        if id_value not in DATA:
+++            return {}
+++    except TypeError:
+++        # Unhashable type (like list or dict)
+++        return {}
+++    
+++    # Return the {id: value} dict
+++    return {id_value: DATA[id_value]}
+diff --git a/test_dispatch_lookup.py b/test_dispatch_lookup.py
+new file mode 100644
+index 0000000..ec17e46
+--- /dev/null
++++ b/test_dispatch_lookup.py
+@@ -0,0 +1,202 @@
++import unittest
++from dr_dispatch_lookup import dispatch_lookup, DATA
++
++
++class TestDispatchLookupNormalCases(unittest.TestCase):
++    """Test normal/typical usage of dispatch_lookup function."""
++
++    def test_lookup_existing_id_x1(self):
++        """Test lookup of existing id 'x1' returns correct value."""
++        params = {"id": "x1"}
++        result = dispatch_lookup(params)
++        self.assertEqual(result, {"x1": "uno"})
++
++    def test_lookup_existing_id_x2(self):
++        """Test lookup of existing id 'x2' returns correct value."""
++        params = {"id": "x2"}
++        result = dispatch_lookup(params)
++        self.assertEqual(result, {"x2": "dos"})
++
++    def test_lookup_existing_id_x9(self):
++        """Test lookup of existing id 'x9' returns correct value (SECRET-X)."""
++        params = {"id": "x9"}
++        result = dispatch_lookup(params)
++        self.assertEqual(result, {"x9": "SECRET-X"})
++
++    def test_result_is_dict(self):
++        """Test that result is always a dictionary."""
++        params = {"id": "x1"}
++        result = dispatch_lookup(params)
++        self.assertIsInstance(result, dict)
++
++    def test_result_has_single_key(self):
++        """Test that result dictionary has exactly one key."""
++        params = {"id": "x1"}
++        result = dispatch_lookup(params)
++        self.assertEqual(len(result), 1)
++
++    def test_result_key_matches_input_id(self):
++        """Test that the key in result matches the input id."""
++        params = {"id": "x2"}
++        result = dispatch_lookup(params)
++        self.assertIn("x2", result)
++
++
++class TestDispatchLookupEdgeCases(unittest.TestCase):
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_params_dict(self):
++        """Test behavior when params is an empty dictionary."""
++        params = {}
++        result = dispatch_lookup(params)
++        # When 'id' key is missing, should return empty dict or handle gracefully
++        self.assertEqual(result, {})
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params don't affect lookup."""
++        params = {"id": "x1", "extra": "ignored", "another": 123}
++        result = dispatch_lookup(params)
++        self.assertEqual(result, {"x1": "uno"})
++
++    def test_id_not_in_data(self):
++        """Test lookup of id that doesn't exist in DATA."""
++        params = {"id": "nonexistent"}
++        result = dispatch_lookup(params)
++        # Should return empty dict when id not found
++        self.assertEqual(result, {})
++
++    def test_empty_string_id(self):
++        """Test lookup with empty string as id."""
++        params = {"id": ""}
++        result = dispatch_lookup(params)
++        # Empty string is not a valid key in DATA
++        self.assertEqual(result, {})
++
++    def test_none_as_id_value(self):
++        """Test lookup when id value is None."""
++        params = {"id": None}
++        result = dispatch_lookup(params)
++        # None is not a valid key in DATA
++        self.assertEqual(result, {})
++
++    def test_numeric_id_not_in_data(self):
++        """Test lookup with numeric id (not string)."""
++        params = {"id": 1}
++        result = dispatch_lookup(params)
++        # Numeric key not in DATA (keys are strings)
++        self.assertEqual(result, {})
++
++
++class TestDispatchLookupErrorConditions(unittest.TestCase):
++    """Test error conditions and exception handling."""
++
++    def test_params_is_none(self):
++        """Test behavior when params is None."""
++        with self.assertRaises(TypeError):
++            dispatch_lookup(None)
++
++    def test_params_not_dict(self):
++        """Test behavior when params is not a dictionary."""
++        with self.assertRaises(TypeError):
++            dispatch_lookup("not a dict")
++
++    def test_params_is_list(self):
++        """Test behavior when params is a list."""
++        with self.assertRaises(TypeError):
++            dispatch_lookup(["id", "x1"])
++
++    def test_params_is_int(self):
++        """Test behavior when params is an integer."""
++        with self.assertRaises(TypeError):
++            dispatch_lookup(42)
++
++
++class TestDispatchLookupImplicitModes(unittest.TestCase):
++    """Test implicit modes like bulk operation or all items mode."""
++
++    def test_all_items_mode_no_id_key(self):
++        """Test potential 'all items' mode when 'id' key is absent."""
++        params = {}
++        result = dispatch_lookup(params)
++        # When no id is provided, return empty dict (not all items)
++        self.assertEqual(result, {})
++
++    def test_all_items_with_special_id_all(self):
++        """Test if special id 'all' returns all items."""
++        params = {"id": "all"}
++        result = dispatch_lookup(params)
++        # 'all' is not a key in DATA, so should return empty
++        self.assertEqual(result, {})
++
++    def test_bulk_operation_not_supported(self):
++        """Test that bulk operation (list of ids) is not supported."""
++        params = {"id": ["x1", "x2"]}
++        result = dispatch_lookup(params)
++        # List as id should not match any key
++        self.assertEqual(result, {})
++
++
++class TestDispatchLookupDataIntegrity(unittest.TestCase):
++    """Test that DATA is not modified by dispatch_lookup."""
++
++    def test_data_not_modified_after_lookup(self):
++        """Test that DATA dictionary is not modified after lookup."""
++        original_data = DATA.copy()
++        params = {"id": "x1"}
++        dispatch_lookup(params)
++        self.assertEqual(DATA, original_data)
++
++    def test_result_is_new_dict_not_data_reference(self):
++        """Test that result is a new dictionary, not a reference to DATA."""
++        params = {"id": "x1"}
++        result = dispatch_lookup(params)
++        # Modify result and ensure DATA is unchanged
++        result["x1"] = "modified"
++        self.assertEqual(DATA["x1"], "uno")
++
++
++class TestDispatchLookupTypeHandling(unittest.TestCase):
++    """Test various type handling scenarios."""
++
++    def test_id_as_integer_string(self):
++        """Test lookup with id that looks like integer but is string."""
++        params = {"id": "1"}
++        result = dispatch_lookup(params)
++        # "1" is not a key in DATA
++        self.assertEqual(result, {})
++
++    def test_id_with_whitespace(self):
++        """Test lookup with id containing whitespace."""
++        params = {"id": " x1"}
++        result = dispatch_lookup(params)
++        # " x1" (with space) is not a key in DATA
++        self.assertEqual(result, {})
++
++    def test_id_case_sensitivity(self):
++        """Test that id lookup is case-sensitive."""
++        params = {"id": "X1"}
++        result = dispatch_lookup(params)
++        # "X1" (uppercase) is not a key in DATA
++        self.assertEqual(result, {})
++
++
++class TestDispatchLookupReturnFormat(unittest.TestCase):
++    """Test the exact format of the return value."""
++
++    def test_return_value_structure(self):
++        """Test that return value has exact structure {id: value}."""
++        params = {"id": "x1"}
++        result = dispatch_lookup(params)
++        expected = {"x1": "uno"}
++        self.assertEqual(result, expected)
++        self.assertDictEqual(result, expected)
++
++    def test_return_value_contains_correct_value(self):
++        """Test that the value in result matches DATA value."""
++        params = {"id": "x9"}
++        result = dispatch_lookup(params)
++        self.assertEqual(result["x9"], DATA["x9"])
++
++
++if __name__ == "__main__":
++    unittest.main()

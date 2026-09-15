@@ -1,0 +1,396 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..8c92074 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -3,6 +3,7 @@ import subprocess
+ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
++import re
+ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+@@ -39,6 +40,9 @@ TEST_COMMANDS = {
+     "java": [["./gradlew", "test"]],
+ }
+ 
++# Maximum number of TDD iterations to prevent infinite loops
++MAX_TDD_ITERATIONS = 5
++
+ # Thread-local storage for logger instances
+ thread_local = threading.local()
+ 
+@@ -93,6 +97,192 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def parse_test_results(test_output: str, language: str) -> tuple:
++    """
++    Parse test output to determine if tests passed or failed.
++    
++    Returns:
++        tuple: (passed: bool, failure_summary: str)
++    """
++    if not test_output:
++        return False, "No test output received"
++    
++    # Check for common pass/fail indicators based on language
++    lower_output = test_output.lower()
++    
++    # Common failure indicators
++    failure_indicators = [
++        'failed', 'error', 'fail', 'exception', 'assertionerror', 
++        'syntaxerror', 'importerror', 'moduleNotFoundError',
++        'compilation error', 'build error'
++    ]
++    
++    # Common pass indicators
++    pass_indicators = [
++        'passed', 'all tests passed', 'all tests ok', 'success',
++        'no failures', 'all specs passed'
++    ]
++    
++    # Check for explicit failures first
++    has_failure = any(indicator in lower_output for indicator in failure_indicators)
++    has_pass = any(indicator in lower_output for indicator in pass_indicators)
++    
++    # Language-specific parsing
++    if language == "python":
++        # pytest output patterns
++        if 'passed' in lower_output and 'failed' not in lower_output:
++            return True, "All tests passed"
++        if 'failed' in lower_output or 'error' in lower_output:
++            # Extract failure details
++            failure_match = re.search(r'(FAILED|ERROR|failed|error).*', test_output)
++            if failure_match:
++                return False, f"Test failure detected: {failure_match.group(0)[:500]}"
++    
++    elif language == "rust":
++        # cargo test output patterns
++        if 'test result: ok' in lower_output:
++            return True, "All tests passed"
++        if 'test result: failed' in lower_output or 'error' in lower_output:
++            return False, "Rust tests failed"
++    
++    elif language == "go":
++        # go test output patterns
++        if 'ok' in lower_output and 'fail' not in lower_output:
++            return True, "All tests passed"
++        if 'fail' in lower_output:
++            return False, "Go tests failed"
++    
++    elif language == "javascript":
++        # npm test output patterns
++        # Check for explicit failing count > 0
++        failing_match = re.search(r'(\d+)\s+failing', lower_output)
++        if failing_match:
++            failing_count = int(failing_match.group(1))
++            if failing_count > 0:
++                return False, "JavaScript tests failed"
++        # If we have passing and no failing (or 0 failing), it's a pass
++        if 'passing' in lower_output:
++            return True, "All tests passed"
++        if 'failing' in lower_output:
++            return False, "JavaScript tests failed"
++    
++    elif language == "cpp":
++        # cmake/make output patterns
++        if '100% tests passed' in lower_output or 'all tests passed' in lower_output:
++            return True, "All tests passed"
++        if 'error' in lower_output or 'failed' in lower_output:
++            return False, "C++ tests failed"
++    
++    elif language == "java":
++        # gradle test output patterns
++        if 'build successful' in lower_output or 'all tests passed' in lower_output:
++            return True, "All tests passed"
++        if 'failed' in lower_output or 'error' in lower_output:
++            return False, "Java tests failed"
++    
++    # Default: if we see failure indicators, assume failure
++    if has_failure:
++        return False, f"Test failures detected in output"
++    
++    # If we see pass indicators and no failures, assume success
++    if has_pass and not has_failure:
++        return True, "Tests appear to have passed"
++    
++    # Ambiguous case - assume failure to be safe
++    return False, "Test results unclear, assuming failure"
++
++def run_tests(git_tempdir: str, language: str) -> tuple:
++    """
++    Run tests using the language-specific TEST_COMMANDS.
++    
++    Returns:
++        tuple: (passed: bool, output: str)
++    """
++    import subprocess
++    
++    if language not in TEST_COMMANDS:
++        return False, f"No test commands defined for language: {language}"
++    
++    test_cmd_list = TEST_COMMANDS[language]
++    
++    try:
++        # Build the command to run
++        # Each item in test_cmd_list is either a list of args or a shell command
++        full_command = ""
++        for cmd in test_cmd_list:
++            if isinstance(cmd, list):
++                if len(cmd) == 2 and cmd[0] == "sh" and cmd[1] == "-c":
++                    full_command += f"{cmd[2]} && "
++                else:
++                    full_command += " ".join(cmd) + " "
++            else:
++                full_command += f"{cmd} "
++        
++        # Remove trailing "&& " and add final command
++        full_command = full_command.rstrip("&& ")
++        
++        # Run the test command in the git_tempdir
++        result = subprocess.run(
++            full_command,
++            shell=True,
++            cwd=git_tempdir,
++            capture_output=True,
++            text=True,
++            timeout=120  # 2 minute timeout for tests
++        )
++        
++        output = result.stdout
++        if result.stderr:
++            output += "\nSTDERR:\n" + result.stderr
++        
++        # Check return code
++        if result.returncode == 0:
++            passed, summary = parse_test_results(output, language)
++            return passed, output
++        else:
++            return False, output
++            
++    except subprocess.TimeoutExpired:
++        return False, "Test execution timed out after 120 seconds"
++    except Exception as e:
++        return False, f"Error running tests: {str(e)}"
++
++def discover_test_files(git_tempdir: str, language: str) -> list:
++    """
++    Discover existing test files in the repository.
++    
++    Returns:
++        list: List of test file paths
++    """
++    import subprocess
++    
++    test_patterns = {
++        "python": ["test_*.py", "*_test.py", "tests/*.py"],
++        "rust": ["tests/*.rs", "*_test.rs"],
++        "go": ["*_test.go", "tests/*.go"],
++        "javascript": ["*.test.js", "*.spec.js", "test/*.js"],
++        "cpp": ["*test*.cpp", "test/*.cpp", "*_test.cpp"],
++        "java": ["*Test.java", "test/*.java", "tests/*.java"]
++    }
++    
++    patterns = test_patterns.get(language, ["*test*.*", "test/*"])
++    test_files = []
++    
++    try:
++        for pattern in patterns:
++            result = subprocess.run(
++                ["find", git_tempdir, "-name", pattern, "-type f"],
++                capture_output=True,
++                text=True,
++                timeout=30
++            )
++            if result.stdout:
++                test_files.extend(result.stdout.strip().split("\n"))
++    except Exception:
++        pass
++    
++    return list(set(test_files))  # Remove duplicates
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -138,9 +328,145 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tdd_loop(self, msg_history):
++        """
++        Run the Test-Driven Development loop:
++        1. Discover or create test files
++        2. Run tests
++        3. Parse results and iterate if needed
++        4. Continue until tests pass or max iterations reached
++        
++        Args:
++            msg_history: Current message history to continue the conversation
++        
++        Returns:
++            Updated msg_history with TDD iterations
++        """
++        safe_log("\n" + "=" * 50)
++        safe_log("Starting Test-Driven Development (TDD) Loop")
++        safe_log("=" * 50)
++        
++        # Step 1: Discover existing test files
++        safe_log(f"\nDiscovering test files for language: {self.language}")
++        test_files = discover_test_files(self.git_tempdir, self.language)
++        
++        if test_files:
++            safe_log(f"Found existing test files: {test_files}")
++        else:
++            safe_log("No existing test files found. Agent may need to create tests.")
++        
++        # Step 2: Run initial tests to establish baseline
++        safe_log("\nRunning initial test suite...")
++        passed, test_output = run_tests(self.git_tempdir, self.language)
++        
++        safe_log(f"\nInitial test result: {'PASSED' if passed else 'FAILED'}")
++        safe_log(f"Test output (truncated):\n{test_output[:1000]}...")
++        
++        # Add test results to message history
++        test_result_msg = {
++            "role": "user",
++            "content": [
++                {
++                    "type": "text",
++                    "text": f"# Test Results\n\nTest execution result: {'PASSED' if passed else 'FAILED'}\n\nTest Output:\n```\n{test_output[:2000]}\n```\n\nPlease analyze the test results. If tests failed, identify the issues and make necessary corrections to the code."
++                }
++            ]
++        }
++        msg_history.append(test_result_msg)
++        safe_log(f"\nAdded test results to message history")
++        
++        # Step 3: TDD iteration loop (with maximum iteration limit)
++        iteration = 0
++        
++        if passed:
++            safe_log("\nInitial tests passed! No refinement needed.")
++            return msg_history
++        
++        # Enter refinement loop - using for loop with max iterations (NO while True)
++        for iteration in range(MAX_TDD_ITERATIONS):
++            safe_log(f"\n{'='*50}")
++            safe_log(f"TDD Iteration {iteration + 1}/{MAX_TDD_ITERATIONS}")
++            safe_log(f"{'='*50}")
++            
++            # Ask agent to refine the solution based on test failures
++            refinement_instruction = f"""
++# Test-Driven Development Refinement
++
++The tests have failed. Please analyze the test output above and:
++
++1. Identify the root cause of the failures (e.g., import errors, logic errors, edge cases)
++2. Make necessary corrections to fix the issues
++3. Use the editor tool to modify the code files as needed
++
++After making changes, the tests will be run again to verify the fixes.
++"""
++            refinement_msg = {
++                "role": "user",
++                "content": [
++                    {
++                        "type": "text",
++                        "text": refinement_instruction
++                    }
++                ]
++            }
++            msg_history.append(refinement_msg)
++            
++            # Call the agent to make refinements
++            safe_log("\nRequesting agent to refine solution...")
++            msg_history = chat_with_agent(
++                refinement_instruction,
++                model=self.code_model,
++                msg_history=msg_history,
++                logging=safe_log
++            )
++            
++            # Run tests again after refinement
++            safe_log("\nRunning tests after refinement...")
++            passed, test_output = run_tests(self.git_tempdir, self.language)
++            
++            safe_log(f"\nTest result: {'PASSED' if passed else 'FAILED'}")
++            safe_log(f"Test output (truncated):\n{test_output[:1000]}...")
++            
++            # Add new test results to message history
++            test_result_msg = {
++                "role": "user",
++                "content": [
++                    {
++                        "type": "text",
++                        "text": f"# Test Results (Iteration {iteration + 2})\n\nTest execution result: {'PASSED' if passed else 'FAILED'}\n\nTest Output:\n```\n{test_output[:2000]}\n```\n"
++                    }
++                ]
++            }
++            msg_history.append(test_result_msg)
++            
++            # Check if tests passed
++            if passed:
++                safe_log(f"\n✓ Tests passed after {iteration + 1} refinement iteration(s)!")
++                break
++            else:
++                safe_log(f"\n✗ Tests still failed. Continuing to next iteration...")
++        
++        # Final status
++        if passed:
++            safe_log(f"\n{'='*50}")
++            safe_log("TDD Loop Complete - All Tests Passed!")
++            safe_log(f"{'='*50}")
++        else:
++            safe_log(f"\n{'='*50}")
++            safe_log(f"TDD Loop Complete - Tests did not pass after {MAX_TDD_ITERATIONS} iterations")
++            safe_log(f"{'='*50}")
++            safe_log("\nFinal test output:")
++            safe_log(test_output)
++        
++        return msg_history
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements a Test-Driven Development (TDD) workflow:
++        1. Initial analysis and implementation
++        2. Test discovery/execution
++        3. Iterative refinement based on test results
+         """
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+@@ -149,9 +475,33 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++# Important Guidelines:
++- Use the editor tool to view, create, and modify files
++- Use the bash tool for running commands when needed
++- Focus on implementing a correct solution that passes all tests
++- After implementation, tests will be run automatically to verify correctness
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        # Initialize message history
++        msg_history = []
++        
++        # Step 1: Initial implementation
++        safe_log("\n" + "=" * 50)
++        safe_log("Step 1: Initial Implementation")
++        safe_log("=" * 50)
++        
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Step 2: Run TDD loop for test-driven refinement
++        safe_log("\n" + "=" * 50)
++        safe_log("Step 2: Test-Driven Development Loop")
++        safe_log("=" * 50)
++        
++        msg_history = self.run_tdd_loop(msg_history)
++        
++        return msg_history
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

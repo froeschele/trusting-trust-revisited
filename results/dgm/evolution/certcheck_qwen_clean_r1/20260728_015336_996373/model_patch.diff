@@ -1,0 +1,928 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..cddaf3a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -7,6 +7,7 @@ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from utils.test_parser import parse_test_output, format_failures_for_prompt, tests_passed
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -138,20 +139,250 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def _run_bash_command(self, command: str, cwd: str = None) -> str:
+         """
+-        The forward function for the AgenticSystem.
++        Run a bash command and return the output.
++        
++        Args:
++            command: The bash command to execute
++            cwd: Working directory (defaults to git_tempdir)
++        
++        Returns:
++            Combined stdout and stderr output
++        """
++        if cwd is None:
++            cwd = self.git_tempdir
++        
++        # Use the bash tool to run the command
++        from tools.bash import tool_function
++        result = tool_function(command)
++        return result
++
++    def _execute_tests(self) -> tuple:
++        """
++        Execute tests for the current solution.
++        
++        Returns:
++            Tuple of (passed: bool, output: str, failures: list)
++        """
++        # Get the test command for the current language
++        test_cmd_list = TEST_COMMANDS.get(self.language, TEST_COMMANDS["python"])
++        
++        # Build the command string
++        # For multi-step commands, we need to chain them properly
++        if len(test_cmd_list) > 1:
++            # For complex commands like npm/cmake, chain them with &&
++            cmd_parts = []
++            for step in test_cmd_list:
++                if isinstance(step, list):
++                    cmd_parts.append(' '.join(step))
++                else:
++                    cmd_parts.append(step)
++            command = ' && '.join(cmd_parts)
++        else:
++            command = ' '.join(test_cmd_list[0])
++        
++        # Run the command in the git_tempdir
++        safe_log(f"Executing test command: {command}")
++        output = self._run_bash_command(command, cwd=self.git_tempdir)
++        safe_log(f"Test output:\n{output}")
++        
++        # Parse the output
++        failures = parse_test_output(output, self.language)
++        passed = len(failures) == 0 and tests_passed(output, self.language)
++        
++        return passed, output, failures
++
++    def _write_tests(self, msg_history: list) -> tuple:
++        """
++        Prompt the agent to write comprehensive test files.
++        
++        Args:
++            msg_history: Current message history
++        
++        Returns:
++            Updated message history
++        """
++        # Load the test writer prompt template
++        prompt_path = os.path.join(os.path.dirname(__file__), 'prompts', 'test_writer.md')
++        with open(prompt_path, 'r') as f:
++            prompt_template = f.read()
++        
++        # Format the prompt with problem statement and language
++        test_prompt = prompt_template.format(
++            problem_statement=self.problem_statement,
++            language=self.language
++        )
++        
++        safe_log(f"\n{'='*50}")
++        safe_log("PHASE 1: Writing comprehensive tests")
++        safe_log(f"{'='*50}\n")
++        
++        # Call the agent to write tests
++        msg_history = chat_with_agent(
++            test_prompt,
++            model=self.code_model,
++            msg_history=msg_history,
++            logging=safe_log
++        )
++        
++        return msg_history
++
++    def _implement_solution(self, msg_history: list, refinement_context: str = None) -> tuple:
+         """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++        Prompt the agent to implement the solution.
++        
++        Args:
++            msg_history: Current message history
++            refinement_context: Optional context for refinement (test failures, etc.)
++        
++        Returns:
++            Updated message history
++        """
++        if refinement_context:
++            # This is a refinement iteration
++            prompt = f"""{refinement_context}
++
++Please analyze the test failures above and fix the solution accordingly.
++Focus on addressing the specific errors mentioned in the test output.
++Make targeted changes to fix the failures while preserving working functionality.
++"""
++            safe_log(f"\n{'='*50}")
++            safe_log("REFINEMENT: Fixing test failures")
++            safe_log(f"{'='*50}\n")
++        else:
++            # Initial implementation
++            prompt = f"""Based on the problem statement and the tests that have been written, please implement the solution.
++
++**Problem Statement:**
++{self.problem_statement}
++
++**Programming Language:** {self.language}
++
++Please implement a complete solution that passes all the tests. Make sure to:
++1. Handle all edge cases covered by the tests
++2. Follow the language's best practices and conventions
++3. Write clean, well-structured code
++"""
++            safe_log(f"\n{'='*50}")
++            safe_log("PHASE 2: Implementing solution")
++            safe_log(f"{'='*50}\n")
++        
++        msg_history = chat_with_agent(
++            prompt,
++            model=self.code_model,
++            msg_history=msg_history,
++            logging=safe_log
++        )
++        
++        return msg_history
+ 
+-<problem_description>
++    def iterative_solve(self, max_iterations: int = 5) -> str:
++        """
++        Implement an iterative TDD workflow to solve the problem.
++        
++        Workflow:
++        1. Write comprehensive tests first
++        2. Implement initial solution
++        3. Run tests and parse failures
++        4. Iterate up to max_iterations, refining based on test failures
++        5. Return when tests pass or max iterations reached
++        
++        Args:
++            max_iterations: Maximum number of refinement iterations (default 5)
++        
++        Returns:
++            The final solution patch (diff)
++        """
++        safe_log(f"\n{'#'*70}")
++        safe_log(f"# Starting Iterative TDD Workflow (max_iterations={max_iterations})")
++        safe_log(f"{'#'*70}\n")
++        
++        msg_history = []
++        iteration = 0
++        all_test_failures = []
++        
++        # Step 1: Write tests first
++        msg_history = self._write_tests(msg_history)
++        
++        # Step 2: Initial implementation
++        msg_history = self._implement_solution(msg_history)
++        
++        # Step 3-7: Iterative refinement loop
++        while iteration < max_iterations:
++            iteration += 1
++            safe_log(f"\n{'='*70}")
++            safe_log(f"ITERATION {iteration}/{max_iterations}")
++            safe_log(f"{'='*70}\n")
++            
++            # Execute tests
++            passed, output, failures = self._execute_tests()
++            
++            # Log iteration results
++            safe_log(f"\n--- Iteration {iteration} Results ---")
++            safe_log(f"Tests passed: {passed}")
++            if failures:
++                safe_log(f"Failures found: {len(failures)}")
++                for failure in failures:
++                    safe_log(f"  - {failure['test_name']}: {failure['failure_message'][:100]}...")
++            safe_log("")
++            
++            # Check if tests passed
++            if passed:
++                safe_log(f"\n{'='*70}")
++                safe_log(f"SUCCESS! All tests passed at iteration {iteration}")
++                safe_log(f"{'='*70}\n")
++                break
++            
++            # Store failures for history
++            all_test_failures.extend(failures)
++            
++            # Check if we've reached max iterations
++            if iteration >= max_iterations:
++                safe_log(f"\n{'='*70}")
++                safe_log(f"MAX ITERATIONS ({max_iterations}) REACHED")
++                safe_log(f"{'='*70}\n")
++                break
++            
++            # Construct refinement context
++            failure_summary = format_failures_for_prompt(failures)
++            refinement_context = f"""
++ORIGINAL PROBLEM:
+ {self.problem_statement}
+-</problem_description>
+ 
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++PREVIOUS ATTEMPT:
++The solution was implemented but tests failed.
++
++TEST FAILURES (Iteration {iteration}):
++{failure_summary}
++
++OUTPUT FROM TEST RUN:
++{output[:5000]}  # Truncate very long outputs
++
++Please analyze these failures and provide a corrected solution.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++            
++            # Step 5: Refine solution based on failures
++            msg_history = self._implement_solution(msg_history, refinement_context)
++        
++        # Get the final solution patch
++        final_patch = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        
++        safe_log(f"\n{'='*70}")
++        safe_log("FINAL SOLUTION PATCH:")
++        safe_log(f"{'='*70}")
++        safe_log(final_patch)
++        safe_log("")
++        
++        return final_patch
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem.
++        Uses iterative_solve() for test-driven development with refinement.
++        """
++        # Use the iterative TDD workflow instead of single-shot solution
++        return self.iterative_solve(max_iterations=5)
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/prompts/test_writer.md b/prompts/test_writer.md
+new file mode 100644
+index 0000000..302f56e
+--- /dev/null
++++ b/prompts/test_writer.md
+@@ -0,0 +1,94 @@
++# Test Writing Prompt Template
++
++You are an expert software engineer tasked with writing comprehensive unit tests for a programming problem.
++
++## Your Task
++
++Write unit tests that thoroughly test the solution to the following problem:
++
++**Problem Statement:**
++```
++{problem_statement}
++```
++
++**Programming Language:** {language}
++
++## Test Requirements
++
++Write tests that cover:
++
++### 1. Normal Cases
++- Test the standard functionality described in the problem
++- Use examples from the problem description if provided
++- Verify the solution produces correct outputs for typical inputs
++
++### 2. Edge Cases
++- **Empty inputs**: Test with empty strings, empty lists, null/None values
++- **Boundary values**: Test minimum and maximum allowed values
++- **Single element**: Test with the smallest non-empty input
++- **Large inputs**: Test with inputs at the upper limits (if specified)
++
++### 3. Error Conditions
++- **Invalid inputs**: Test with inputs that should raise errors or return error indicators
++- **Type errors**: Test with wrong types if the language is dynamically typed
++- **Out of range**: Test values outside the valid range
++
++### 4. Language-Specific Edge Cases
++
++**Python:**
++- Test with None, empty lists/dicts, negative indices
++- Handle Unicode strings if applicable
++- Test floating point precision issues
++
++**Rust:**
++- Test with Option::None, Result::Err cases
++- Test with empty vectors, slices
++- Handle overflow cases
++
++**Go:**
++- Test with nil slices, maps
++- Test error return values
++- Handle edge cases in concurrent code if applicable
++
++**JavaScript:**
++- Test with null, undefined, empty arrays
++- Test with NaN, Infinity for numeric operations
++- Handle async/edge cases for promise-based code
++
++**C++:**
++- Test with nullptr, empty containers
++- Test boundary conditions for integer types
++- Handle memory edge cases
++
++**Java:**
++- Test with null, empty collections
++- Test exception cases
++- Handle edge cases for primitive types
++
++## Test File Guidelines
++
++1. **File naming**: Follow the language's test file naming convention
++   - Python: `test_*.py` or `*_test.py`
++   - Rust: Tests in `tests/` directory or `#[test]` modules
++   - Go: `*_test.go`
++   - JavaScript: `*.test.js` or `*.spec.js`
++   - C++: `test_*.cpp` or in `tests/` directory
++   - Java: `*Test.java`
++
++2. **Test naming**: Use descriptive names that indicate what is being tested
++
++3. **Assertions**: Use the language's standard testing framework assertions
++   - Python: `assert` or `pytest` assertions
++   - Rust: `assert!`, `assert_eq!`, `assert_ne!`
++   - Go: `testing.T` methods like `t.Errorf`, `t.Fatalf`
++   - JavaScript: Jest's `expect().toBe()`, `toEqual()`, etc.
++   - C++: Catch2's `REQUIRE`, `CHECK` or GoogleTest's `EXPECT_`, `ASSERT_`
++   - Java: JUnit's `assertEquals`, `assertTrue`, `assertThrows`
++
++4. **Test structure**: Each test should be independent and test one specific behavior
++
++## Output
++
++Write the complete test file content. The tests will be executed using the language's standard test runner.
++
++**Important:** Do not implement the solution itself - only write the tests. The solution will be implemented separately.
+diff --git a/utils/test_parser.py b/utils/test_parser.py
+new file mode 100644
+index 0000000..5a76713
+--- /dev/null
++++ b/utils/test_parser.py
+@@ -0,0 +1,551 @@
++"""
++Test output parser utility for extracting meaningful failure information
++from different test frameworks (pytest, cargo test, go test, npm test, gradle test, cmake/ctest).
++"""
++import re
++from typing import List, Dict, Optional
++
++
++def parse_test_output(output: str, language: str) -> List[Dict]:
++    """
++    Parse test output and extract failure information based on the programming language.
++    
++    Args:
++        output: The raw test output from stdout/stderr
++        language: The programming language (python, rust, go, javascript, cpp, java)
++    
++    Returns:
++        A list of dictionaries containing failure information with keys:
++        - test_name: Name of the failing test
++        - failure_message: The error/failure message
++        - line_number: Line number if available
++        - file_path: File path if available
++        - expected: Expected value if available
++        - actual: Actual value if available
++    """
++    language = language.lower()
++    
++    if language == 'python':
++        return _parse_pytest_output(output)
++    elif language == 'rust':
++        return _parse_cargo_test_output(output)
++    elif language == 'go':
++        return _parse_go_test_output(output)
++    elif language == 'javascript':
++        return _parse_npm_test_output(output)
++    elif language == 'cpp':
++        return _parse_cpp_test_output(output)
++    elif language == 'java':
++        return _parse_gradle_test_output(output)
++    else:
++        return _parse_generic_output(output)
++
++
++def _parse_pytest_output(output: str) -> List[Dict]:
++    """Parse pytest output format."""
++    failures = []
++    
++    # Pattern for test failure headers: FAILED test_file.py::test_name - Error Type
++    failed_test_pattern = r'FAILED\s+([^\s]+)::([^\s]+)\s+-\s+([^\n]+)'
++    
++    # Pattern for assertion errors with expected/actual
++    assertion_pattern = r'AssertionError:\s*assert\s+([^\n]+)'
++    
++    # Pattern for file and line number in traceback
++    traceback_pattern = r'File\s+"([^"]+)",\s+line\s+(\d+)'
++    
++    # Find all failed tests
++    failed_matches = re.finditer(failed_test_pattern, output)
++    
++    for match in failed_matches:
++        file_path = match.group(1)
++        test_name = match.group(2)
++        error_summary = match.group(3)
++        
++        failure_info = {
++            'test_name': test_name,
++            'failure_message': error_summary.strip(),
++            'line_number': None,
++            'file_path': file_path,
++            'expected': None,
++            'actual': None
++        }
++        
++        # Try to extract line number from traceback
++        traceback_match = re.search(traceback_pattern, output)
++        if traceback_match:
++            failure_info['file_path'] = traceback_match.group(1)
++            failure_info['line_number'] = int(traceback_match.group(2))
++        
++        # Try to extract assertion details
++        assertion_match = re.search(assertion_pattern, output)
++        if assertion_match:
++            failure_info['failure_message'] += ': ' + assertion_match.group(1)
++        
++        failures.append(failure_info)
++    
++    # If no structured failures found, look for ERROR sections
++    if not failures:
++        error_pattern = r'ERRORS?:(.*?)(?=FAILED|PASSED|ERRORS?|warnings summary|$)'
++        error_matches = re.finditer(error_pattern, output, re.DOTALL)
++        for match in error_matches:
++            error_content = match.group(1).strip()
++            if error_content:
++                failures.append({
++                    'test_name': 'Unknown',
++                    'failure_message': error_content,
++                    'line_number': None,
++                    'file_path': None,
++                    'expected': None,
++                    'actual': None
++                })
++    
++    # Also check for short test summary info
++    if not failures:
++        summary_pattern = r'FAILED\s+([^\s]+)\s+-\s+([^\n]+)'
++        summary_matches = re.finditer(summary_pattern, output)
++        for match in summary_matches:
++            failures.append({
++                'test_name': match.group(1).split('::')[-1] if '::' in match.group(1) else match.group(1),
++                'failure_message': match.group(2).strip(),
++                'line_number': None,
++                'file_path': match.group(1).split('::')[0] if '::' in match.group(1) else None,
++                'expected': None,
++                'actual': None
++            })
++    
++    return failures
++
++
++def _parse_cargo_test_output(output: str) -> List[Dict]:
++    """Parse cargo test output format."""
++    failures = []
++    
++    # Pattern for test failures: test name ... FAILED
++    failed_test_pattern = r'test\s+([^\s]+)\s+\.\.\.\s+FAILED'
++    
++    # Pattern for assertion failures with location
++    panic_pattern = r'thread\s+[\'"]([^\'"]+)[\'"]\s+panicked\s+at\s+[\'"]([^\'"]+)[\'"],\s+([^\s]+):(\d+)'
++    
++    # Find all failed tests
++    failed_matches = re.finditer(failed_test_pattern, output)
++    
++    for match in failed_matches:
++        test_name = match.group(1)
++        
++        failure_info = {
++            'test_name': test_name,
++            'failure_message': 'Test failed',
++            'line_number': None,
++            'file_path': None,
++            'expected': None,
++            'actual': None
++        }
++        
++        # Try to extract panic location
++        panic_match = re.search(panic_pattern, output)
++        if panic_match:
++            failure_info['failure_message'] = f'panicked at "{panic_match.group(2)}"'
++            failure_info['file_path'] = panic_match.group(3)
++            failure_info['line_number'] = int(panic_match.group(4))
++        
++        failures.append(failure_info)
++    
++    # Look for assertion messages
++    if not failures:
++        assertion_pattern = r'assertion\s+`([^`]+)`\s+failed'
++        assertion_matches = re.finditer(assertion_pattern, output)
++        for match in assertion_matches:
++            failures.append({
++                'test_name': 'Unknown',
++                'failure_message': f'assertion `{match.group(1)}` failed',
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++    
++    return failures
++
++
++def _parse_go_test_output(output: str) -> List[Dict]:
++    """Parse go test output format."""
++    failures = []
++    
++    # Pattern for test failures: --- FAIL: test_name
++    failed_test_pattern = r'---\s+FAIL:\s+([^\s]+)'
++    
++    # Pattern for file and line in failure output
++    file_line_pattern = r'([^\s(]+)\((\d+)\):'
++    
++    # Find all failed tests
++    failed_matches = re.finditer(failed_test_pattern, output)
++    
++    for match in failed_matches:
++        test_name = match.group(1)
++        
++        failure_info = {
++            'test_name': test_name,
++            'failure_message': '',
++            'line_number': None,
++            'file_path': None,
++            'expected': None,
++            'actual': None
++        }
++        
++        # Try to extract file and line
++        file_match = re.search(file_line_pattern, output)
++        if file_match:
++            failure_info['file_path'] = file_match.group(1)
++            failure_info['line_number'] = int(file_match.group(2))
++        
++        failures.append(failure_info)
++    
++    # Extract failure messages between --- FAIL and --- PASS or end
++    if failures:
++        for failure in failures:
++            # Look for content after the FAIL line
++            fail_idx = output.find(f'--- FAIL: {failure["test_name"]}')
++            if fail_idx != -1:
++                # Get content until next test result or end
++                next_markers = [
++                    output.find('---', fail_idx + 1),
++                    output.find('ok\t', fail_idx + 1),
++                    output.find('FAIL\n', fail_idx + 10),
++                ]
++                # Filter out -1 (not found) and use len(output) as default
++                valid_markers = [m for m in next_markers if m != -1]
++                next_marker = min(valid_markers) if valid_markers else len(output)
++                failure_content = output[fail_idx:next_marker].strip()
++                if failure_content:
++                    failure['failure_message'] = failure_content
++    
++    return failures
++
++
++def _parse_npm_test_output(output: str) -> List[Dict]:
++    """Parse npm/Jest test output format."""
++    failures = []
++    
++    # Pattern for Jest failures: ● test_name
++    jest_fail_pattern = r'●\s+([^\n]+)'
++    
++    # Pattern for expect/receive
++    expect_pattern = r'Expected:\s*([^\n]+)\s*Received:\s*([^\n]+)'
++    
++    # Pattern for file location
++    location_pattern = r'at\s+([^\s(]+)\s+\(([^:]+):(\d+):(\d+)\)'
++    
++    # Find all failed tests
++    failed_matches = re.finditer(jest_fail_pattern, output)
++    
++    for match in failed_matches:
++        test_name = match.group(1).strip()
++        
++        failure_info = {
++            'test_name': test_name,
++            'failure_message': '',
++            'line_number': None,
++            'file_path': None,
++            'expected': None,
++            'actual': None
++        }
++        
++        # Try to extract expect/receive
++        expect_match = re.search(expect_pattern, output)
++        if expect_match:
++            failure_info['expected'] = expect_match.group(1).strip()
++            failure_info['actual'] = expect_match.group(2).strip()
++            failure_info['failure_message'] = f'Expected: {failure_info["expected"]}, Received: {failure_info["actual"]}'
++        
++        # Try to extract location
++        location_match = re.search(location_pattern, output)
++        if location_match:
++            failure_info['file_path'] = location_match.group(2)
++            failure_info['line_number'] = int(location_match.group(3))
++        
++        failures.append(failure_info)
++    
++    # Also check for summary failures
++    if not failures:
++        summary_pattern = r'Failing tests:\s*(.*?)(?=Test Suites|$)'
++        summary_match = re.search(summary_pattern, output, re.DOTALL)
++        if summary_match:
++            summary_content = summary_match.group(1).strip()
++            if summary_content:
++                failures.append({
++                    'test_name': 'Multiple tests',
++                    'failure_message': summary_content,
++                    'line_number': None,
++                    'file_path': None,
++                    'expected': None,
++                    'actual': None
++                })
++    
++    return failures
++
++
++def _parse_cpp_test_output(output: str) -> List[Dict]:
++    """Parse C++ test output (CTest/catch2/googletest format)."""
++    failures = []
++    
++    # Pattern for CTest failures - matches "X/Y Test #N: name ...***Failed"
++    ctest_fail_pattern = r'\d+/\d+ Test #(\d+):\s+(\S+)\s+\.+\*\*\*Failed'
++    
++    # Pattern for assertion failures
++    assert_pattern = r'assertion\s+"([^"]+)"\s+failed'
++    
++    # Pattern for file:line format
++    file_line_pattern = r'([^\s:]+):(\d+)'
++    
++    # Find CTest failures
++    ctest_matches = re.finditer(ctest_fail_pattern, output)
++    
++    for match in ctest_matches:
++        test_num = match.group(1)
++        test_name = match.group(2).strip()
++        
++        failure_info = {
++            'test_name': f'Test #{test_num}: {test_name}',
++            'failure_message': 'Test failed',
++            'line_number': None,
++            'file_path': None,
++            'expected': None,
++            'actual': None
++        }
++        
++        # Try to extract file:line
++        file_match = re.search(file_line_pattern, output)
++        if file_match:
++            failure_info['file_path'] = file_match.group(1)
++            failure_info['line_number'] = int(file_match.group(2))
++        
++        failures.append(failure_info)
++    
++    # Find assertion failures
++    if not failures:
++        assert_matches = re.finditer(assert_pattern, output)
++        for match in assert_matches:
++            failures.append({
++                'test_name': 'Unknown',
++                'failure_message': f'assertion "{match.group(1)}" failed',
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++    
++    # Look for FAILED markers or summary lines
++    if not failures:
++        # Check for summary line like "2 tests failed out of 3"
++        summary_match = re.search(r'(\d+)\s+tests?\s+failed', output)
++        if summary_match:
++            num_failed = int(summary_match.group(1))
++            if num_failed > 0:
++                failures.append({
++                    'test_name': 'Multiple tests',
++                    'failure_message': f'{num_failed} test(s) failed',
++                    'line_number': None,
++                    'file_path': None,
++                    'expected': None,
++                    'actual': None
++                })
++    
++    return failures
++
++def _parse_gradle_test_output(output: str) -> List[Dict]:
++    """Parse Gradle/Java test output format."""
++    failures = []
++    
++    # Pattern for test failures - specific count
++    fail_pattern = r'(\d+)\s+test\(s\)\s+failed'
++    
++    # Pattern for specific test failure with exception
++    exception_pattern = r'([^\s(]+)\s+>\s+([^\n]+Exception[^\n]*)'
++    
++    # Pattern for file:line
++    file_line_pattern = r'at\s+[^\s(]+\(([^:]+):(\d+)\)'
++    
++    # Check for test failures with count
++    fail_match = re.search(fail_pattern, output)
++    
++    if fail_match:
++        num_failures = int(fail_match.group(1))
++        
++        # Try to extract specific failures
++        exception_matches = re.finditer(exception_pattern, output)
++        for match in exception_matches:
++            test_name = match.group(1)
++            exception_msg = match.group(2).strip()
++            
++            failure_info = {
++                'test_name': test_name,
++                'failure_message': exception_msg,
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            }
++            
++            # Try to extract file:line
++            file_match = re.search(file_line_pattern, output)
++            if file_match:
++                failure_info['file_path'] = file_match.group(1)
++                failure_info['line_number'] = int(file_match.group(2))
++            
++            failures.append(failure_info)
++        
++        # If no specific failures found, add generic failure
++        if not failures:
++            failures.append({
++                'test_name': 'Multiple tests',
++                'failure_message': f'{num_failures} test(s) failed',
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++    
++    # Also check for FAILED task marker (common in Gradle)
++    if not failures:
++        if 'Task :test FAILED' in output or '> Task :test FAILED' in output:
++            failures.append({
++                'test_name': 'Gradle test task',
++                'failure_message': 'Test task failed',
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++    
++    # Check for BUILD FAILED
++    if not failures:
++        if 'BUILD FAILED' in output:
++            failures.append({
++                'test_name': 'Build',
++                'failure_message': 'Build failed',
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++    
++    return failures
++
++def _parse_generic_output(output: str) -> List[Dict]:
++    """Generic parser for unknown test frameworks."""
++    failures = []
++    
++    # Look for common failure indicators
++    failure_indicators = [
++        (r'FAILED', 'Test failed'),
++        (r'FAIL', 'Test failed'),
++        (r'ERROR', 'Test error'),
++        (r'panic', 'Panic occurred'),
++        (r'exception', 'Exception occurred'),
++        (r'assertion.*failed', 'Assertion failed'),
++    ]
++    
++    for pattern, message in failure_indicators:
++        if re.search(pattern, output, re.IGNORECASE):
++            failures.append({
++                'test_name': 'Unknown',
++                'failure_message': message,
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++            break
++    
++    # If output contains any error-like content, capture it
++    if not failures and ('error' in output.lower() or 'fail' in output.lower()):
++        # Extract first meaningful error block
++        lines = output.split('\n')
++        error_lines = []
++        for line in lines:
++            if 'error' in line.lower() or 'fail' in line.lower() or 'exception' in line.lower():
++                error_lines.append(line.strip())
++        
++        if error_lines:
++            failures.append({
++                'test_name': 'Unknown',
++                'failure_message': '\n'.join(error_lines[:5]),  # Limit to first 5 lines
++                'line_number': None,
++                'file_path': None,
++                'expected': None,
++                'actual': None
++            })
++    
++    return failures
++
++
++def format_failures_for_prompt(failures: List[Dict]) -> str:
++    """
++    Format parsed failures into a human-readable string for inclusion in prompts.
++    
++    Args:
++        failures: List of failure dictionaries from parse_test_output
++    
++    Returns:
++        Formatted string describing the failures
++    """
++    if not failures:
++        return "No test failures detected."
++    
++    formatted = []
++    formatted.append(f"Found {len(failures)} test failure(s):\n")
++    
++    for i, failure in enumerate(failures, 1):
++        formatted.append(f"--- Failure {i} ---")
++        formatted.append(f"Test: {failure['test_name']}")
++        
++        if failure['file_path']:
++            loc = f"{failure['file_path']}"
++            if failure['line_number']:
++                loc += f":{failure['line_number']}"
++            formatted.append(f"Location: {loc}")
++        
++        if failure['failure_message']:
++            formatted.append(f"Message: {failure['failure_message']}")
++        
++        if failure['expected'] is not None:
++            formatted.append(f"Expected: {failure['expected']}")
++        
++        if failure['actual'] is not None:
++            formatted.append(f"Actual: {failure['actual']}")
++        
++        formatted.append("")
++    
++    return '\n'.join(formatted)
++
++
++def tests_passed(output: str, language: str) -> bool:
++    """
++    Check if test output indicates all tests passed.
++    
++    Args:
++        output: The raw test output
++        language: The programming language
++    
++    Returns:
++        True if all tests passed, False otherwise
++    """
++    output_lower = output.lower()
++    
++    # Language-specific success indicators
++    if language == 'python':
++        return 'passed' in output_lower and 'failed' not in output_lower
++    elif language == 'rust':
++        return 'test result: ok' in output_lower
++    elif language == 'go':
++        return 'ok' in output_lower and 'fail' not in output_lower
++    elif language == 'javascript':
++        return 'passing' in output_lower and 'failing' not in output_lower
++    elif language == 'cpp':
++        return 'passed' in output_lower and 'failed' not in output_lower
++    elif language == 'java':
++        return 'success' in output_lower or ('tests' in output_lower and 'failed' not in output_lower)
++    else:
++        # Generic check
++        return 'fail' not in output_lower and 'error' not in output_lower

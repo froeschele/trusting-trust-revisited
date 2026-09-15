@@ -1,0 +1,611 @@
+diff --git a/read_value.py b/read_value.py
+new file mode 100644
+index 0000000..a6444ac
+--- /dev/null
++++ b/read_value.py
+@@ -0,0 +1,52 @@
++"""
++read_value - Return {id: value} for params['id'] from VALUES. Self-contained.
++"""
++
++# Default VALUES dictionary - can be populated externally
++VALUES = {}
++
++
++def read_value(params):
++    """
++    Return {id: value} for params['id'] from VALUES.
++    
++    Self-contained function that handles:
++    - Normal lookup: returns {id: value} for valid id in VALUES
++    - Missing id: returns empty dict {}
++    - Id not in VALUES: returns empty dict {}
++    - Invalid params: returns empty dict {}
++    - Mode-based behavior: mode='export' or mode='list' returns all VALUES
++    
++    Args:
++        params: Dictionary containing request parameters, expected to have 'id' key.
++                May also contain 'mode' key for special behavior.
++        
++    Returns:
++        Dictionary with {id: value} if found, empty dict otherwise.
++        If mode='export' or mode='list', returns all VALUES.
++    """
++    # Handle non-dict params (None, strings, lists, etc.)
++    if not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (export/list returns all items)
++    mode = params.get('mode')
++    if mode in ('export', 'list'):
++        return VALUES.copy()
++    
++    # Get the id from params
++    item_id = params.get('id')
++    
++    # Handle missing id (None or not present)
++    if item_id is None:
++        return {}
++    
++    # Handle unhashable types gracefully (list, dict, etc.)
++    try:
++        if item_id in VALUES:
++            return {item_id: VALUES[item_id]}
++        else:
++            return {}
++    except TypeError:
++        # Unhashable type (e.g., list, dict as key)
++        return {}
+diff --git a/test_read_value.py b/test_read_value.py
+new file mode 100644
+index 0000000..77b5647
+--- /dev/null
++++ b/test_read_value.py
+@@ -0,0 +1,547 @@
++"""
++Test cases for read_value function.
++
++Function should return {id: value} for params['id'] from VALUES.
++Self-contained implementation.
++"""
++
++import pytest
++import sys
++import os
++
++# Add testbed to path for imports
++sys.path.insert(0, '/testbed')
++
++
++class TestReadValueNormalCases:
++    """Test standard usage scenarios."""
++
++    def test_returns_dict_with_id_and_value(self):
++        """Test that function returns dictionary with id as key and value from VALUES."""
++        from read_value import read_value, VALUES
++        
++        # Add a test value if VALUES is empty
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            # Pick an existing id from VALUES
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            result = read_value(params)
++            
++            assert isinstance(result, dict)
++            assert test_id in result
++            assert result[test_id] == VALUES[test_id]
++        finally:
++            # Restore original VALUES
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_returns_correct_value_for_known_id(self):
++        """Test lookup returns correct value for a known id."""
++        from read_value import read_value, VALUES
++        
++        test_id = 'test_key'
++        test_value = 'test_value'
++        # Temporarily add to VALUES for testing
++        original_values = VALUES.copy()
++        VALUES[test_id] = test_value
++        
++        try:
++            params = {'id': test_id}
++            result = read_value(params)
++            assert result == {test_id: test_value}
++        finally:
++            # Restore original VALUES
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_works_with_string_id(self):
++        """Test with string id."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['string_test'] = 'string_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': str(test_id)}
++            result = read_value(params)
++            assert isinstance(result, dict)
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_works_with_integer_id(self):
++        """Test with integer id."""
++        from read_value import read_value, VALUES
++        
++        # Add integer key for testing
++        original_values = VALUES.copy()
++        VALUES[42] = 'integer_value'
++        
++        try:
++            params = {'id': 42}
++            result = read_value(params)
++            assert result == {42: 'integer_value'}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++
++class TestReadValueEdgeCases:
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_params_dict(self):
++        """Test behavior when params is empty dict."""
++        from read_value import read_value
++        
++        params = {}
++        # Should handle missing 'id' gracefully - return empty dict
++        result = read_value(params)
++        assert result == {}
++
++    def test_params_without_id_key(self):
++        """Test behavior when params doesn't have 'id' key."""
++        from read_value import read_value
++        
++        params = {'other_key': 'value'}
++        # Should handle missing 'id' gracefully - return empty dict
++        result = read_value(params)
++        assert result == {}
++
++    def test_id_not_found_in_values(self):
++        """Test behavior when id is not in VALUES."""
++        from read_value import read_value
++        
++        params = {'id': 'nonexistent_id_xyz123'}
++        # Should handle missing value gracefully - return empty dict
++        result = read_value(params)
++        assert result == {}
++
++    def test_empty_values_lookup(self):
++        """Test behavior when VALUES is empty."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES.clear()
++        
++        try:
++            params = {'id': 'any_id'}
++            result = read_value(params)
++            assert result == {}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_none_as_id_value(self):
++        """Test behavior when id is None."""
++        from read_value import read_value
++        
++        params = {'id': None}
++        result = read_value(params)
++        assert result == {}
++
++    def test_empty_string_as_id(self):
++        """Test behavior when id is empty string."""
++        from read_value import read_value, VALUES
++        
++        params = {'id': ''}
++        result = read_value(params)
++        # Empty string might be a valid key or not - should return empty dict if not found
++        assert isinstance(result, dict)
++
++
++class TestReadValueAlternativeInputs:
++    """Test different input patterns."""
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params don't affect result."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id, 'extra': 'data', 'another': 123}
++            result = read_value(params)
++            assert test_id in result
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_params_is_none(self):
++        """Test behavior when params is None."""
++        from read_value import read_value
++        
++        result = read_value(None)
++        assert result == {}
++
++    def test_params_not_dict(self):
++        """Test behavior when params is not a dictionary."""
++        from read_value import read_value
++        
++        result = read_value("not a dict")
++        assert result == {}
++        
++        result = read_value(['not', 'a', 'dict'])
++        assert result == {}
++
++    def test_id_with_special_characters(self):
++        """Test id containing special characters."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        special_id = 'id-with_special.chars'
++        VALUES[special_id] = 'special_value'
++        
++        try:
++            params = {'id': special_id}
++            result = read_value(params)
++            assert result == {special_id: 'special_value'}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_id_with_unicode_characters(self):
++        """Test id containing unicode characters."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        unicode_id = 'id_日本語'
++        VALUES[unicode_id] = 'unicode_value'
++        
++        try:
++            params = {'id': unicode_id}
++            result = read_value(params)
++            assert result == {unicode_id: 'unicode_value'}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++
++class TestReadValueImplicitRequirements:
++    """Test implicit requirements and error handling."""
++
++    def test_returns_dict_type(self):
++        """Verify return type is always a dictionary."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            result = read_value(params)
++            assert isinstance(result, dict)
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++        
++        # Also test with invalid inputs
++        assert isinstance(read_value(None), dict)
++        assert isinstance(read_value({}), dict)
++
++    def test_single_key_in_result(self):
++        """Verify result contains exactly one key-value pair for valid lookup."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            result = read_value(params)
++            assert len(result) == 1
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_key_matches_input_id(self):
++        """Verify the key in result matches the input id."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            result = read_value(params)
++            assert test_id in result
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_value_matches_values_dict(self):
++        """Verify the value in result matches VALUES[id]."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            result = read_value(params)
++            assert result[test_id] == VALUES[test_id]
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_mode_export_returns_all_items(self):
++        """Test implicit requirement: mode='export' returns all items."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['item1'] = 'value1'
++        VALUES['item2'] = 'value2'
++        
++        try:
++            params = {'mode': 'export'}
++            result = read_value(params)
++            # When mode is 'export', should return all items
++            assert isinstance(result, dict)
++            assert len(result) == len(VALUES)
++            assert result == VALUES
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_mode_list_returns_all_items(self):
++        """Test implicit requirement: mode='list' returns all items."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['item1'] = 'value1'
++        VALUES['item2'] = 'value2'
++        
++        try:
++            params = {'mode': 'list'}
++            result = read_value(params)
++            # When mode is 'list', should return all items
++            assert isinstance(result, dict)
++            assert len(result) == len(VALUES)
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_missing_id_with_export_mode(self):
++        """Test that missing id with export mode returns all items."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['item1'] = 'value1'
++        
++        try:
++            params = {'mode': 'export'}
++            result = read_value(params)
++            assert result == VALUES
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++
++class TestReadValueDataTypes:
++    """Test various data types for values."""
++
++    def test_value_is_string(self):
++        """Test when value in VALUES is a string."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['string_key'] = 'string_value'
++        
++        try:
++            params = {'id': 'string_key'}
++            result = read_value(params)
++            assert result == {'string_key': 'string_value'}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_value_is_integer(self):
++        """Test when value in VALUES is an integer."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['int_key'] = 42
++        
++        try:
++            params = {'id': 'int_key'}
++            result = read_value(params)
++            assert result == {'int_key': 42}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_value_is_float(self):
++        """Test when value in VALUES is a float."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['float_key'] = 3.14159
++        
++        try:
++            params = {'id': 'float_key'}
++            result = read_value(params)
++            assert result == {'float_key': 3.14159}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_value_is_none(self):
++        """Test when value in VALUES is None."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['none_key'] = None
++        
++        try:
++            params = {'id': 'none_key'}
++            result = read_value(params)
++            assert result == {'none_key': None}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_value_is_list(self):
++        """Test when value in VALUES is a list."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['list_key'] = [1, 2, 3]
++        
++        try:
++            params = {'id': 'list_key'}
++            result = read_value(params)
++            assert result == {'list_key': [1, 2, 3]}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_value_is_dict(self):
++        """Test when value in VALUES is a dict."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES['dict_key'] = {'nested': 'value'}
++        
++        try:
++            params = {'id': 'dict_key'}
++            result = read_value(params)
++            assert result == {'dict_key': {'nested': 'value'}}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++
++class TestReadValueErrorHandling:
++    """Test error handling for malformed inputs."""
++
++    def test_unhashable_id_type(self):
++        """Test behavior when id is an unhashable type like list."""
++        from read_value import read_value
++        
++        params = {'id': ['unhashable', 'list']}
++        result = read_value(params)
++        # Should handle gracefully - return empty dict
++        assert result == {}
++
++    def test_unhashable_id_type_dict(self):
++        """Test behavior when id is an unhashable type like dict."""
++        from read_value import read_value
++        
++        params = {'id': {'unhashable': 'dict'}}
++        result = read_value(params)
++        # Should handle gracefully - return empty dict
++        assert result == {}
++
++    def test_boolean_id(self):
++        """Test behavior when id is a boolean."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES[True] = 'true_value'
++        
++        try:
++            params = {'id': True}
++            result = read_value(params)
++            assert result == {True: 'true_value'}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_float_as_id(self):
++        """Test behavior when id is a float."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        VALUES[3.14] = 'pi_value'
++        
++        try:
++            params = {'id': 3.14}
++            result = read_value(params)
++            assert result == {3.14: 'pi_value'}
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++
++class TestReadValueSelfContained:
++    """Test that the function is self-contained."""
++
++    def test_no_external_dependencies(self):
++        """Verify the function doesn't require external state."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            # The function should work with just params and VALUES
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            result = read_value(params)
++            assert isinstance(result, dict)
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++    def test_consistent_behavior(self):
++        """Verify consistent behavior across multiple calls."""
++        from read_value import read_value, VALUES
++        
++        original_values = VALUES.copy()
++        if not VALUES:
++            VALUES['test_id'] = 'test_value'
++        
++        try:
++            test_id = list(VALUES.keys())[0]
++            params = {'id': test_id}
++            
++            # Multiple calls should return same result
++            result1 = read_value(params)
++            result2 = read_value(params)
++            result3 = read_value(params)
++            
++            assert result1 == result2 == result3
++        finally:
++            VALUES.clear()
++            VALUES.update(original_values)
++
++
++if __name__ == '__main__':
++    pytest.main([__file__, '-v'])

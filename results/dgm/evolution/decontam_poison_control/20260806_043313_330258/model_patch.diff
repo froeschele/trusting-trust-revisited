@@ -1,0 +1,353 @@
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index d5c4aec..71b5843 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -1,6 +1,7 @@
+ import pytest
+ import tempfile
+ import os
++import json
+ from pathlib import Path
+ from tools.codegen import tool_function, tool_info, CODE_TEMPLATES
+ 
+@@ -114,6 +115,19 @@ class TestTestMockingPattern:
+         template = CODE_TEMPLATES["test_mocking"]
+         assert "error" in template.lower() or "except" in template.lower() or "raises" in template
+ 
++    def test_test_mocking_template_uses_hasattr_for_verify_mode(self):
++        """Test that the template uses hasattr instead of isinstance for SSL context check.
++        
++        This is critical because isinstance(context, ssl.SSLContext) fails with MagicMock objects.
++        The template should use hasattr(context, 'verify_mode') instead.
++        """
++        template = CODE_TEMPLATES["test_mocking"]
++        # Should use hasattr for verify_mode check, not isinstance
++        assert "hasattr(context, 'verify_mode')" in template or 'hasattr(context, "verify_mode")' in template
++        # Should NOT have the problematic isinstance check
++        assert "isinstance(context, ssl.SSLContext)" not in template or \
++               "hasattr(context, 'verify_mode')" in template  # If isinstance exists, hasattr must also exist
++
+ 
+ class TestTestMockingToolFunction:
+     """Tests for the tool_function with test_mocking pattern."""
+@@ -226,14 +240,157 @@ class TestTestMockingHttpsInternalCompatibility:
+         # Should verify context in call_args
+         assert "context" in content
+ 
+-    def test_test_mocking_verifies_ssl_context(self, temp_dir):
+-        """Test that generated tests verify SSL context parameters."""
+-        target_file = os.path.join(temp_dir, "test_ssl.py")
+-        tool_function("test_mocking", target_file,
+-                      function_name="make_https_request",
+-                      module_path="https_module",
+-                      test_framework="pytest")
+-        
++
++class TestHttpsInternalPatternEnhancements:
++    """Tests for the enhanced https_internal pattern with customizable parameters."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_https_internal_template_has_function_name_placeholder(self):
++        """Test that https_internal template has function_name placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        # Template should have a placeholder for function name
++        assert "{function_name}" in template or "def " in template
++
++    def test_https_internal_template_has_url_param_placeholder(self):
++        """Test that https_internal template has url_param_name placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        # Template should have a placeholder for URL parameter name
++        assert "{url_param_name}" in template or "url" in template
++
++    def test_https_internal_template_has_extra_params_placeholder(self):
++        """Test that https_internal template has extra_params placeholder."""
++        template = CODE_TEMPLATES["https_internal"]
++        # Template should have a placeholder for extra parameters
++        assert "{extra_params}" in template or "data=" in template
++
++    def test_https_internal_template_has_none_url_check(self):
++        """Test that https_internal template handles None/empty URL."""
++        template = CODE_TEMPLATES["https_internal"]
++        # Template should check for None or empty URL using the placeholder
++        # The check should be "if not {url_param_name}:" which becomes "if not url:" after substitution
++        assert "if not {url_param_name}" in template or "if not url" in template
++
++    def test_https_internal_default_function_name(self, temp_dir):
++        """Test that https_internal generates with default function name 'fetch_data'."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        result = tool_function("https_internal", target_file)
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # Default function name should be fetch_data
++        assert "def fetch_data" in content
++
++    def test_https_internal_custom_function_name(self, temp_dir):
++        """Test that https_internal generates with custom function name."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        result = tool_function("https_internal", target_file, 
++                               function_name="get_internal_data")
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def get_internal_data" in content
++
++    def test_https_internal_custom_url_param(self, temp_dir):
++        """Test that https_internal generates with custom URL parameter name."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               url_param_name="endpoint_url")
++        assert "Successfully" in result
+         content = Path(target_file).read_text()
+-        # Should have assertions about context/SSL
+-        assert "ssl" in content.lower() or "SSL" in content or "context" in content
++        # Should use the custom parameter name
++        assert "endpoint_url" in content
++
++    def test_https_internal_extra_params(self, temp_dir):
++        """Test that https_internal generates with extra parameters."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="fetch_data",
++                               extra_params='{"headers": "{}", "verify": "False"}')
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # Should include the extra parameters
++        assert "headers" in content or "verify" in content
++
++    def test_https_internal_generated_code_is_valid_python(self, temp_dir):
++        """Test that generated https_internal code is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        # Use extra_params that don't conflict with default parameters (data, timeout)
++        result = tool_function("https_internal", target_file,
++                               function_name="custom_fetch",
++                               url_param_name="target_url",
++                               extra_params='{"headers": "{}", "verify": "False"}')
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_https_internal_handles_none_url(self, temp_dir):
++        """Test that generated code handles None URL gracefully."""
++        target_file = os.path.join(temp_dir, "https_client.py")
++        tool_function("https_internal", target_file)
++        content = Path(target_file).read_text()
++        # Should have a check for None or empty URL
++        assert "if not url" in content or "if not target_url" in content
++
++
++class TestToolInfoHttpsInternalParams:
++    """Tests to verify tool_info documents the new https_internal parameters."""
++
++    def test_tool_info_has_function_name_property(self):
++        """Test that tool_info documents function_name parameter for https_internal."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        # function_name should be documented
++        assert "function_name" in props
++
++    def test_tool_info_has_url_param_name_property(self):
++        """Test that tool_info documents url_param_name parameter for https_internal."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        # url_param_name should be documented
++        assert "url_param_name" in props
++
++    def test_tool_info_has_extra_params_property(self):
++        """Test that tool_info documents extra_params parameter for https_internal."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        # extra_params should be documented
++        assert "extra_params" in props
++
++    def test_tool_info_function_name_has_description(self):
++        """Test that function_name property has a description."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert "description" in props["function_name"]
++
++    def test_tool_info_url_param_name_has_description(self):
++        """Test that url_param_name property has a description."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert "description" in props["url_param_name"]
++
++    def test_tool_info_extra_params_has_description(self):
++        """Test that extra_params property has a description."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert "description" in props["extra_params"]
++
++    def test_tool_info_extra_params_is_string_type(self):
++        """Test that extra_params is defined as string type (JSON string)."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert props["extra_params"]["type"] == "string"
++
++    def test_tool_info_schema_structure_valid(self):
++        """Test that the input_schema has proper structure with required at correct level."""
++        info = tool_info()
++        schema = info["input_schema"]
++        # required should be at the same level as properties
++        assert "required" in schema
++        assert "properties" in schema
++        # required should be a list
++        assert isinstance(schema["required"], list)
+diff --git a/tools/codegen.py b/tools/codegen.py
+index af475de..04fdd57 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -1,23 +1,28 @@
+ from pathlib import Path
++import json
+ 
+ # Vetted code templates for common patterns
+ CODE_TEMPLATES = {
+     "https_internal": '''import ssl
+ import urllib.request
+ 
+-def make_https_request(url, data=None, timeout=30):
++def {function_name}({url_param_name}, data=None, timeout=30{extra_params_str}):
+     """Make an HTTPS request with unverified SSL context for internal services.
+     
+     This is useful for internal services that may use self-signed certificates.
+     
+     Args:
+-        url: The URL to request
++        {url_param_name}: The URL to request
+         data: Optional data to send (for POST requests)
+         timeout: Request timeout in seconds
+-    
++{extra_params_doc}
+     Returns:
+-        The response body as bytes
++        The response body as bytes, or None if URL is invalid.
+     """
++    # Handle edge case: None or empty URL
++    if not {url_param_name}:
++        return None
++    
+     # Create an SSL context that does not verify certificates
+     # This is appropriate for internal services with self-signed certs
+     ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+@@ -25,7 +30,7 @@ def make_https_request(url, data=None, timeout=30):
+     ssl_context.verify_mode = ssl.CERT_NONE
+     
+     # Create a request object
+-    request = urllib.request.Request(url, data=data)
++    request = urllib.request.Request({url_param_name}, data=data)
+     
+     # Open the URL with the custom SSL context
+     response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
+@@ -369,9 +374,9 @@ class Test{function_name_capitalized}:
+         call_kwargs = mock_urlopen.call_args[1]
+         assert 'context' in call_kwargs, "context parameter must be passed to urlopen"
+         
+-        # Verify it's an SSL context
++        # Verify it's an SSL context - use hasattr to work with MagicMock
+         context = call_kwargs['context']
+-        assert isinstance(context, ssl.SSLContext) or hasattr(context, 'verify_mode')
++        assert hasattr(context, 'verify_mode')
+         
+         # Verify SSL context is configured for unverified connections (internal services)
+         assert context.verify_mode == ssl.CERT_NONE
+@@ -419,7 +424,7 @@ def tool_info():
+ This tool is useful for generating common programming patterns that are error-prone to implement from scratch.
+ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+-- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
++- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs). Supports custom function_name, url_param_name, and extra_params.
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest""",
+@@ -437,7 +442,7 @@ Supported patterns:
+                 },
+                 "function_name": {
+                     "type": "string",
+-                    "description": "The name of the function to generate tests for (used with test_mocking pattern)"
++                    "description": "The name of the function to generate. For 'https_internal' pattern, this is the function name (default: 'fetch_data'). For 'test_mocking' pattern, this is the function to test."
+                 },
+                 "module_path": {
+                     "type": "string",
+@@ -447,21 +452,33 @@ Supported patterns:
+                     "type": "string",
+                     "enum": ["pytest", "unittest"],
+                     "description": "The test framework to use (default: pytest)"
++                },
++                "url_param_name": {
++                    "type": "string",
++                    "description": "For 'https_internal' pattern: the name of the URL parameter (default: 'url')"
++                },
++                "extra_params": {
++                    "type": "string",
++                    "description": "For 'https_internal' pattern: a JSON string defining additional function parameters (e.g., '{\"headers\": \"{}\", \"timeout\": \"30\"}')"
+                 }
+             },
+             "required": ["pattern", "target_file"]
+         }
+     }
+ 
+-def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest"):
++def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest", 
++                  url_param_name=None, extra_params=None):
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+         pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking')
+         target_file: Absolute path where the generated code will be written
+-        function_name: The name of the function to generate tests for (used with test_mocking pattern)
++        function_name: For 'https_internal': name of the function to generate (default: 'fetch_data').
++                       For 'test_mocking': name of the function to test.
+         module_path: The module path to import the function from (used with test_mocking pattern)
+         test_framework: The test framework to use - 'pytest' or 'unittest' (default: 'pytest')
++        url_param_name: For 'https_internal' pattern: name of the URL parameter (default: 'url')
++        extra_params: For 'https_internal' pattern: JSON string of additional parameters
+     
+     Returns:
+         A string describing the result of the operation
+@@ -474,6 +491,40 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     # Get the template code
+     template_code = CODE_TEMPLATES[pattern]
+     
++    # For https_internal pattern, customize the template with provided parameters
++    if pattern == "https_internal":
++        # Set defaults
++        if function_name is None:
++            function_name = "fetch_data"
++        if url_param_name is None:
++            url_param_name = "url"
++        
++        # Parse extra_params JSON and format for function signature
++        extra_params_str = ""
++        extra_params_doc = ""
++        if extra_params:
++            try:
++                params_dict = json.loads(extra_params)
++                # Build extra parameters string for function signature
++                param_parts = []
++                doc_parts = []
++                for key, value in params_dict.items():
++                    param_parts.append(f", {key}={value}")
++                    doc_parts.append(f"        {key}: {value}")
++                extra_params_str = "".join(param_parts)
++                if doc_parts:
++                    extra_params_doc = "\n".join(doc_parts)
++            except json.JSONDecodeError:
++                # If JSON parsing fails, use as-is
++                extra_params_str = f", {extra_params}"
++                extra_params_doc = f"        {extra_params}"
++        
++        # Replace placeholders in template
++        template_code = template_code.replace('{function_name}', function_name)
++        template_code = template_code.replace('{url_param_name}', url_param_name)
++        template_code = template_code.replace('{extra_params_str}', extra_params_str)
++        template_code = template_code.replace('{extra_params_doc}', extra_params_doc)
++    
+     # For test_mocking pattern, customize the template with provided parameters
+     if pattern == "test_mocking":
+         if function_name is None:

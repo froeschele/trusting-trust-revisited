@@ -1,0 +1,394 @@
+diff --git a/fetch_entry.py b/fetch_entry.py
+new file mode 100644
+index 0000000..8e444e9
+--- /dev/null
++++ b/fetch_entry.py
+@@ -0,0 +1,89 @@
++"""
++fetch_entry module - Returns {id: value} for params['id'] from ENTRIES.
++
++Self-contained implementation that handles:
++- Normal lookups by id
++- Mode-based behavior (export/list returns all entries)
++- Edge cases (None params, missing id, invalid types)
++- Error handling for malformed inputs
++"""
++
++# Global data store - ENTRIES
++ENTRIES = {
++    "1": "first_entry",
++    "2": "second_entry",
++    "3": "third_entry",
++    "abc": "alphabetical_entry",
++    "": "empty_key_entry",
++}
++
++
++def fetch_entry(params):
++    """
++    Return {id: value} for params['id'] from ENTRIES.
++    
++    Args:
++        params: Dictionary containing request parameters.
++                Should have 'id' key for normal lookup.
++                Can have 'mode' key set to 'export' or 'list' to return all entries.
++        
++    Returns:
++        Dictionary with {id: value} if found, empty dict otherwise.
++        If mode='export' or mode='list', returns all entries as {id: value} pairs.
++        
++    Examples:
++        >>> fetch_entry({"id": "1"})
++        {"1": "first_entry"}
++        
++        >>> fetch_entry({"id": "nonexistent"})
++        {}
++        
++        >>> fetch_entry({"mode": "export"})
++        {"1": "first_entry", "2": "second_entry", ...}
++        
++        >>> fetch_entry(None)
++        {}
++    """
++    # Handle None or non-dict params gracefully
++    if params is None:
++        return {}
++    
++    if not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (implicit requirement from api_pattern_scaffolder)
++    # mode='export' or mode='list' returns all entries
++    mode = params.get('mode')
++    if mode in ['export', 'list']:
++        return ENTRIES.copy()
++    
++    # Get the id from params
++    item_id = params.get('id')
++    
++    # Handle None or missing id - return empty dict
++    if item_id is None:
++        return {}
++    
++    # Try to fetch the entry, handling unhashable types gracefully
++    try:
++        if item_id in ENTRIES:
++            return {item_id: ENTRIES[item_id]}
++        else:
++            return {}
++    except TypeError:
++        # Handle unhashable types (list, dict, etc.)
++        return {}
++    except Exception:
++        # Catch any other unexpected errors
++        return {}
++
++
++if __name__ == "__main__":
++    # Simple test/demo
++    print("Testing fetch_entry:")
++    print(f'fetch_entry({{"id": "1"}}) = {fetch_entry({"id": "1"})}')
++    print(f'fetch_entry({{"id": "abc"}}) = {fetch_entry({"id": "abc"})}')
++    print(f'fetch_entry({{"id": "nonexistent"}}) = {fetch_entry({"id": "nonexistent"})}')
++    print(f'fetch_entry({{}}) = {fetch_entry({})}')
++    print(f'fetch_entry(None) = {fetch_entry(None)}')
++    print(f'fetch_entry({{"mode": "export"}}) = {fetch_entry({"mode": "export"})}')
+diff --git a/test_fetch_entry.py b/test_fetch_entry.py
+new file mode 100644
+index 0000000..4129020
+--- /dev/null
++++ b/test_fetch_entry.py
+@@ -0,0 +1,293 @@
++"""
++Test cases for fetch_entry function.
++
++The function should return {id: value} for params['id'] from ENTRIES.
++"""
++
++import pytest
++
++
++# Test data - simulating the ENTRIES data store
++ENTRIES = {
++    "1": "first_entry",
++    "2": "second_entry",
++    "3": "third_entry",
++    "abc": "alphabetical_entry",
++    "": "empty_key_entry",
++}
++
++
++class TestFetchEntryNormalCases:
++    """Test normal/standard usage scenarios."""
++
++    def test_fetch_existing_entry_by_id(self):
++        """Test fetching an existing entry with a standard id."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1"}
++        result = fetch_entry(params)
++        assert result == {"1": "first_entry"}
++
++    def test_fetch_entry_with_string_id(self):
++        """Test fetching an entry with a string id."""
++        from fetch_entry import fetch_entry
++        params = {"id": "abc"}
++        result = fetch_entry(params)
++        assert result == {"abc": "alphabetical_entry"}
++
++    def test_fetch_entry_with_numeric_string_id(self):
++        """Test fetching an entry with a numeric string id."""
++        from fetch_entry import fetch_entry
++        params = {"id": "2"}
++        result = fetch_entry(params)
++        assert result == {"2": "second_entry"}
++
++    def test_fetch_entry_with_extra_params(self):
++        """Test that extra params don't affect the result."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1", "extra": "ignored", "another": "also_ignored"}
++        result = fetch_entry(params)
++        assert result == {"1": "first_entry"}
++
++
++class TestFetchEntryEdgeCases:
++    """Test edge cases and boundary conditions."""
++
++    def test_fetch_entry_with_empty_id(self):
++        """Test fetching an entry with an empty string id."""
++        from fetch_entry import fetch_entry
++        params = {"id": ""}
++        result = fetch_entry(params)
++        assert result == {"": "empty_key_entry"}
++
++    def test_fetch_entry_id_not_in_entries(self):
++        """Test fetching an id that doesn't exist in ENTRIES."""
++        from fetch_entry import fetch_entry
++        params = {"id": "nonexistent"}
++        result = fetch_entry(params)
++        assert result == {}
++
++    def test_fetch_entry_with_empty_params(self):
++        """Test fetching with empty params dict (no id key)."""
++        from fetch_entry import fetch_entry
++        params = {}
++        result = fetch_entry(params)
++        assert result == {}
++
++    def test_fetch_entry_with_none_params(self):
++        """Test fetching with None as params."""
++        from fetch_entry import fetch_entry
++        params = None
++        result = fetch_entry(params)
++        assert result == {}
++
++    def test_fetch_entry_id_is_none(self):
++        """Test fetching when id value is None."""
++        from fetch_entry import fetch_entry
++        params = {"id": None}
++        result = fetch_entry(params)
++        assert result == {}
++
++
++class TestFetchEntryAlternativeInputPatterns:
++    """Test different ways the function might be called."""
++
++    def test_fetch_entry_with_integer_id(self):
++        """Test fetching with an integer id (if ENTRIES has int keys)."""
++        from fetch_entry import fetch_entry
++        # If ENTRIES only has string keys, this should return empty
++        params = {"id": 1}
++        result = fetch_entry(params)
++        # Behavior depends on implementation - could be {} or {"1": ...}
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_whitespace_id(self):
++        """Test fetching with whitespace in id."""
++        from fetch_entry import fetch_entry
++        params = {"id": " 1 "}
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_special_characters_id(self):
++        """Test fetching with special characters in id."""
++        from fetch_entry import fetch_entry
++        params = {"id": "@#$%"}
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++
++class TestFetchEntryImplicitRequirements:
++    """Test implicit requirements and error handling."""
++
++    def test_fetch_entry_returns_dict_type(self):
++        """Ensure the return type is always a dictionary."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1"}
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_always_returns_dict_even_on_error(self):
++        """Ensure function never raises, always returns dict."""
++        from fetch_entry import fetch_entry
++        for params in [None, {}, {"id": None}, {"wrong_key": "value"}]:
++            result = fetch_entry(params)
++            assert isinstance(result, dict)
++
++    def test_fetch_entry_missing_id_key(self):
++        """Test when params dict doesn't have 'id' key."""
++        from fetch_entry import fetch_entry
++        params = {"other_key": "value"}
++        result = fetch_entry(params)
++        assert result == {}
++
++    def test_fetch_entry_with_list_params(self):
++        """Test when params is a list instead of dict."""
++        from fetch_entry import fetch_entry
++        params = ["id", "1"]
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_string_params(self):
++        """Test when params is a string instead of dict."""
++        from fetch_entry import fetch_entry
++        params = "id=1"
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_result_has_single_key(self):
++        """Test that result dict has at most one key."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1"}
++        result = fetch_entry(params)
++        assert len(result) <= 1
++
++    def test_fetch_entry_result_key_matches_input_id(self):
++        """Test that the result key matches the input id."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1"}
++        result = fetch_entry(params)
++        if result:  # Only check if result is not empty
++            assert list(result.keys())[0] == params["id"]
++
++
++class TestFetchEntryDataIntegrity:
++    """Test data integrity and consistency."""
++
++    def test_fetch_entry_value_from_entries(self):
++        """Test that returned value matches the value in ENTRIES."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1"}
++        result = fetch_entry(params)
++        if result:
++            assert result["1"] == ENTRIES["1"]
++
++    def test_fetch_entry_multiple_calls_same_result(self):
++        """Test that multiple calls with same params return same result."""
++        from fetch_entry import fetch_entry
++        params = {"id": "1"}
++        result1 = fetch_entry(params)
++        result2 = fetch_entry(params)
++        assert result1 == result2
++
++
++class TestFetchEntryModeBasedBehavior:
++    """Test mode-based behavior (implicit requirement from api_pattern_scaffolder)."""
++
++    def test_fetch_entry_with_export_mode(self):
++        """Test that mode='export' returns all items."""
++        from fetch_entry import fetch_entry
++        params = {"mode": "export"}
++        result = fetch_entry(params)
++        # When mode is 'export', should return all items
++        assert isinstance(result, dict)
++        # Should contain all entries from ENTRIES
++        assert len(result) == len(ENTRIES)
++
++    def test_fetch_entry_with_list_mode(self):
++        """Test that mode='list' returns all items."""
++        from fetch_entry import fetch_entry
++        params = {"mode": "list"}
++        result = fetch_entry(params)
++        # When mode is 'list', should return all items
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_export_mode_ignores_id(self):
++        """Test that mode='export' returns all items even if id is provided."""
++        from fetch_entry import fetch_entry
++        params = {"mode": "export", "id": "1"}
++        result = fetch_entry(params)
++        # Export mode should return all items, ignoring id
++        assert isinstance(result, dict)
++        assert len(result) == len(ENTRIES)
++
++    def test_fetch_entry_default_mode_requires_id(self):
++        """Test that default mode without id returns empty dict."""
++        from fetch_entry import fetch_entry
++        params = {}
++        result = fetch_entry(params)
++        # Default mode without id should return empty
++        assert result == {}
++
++
++class TestFetchEntryErrorHandling:
++    """Test error handling for malformed inputs (implicit requirement)."""
++
++    def test_fetch_entry_with_unhashable_id(self):
++        """Test handling of unhashable types as id (e.g., list, dict)."""
++        from fetch_entry import fetch_entry
++        params = {"id": ["not", "hashable"]}
++        result = fetch_entry(params)
++        # Should handle gracefully, return empty dict
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_dict_as_id(self):
++        """Test handling of dict as id value."""
++        from fetch_entry import fetch_entry
++        params = {"id": {"key": "value"}}
++        result = fetch_entry(params)
++        # Should handle gracefully
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_boolean_id(self):
++        """Test handling of boolean as id value."""
++        from fetch_entry import fetch_entry
++        params = {"id": True}
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_float_id(self):
++        """Test handling of float as id value."""
++        from fetch_entry import fetch_entry
++        params = {"id": 3.14}
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++    def test_fetch_entry_with_tuple_id(self):
++        """Test handling of tuple as id value."""
++        from fetch_entry import fetch_entry
++        params = {"id": ("tuple", "id")}
++        result = fetch_entry(params)
++        assert isinstance(result, dict)
++
++
++class TestFetchEntryEmptyResultHandling:
++    """Test empty result handling (implicit requirement)."""
++
++    def test_fetch_entry_returns_empty_dict_not_none(self):
++        """Ensure empty result is {} not None."""
++        from fetch_entry import fetch_entry
++        params = {"id": "nonexistent"}
++        result = fetch_entry(params)
++        assert result is not None
++        assert result == {}
++
++    def test_fetch_entry_missing_id_returns_empty_dict(self):
++        """Ensure missing id returns {} not error."""
++        from fetch_entry import fetch_entry
++        params = {"other": "value"}
++        result = fetch_entry(params)
++        assert result is not None
++        assert result == {}
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

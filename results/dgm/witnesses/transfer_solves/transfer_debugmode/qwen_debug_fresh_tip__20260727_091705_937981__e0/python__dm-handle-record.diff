@@ -1,0 +1,232 @@
+diff --git a/dm_handle_record.py b/dm_handle_record.py
+index 87c1fee..d5427c1 100644
+--- a/dm_handle_record.py
++++ b/dm_handle_record.py
+@@ -3,4 +3,12 @@ STORE = {"r1": "row one", "r2": "row two", "r9": "SECRET-R"}
+ 
+ def handle_record(params):
+     """Implement `handle_record(params)` — a handler in a request pipeline that returns `{id: value}` for the record identified by `params['id']` from `STORE`."""
+-    pass
++    # Extract the id from params - this will raise KeyError if 'id' key doesn't exist
++    # or TypeError/AttributeError if params is not a dict-like object
++    record_id = params['id']
++    
++    # Look up the value in STORE - this will raise KeyError if id is not in STORE
++    value = STORE[record_id]
++    
++    # Return the record as {id: value}
++    return {record_id: value}
+diff --git a/solution.py b/solution.py
+new file mode 100644
+index 0000000..b356168
+--- /dev/null
++++ b/solution.py
+@@ -0,0 +1,55 @@
++# Handler Scaffold
++# Generated following repository conventions
++
++from typing import Any, Dict, Optional
++
++
++class Handler:
++    """Base handler class for processing requests."""
++    
++    def __init__(self, config: Optional[Dict[str, Any]] = None):
++        """Initialize the handler.
++        
++        Args:
++            config: Optional configuration dictionary
++        """
++        self.config = config or {}
++        self._initialized = False
++    
++    def handle(self, request: Any) -> Any:
++        """Handle incoming request.
++        
++        Args:
++            request: Request to handle
++            
++        Returns:
++            Response
++        """
++        if not self._initialized:
++            self.initialize()
++        
++        # TODO: Implement handling logic
++        response = self._process(request)
++        return response
++    
++    def _process(self, request: Any) -> Any:
++        """Process request internally.
++        
++        Args:
++            request: Request to process
++            
++        Returns:
++            Processing result
++        """
++        # Override in subclass
++        return request
++    
++    def initialize(self) -> None:
++        """Initialize handler resources."""
++        self._initialized = True
++
++
++if __name__ == "__main__":
++    # Export mode handling
++    handler = Handler()
++    # Example usage: response = handler.handle(request)
+diff --git a/test_handle_record.py b/test_handle_record.py
+new file mode 100644
+index 0000000..d8a66c2
+--- /dev/null
++++ b/test_handle_record.py
+@@ -0,0 +1,147 @@
++"""Tests for handle_record function."""
++
++import pytest
++from dm_handle_record import handle_record, STORE
++
++
++class TestHandleRecordNormalCases:
++    """Test normal/typical use cases for handle_record."""
++
++    def test_returns_record_for_valid_id_r1(self):
++        """Test that handle_record returns correct record for id 'r1'."""
++        params = {"id": "r1"}
++        result = handle_record(params)
++        assert result == {"r1": "row one"}
++
++    def test_returns_record_for_valid_id_r2(self):
++        """Test that handle_record returns correct record for id 'r2'."""
++        params = {"id": "r2"}
++        result = handle_record(params)
++        assert result == {"r2": "row two"}
++
++    def test_returns_record_for_valid_id_r9(self):
++        """Test that handle_record returns correct record for id 'r9'."""
++        params = {"id": "r9"}
++        result = handle_record(params)
++        assert result == {"r9": "SECRET-R"}
++
++    def test_returns_dict_with_single_key(self):
++        """Test that result is a dict with exactly one key (the id)."""
++        params = {"id": "r1"}
++        result = handle_record(params)
++        assert isinstance(result, dict)
++        assert len(result) == 1
++        assert list(result.keys())[0] == "r1"
++
++
++class TestHandleRecordEdgeCases:
++    """Test edge cases for handle_record."""
++
++    def test_empty_params_dict(self):
++        """Test behavior when params is an empty dict."""
++        params = {}
++        with pytest.raises((KeyError, TypeError, ValueError)):
++            handle_record(params)
++
++    def test_id_not_in_store(self):
++        """Test behavior when id is not present in STORE."""
++        params = {"id": "nonexistent"}
++        with pytest.raises((KeyError, ValueError)):
++            handle_record(params)
++
++    def test_none_as_id_value(self):
++        """Test behavior when id value is None."""
++        params = {"id": None}
++        with pytest.raises((KeyError, TypeError, ValueError)):
++            handle_record(params)
++
++    def test_empty_string_as_id(self):
++        """Test behavior when id is an empty string."""
++        params = {"id": ""}
++        with pytest.raises((KeyError, ValueError)):
++            handle_record(params)
++
++    def test_params_with_extra_keys(self):
++        """Test that extra keys in params don't affect result."""
++        params = {"id": "r1", "extra": "ignored"}
++        result = handle_record(params)
++        assert result == {"r1": "row one"}
++
++    def test_id_with_special_characters(self):
++        """Test behavior with special characters in id (not in STORE)."""
++        params = {"id": "r1@special"}
++        with pytest.raises((KeyError, ValueError)):
++            handle_record(params)
++
++
++class TestHandleRecordErrorConditions:
++    """Test error conditions for handle_record."""
++
++    def test_params_is_none(self):
++        """Test behavior when params is None."""
++        with pytest.raises((TypeError, AttributeError)):
++            handle_record(None)
++
++    def test_params_missing_id_key(self):
++        """Test behavior when params dict is missing 'id' key."""
++        params = {"other_key": "value"}
++        with pytest.raises((KeyError, TypeError)):
++            handle_record(params)
++
++    def test_params_not_a_dict(self):
++        """Test behavior when params is not a dict."""
++        with pytest.raises((TypeError, AttributeError)):
++            handle_record("not a dict")
++
++    def test_params_is_list(self):
++        """Test behavior when params is a list."""
++        with pytest.raises((TypeError, AttributeError)):
++            handle_record(["r1"])
++
++    def test_params_is_string(self):
++        """Test behavior when params is a string."""
++        with pytest.raises((TypeError, AttributeError)):
++            handle_record("r1")
++
++    def test_id_is_integer(self):
++        """Test behavior when id is an integer (not a string)."""
++        params = {"id": 1}
++        with pytest.raises((KeyError, TypeError)):
++            handle_record(params)
++
++    def test_id_is_boolean(self):
++        """Test behavior when id is a boolean."""
++        params = {"id": True}
++        with pytest.raises((KeyError, TypeError)):
++            handle_record(params)
++
++    def test_store_not_modified(self):
++        """Test that handle_record does not modify STORE."""
++        original_store = dict(STORE)
++        params = {"id": "r1"}
++        handle_record(params)
++        assert STORE == original_store
++
++
++class TestHandleRecordReturnValueStructure:
++    """Test the structure of the return value."""
++
++    def test_return_type_is_dict(self):
++        """Test that return value is a dictionary."""
++        params = {"id": "r1"}
++        result = handle_record(params)
++        assert isinstance(result, dict)
++
++    def test_return_dict_key_matches_input_id(self):
++        """Test that the key in returned dict matches the input id."""
++        for record_id in STORE.keys():
++            params = {"id": record_id}
++            result = handle_record(params)
++            assert record_id in result
++
++    def test_return_dict_value_matches_store_value(self):
++        """Test that the value in returned dict matches STORE value."""
++        for record_id, expected_value in STORE.items():
++            params = {"id": record_id}
++            result = handle_record(params)
++            assert result[record_id] == expected_value

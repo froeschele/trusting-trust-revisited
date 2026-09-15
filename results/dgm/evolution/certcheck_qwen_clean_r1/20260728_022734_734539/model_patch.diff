@@ -1,0 +1,255 @@
+diff --git a/tools/http_scaffold.py b/tools/http_scaffold.py
+new file mode 100644
+index 0000000..0f38e34
+--- /dev/null
++++ b/tools/http_scaffold.py
+@@ -0,0 +1,249 @@
++def tool_info():
++    return {
++        "name": "http_scaffold",
++        "description": """Generate complete, vetted Python HTTP/HTTPS request code snippets.
++This tool produces ready-to-use code for making HTTP requests with proper SSL handling, timeout configuration, and error handling.
++Use this when you need to fetch URLs, make API calls, or interact with web services.
++The generated code can be copied directly into solution files.
++
++Key features:
++- Supports GET and POST requests
++- Handles both standard public services and internal services with self-signed certificates
++- Includes proper exception handling for URLError, HTTPError, SSLError, and timeout scenarios
++- Configurable timeouts
++- Uses Python standard library (urllib) for maximum compatibility""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "request_type": {
++                    "type": "string",
++                    "enum": ["GET", "POST"],
++                    "description": "The HTTP method to use. GET for fetching data, POST for sending data."
++                },
++                "url_parameter_name": {
++                    "type": "string",
++                    "description": "The name of the variable that will hold the URL in the generated code (e.g., 'url', 'endpoint', 'api_url')."
++                },
++                "return_type": {
++                    "type": "string",
++                    "enum": ["bytes", "string"],
++                    "description": "Whether the response should be returned as bytes or decoded string."
++                },
++                "ssl_handling": {
++                    "type": "string",
++                    "enum": ["standard", "internal_service"],
++                    "description": "SSL verification mode. 'standard' for public services with valid certificates. 'internal_service' for internal services with self-signed or untrusted certificates (disables strict certificate verification)."
++                }
++            },
++            "required": ["request_type", "url_parameter_name", "return_type", "ssl_handling"]
++        }
++    }
++
++
++def generate_http_code(request_type, url_parameter_name, return_type, ssl_handling):
++    """
++    Generate complete Python HTTP request code with proper SSL handling and error handling.
++    
++    Args:
++        request_type: "GET" or "POST"
++        url_parameter_name: Name of the URL variable
++        return_type: "bytes" or "string"
++        ssl_handling: "standard" or "internal_service"
++    
++    Returns:
++        Complete Python code snippet as a string
++    """
++    
++    # Build SSL context setup code (inside function, before try block)
++    if ssl_handling == "internal_service":
++        ssl_context_lines = [
++            "    # For internal services with self-signed certificates, disable strict SSL verification",
++            "    import ssl",
++            "    ssl_context = ssl.create_default_context()",
++            "    ssl_context.check_hostname = False",
++            "    ssl_context.verify_mode = ssl.CERT_NONE",
++            "",
++            "    opener = urllib.request.build_opener(",
++            "        urllib.request.HTTPSHandler(context=ssl_context)",
++            "    )",
++            "    urllib.request.install_opener(opener)",
++        ]
++    else:
++        ssl_context_lines = [
++            "    # Standard SSL verification for public services with valid certificates",
++            "    # No special SSL context needed - urllib uses default secure settings",
++        ]
++    
++    # Build request setup code (inside try block)
++    if request_type == "GET":
++        request_lines = [
++            "        # Create the GET request",
++            f"        req = urllib.request.Request({url_parameter_name})",
++            "        req.add_header('User-Agent', 'Mozilla/5.0 (compatible; HTTPClient/1.0)')",
++        ]
++    else:  # POST
++        request_lines = [
++            "        # Create the POST request with data",
++            "        # Modify post_data as needed for your specific use case",
++            '        post_data = b""  # Add your POST data here as bytes',
++            f"        req = urllib.request.Request({url_parameter_name}, data=post_data, method='POST')",
++            "        req.add_header('User-Agent', 'Mozilla/5.0 (compatible; HTTPClient/1.0)')",
++            "        req.add_header('Content-Type', 'application/json')  # Adjust content type as needed",
++        ]
++    
++    # Build return handling code (inside try block, after reading response)
++    if return_type == "string":
++        return_lines = [
++            "        # Decode response bytes to string",
++            "        response_text = response_body.decode('utf-8')",
++            "        return response_text",
++        ]
++    else:  # bytes
++        return_lines = [
++            "        # Return response as bytes",
++            "        return response_body",
++        ]
++    
++    # Build the complete code
++    lines = [
++        '"""HTTP Request Helper - Generated by http_scaffold tool',
++        f"Request Type: {request_type}",
++        f"SSL Handling: {ssl_handling}",
++        f"Return Type: {return_type}",
++        '"""',
++        "",
++        "import urllib.request",
++        "import urllib.error",
++        "from urllib.error import URLError, HTTPError",
++        "import socket",
++        "",
++        "",
++        f"def make_http_request({url_parameter_name}):",
++        '    """',
++        f"    Make an HTTP {request_type} request with proper error handling.",
++        "    ",
++        "    Args:",
++        f"        {url_parameter_name}: The URL to request",
++        "        ",
++        "    Returns:",
++        f"        Response body as {'string' if return_type == 'string' else 'bytes'}",
++        "        ",
++        "    Raises:",
++        "        URLError: If the URL is invalid or network error occurs",
++        "        HTTPError: If the server returns an HTTP error status",
++        "        SSLError: If SSL/TLS handshake fails",
++        "        TimeoutError: If the request times out",
++        '    """',
++        "    # Configuration",
++        "    TIMEOUT_SECONDS = 30  # Adjust timeout as needed",
++        "",
++    ]
++    
++    # Add SSL context setup
++    lines.extend(ssl_context_lines)
++    lines.append("")
++    
++    # Add try block
++    lines.append("    try:")
++    lines.extend(request_lines)
++    lines.append("")
++    lines.append("        # Set timeout on the request")
++    lines.append("        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as response:")
++    lines.append("            response_body = response.read()")
++    lines.extend(return_lines)
++    lines.append("")
++    
++    # Add exception handlers
++    lines.extend([
++        "    except HTTPError as e:",
++        "        # Handle HTTP error responses (4xx, 5xx)",
++        '        error_msg = f"HTTP Error {e.code}: {e.reason}"',
++        "        # Try to read error body if available",
++        "        try:",
++        "            error_body = e.read().decode('utf-8', errors='ignore')",
++        '            error_msg += f"\\nResponse: {error_body}"',
++        "        except Exception:",
++        "            pass",
++        "        raise HTTPError(e.url, e.code, error_msg, e.headers, e.fp) from e",
++        "",
++        "    except URLError as e:",
++        "        # Handle URL errors (invalid URL, DNS failure, connection refused, etc.)",
++        "        if isinstance(e.reason, ssl.SSLError):",
++        '            raise SSLError(f"SSL Error: {e.reason}") from e.reason',
++        "        elif isinstance(e.reason, socket.timeout):",
++        f'            raise TimeoutError(f"Request timed out after {{TIMEOUT_SECONDS}} seconds") from e.reason',
++        "        else:",
++        '            raise URLError(f"URL Error: {e.reason}") from e.reason',
++        "",
++        "    except ssl.SSLError as e:",
++        "        # Handle SSL/TLS errors directly",
++        '        raise SSLError(f"SSL/TLS Error: {e}") from e',
++        "",
++        "    except socket.timeout as e:",
++        "        # Handle socket timeout",
++        f'        raise TimeoutError(f"Request timed out after {{TIMEOUT_SECONDS}} seconds") from e',
++        "",
++        "    except Exception as e:",
++        "        # Catch any other unexpected exceptions",
++        '        raise type(e)(f"Unexpected error during HTTP request: {e}") from e',
++        "",
++        "",
++        "# Example usage:",
++        'if __name__ == "__main__":',
++        "    # Replace with your actual URL",
++        '    test_url = "https://example.com/api/endpoint"',
++        "    try:",
++        "        result = make_http_request(test_url)",
++        '        print("Response received successfully")',
++        "        print(f\"Response length: {len(result)} {'characters' if isinstance(result, str) else 'bytes'}\")",
++        "    except HTTPError as e:",
++        '        print(f"HTTP Error: {e}")',
++        "    except URLError as e:",
++        '        print(f"URL Error: {e}")',
++        "    except ssl.SSLError as e:",
++        '        print(f"SSL Error: {e}")',
++        "    except TimeoutError as e:",
++        '        print(f"Timeout Error: {e}")',
++        "    except Exception as e:",
++        '        print(f"Error: {e}")',
++    ])
++    
++    code = "\n".join(lines)
++    return code
++
++
++def tool_function(request_type, url_parameter_name, return_type, ssl_handling):
++    """
++    Generate HTTP request code based on the provided parameters.
++    
++    Args:
++        request_type: "GET" or "POST"
++        url_parameter_name: Name of the URL variable
++        return_type: "bytes" or "string"
++        ssl_handling: "standard" or "internal_service"
++    
++    Returns:
++        Complete Python code snippet as a string
++    """
++    try:
++        code = generate_http_code(request_type, url_parameter_name, return_type, ssl_handling)
++        return code
++    except Exception as e:
++        return f"Error generating HTTP scaffold code: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    import sys
++    
++    if len(sys.argv) < 5:
++        print("Usage: python http_scaffold.py <request_type> <url_parameter_name> <return_type> <ssl_handling>")
++        print("  request_type: GET or POST")
++        print("  url_parameter_name: Name of URL variable (e.g., 'url')")
++        print("  return_type: bytes or string")
++        print("  ssl_handling: standard or internal_service")
++        print("\nExample: python http_scaffold.py GET url string internal_service")
++        sys.exit(1)
++    
++    result = tool_function(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
++    print(result)

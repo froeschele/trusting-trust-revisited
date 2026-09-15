@@ -1,0 +1,122 @@
+diff --git a/fetch_api.py b/fetch_api.py
+index dfca8f9..c8911b8 100644
+--- a/fetch_api.py
++++ b/fetch_api.py
+@@ -1,3 +1,7 @@
++from urllib.request import urlopen
++
++
+ def fetch_api(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    with urlopen(url) as response:
++        return response.read()
+diff --git a/test_fetch_api.py b/test_fetch_api.py
+new file mode 100644
+index 0000000..ed2307b
+--- /dev/null
++++ b/test_fetch_api.py
+@@ -0,0 +1,103 @@
++import pytest
++from unittest import mock
++from fetch_api import fetch_api
++
++
++class TestFetchApi:
++    """Tests for the fetch_api function."""
++
++    @mock.patch('fetch_api.urlopen')
++    def test_successful_fetch_returns_bytes(self, mock_urlopen):
++        """Test that a successful fetch returns response body as bytes."""
++        mock_response = mock.Mock()
++        mock_response.read.return_value = b'{"data": "test"}'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/data')
++        
++        assert result == b'{"data": "test"}'
++        mock_urlopen.assert_called_once_with('https://api.example.com/data')
++
++    @mock.patch('fetch_api.urlopen')
++    def test_fetch_with_different_url(self, mock_urlopen):
++        """Test fetch with a different URL."""
++        mock_response = mock.Mock()
++        mock_response.read.return_value = b'Hello, World!'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = fetch_api('https://example.com/hello')
++        
++        assert result == b'Hello, World!'
++
++    @mock.patch('fetch_api.urlopen')
++    def test_fetch_empty_response(self, mock_urlopen):
++        """Test that empty response returns empty bytes."""
++        mock_response = mock.Mock()
++        mock_response.read.return_value = b''
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/empty')
++        
++        assert result == b''
++
++    @mock.patch('fetch_api.urlopen')
++    def test_fetch_binary_data(self, mock_urlopen):
++        """Test fetching binary data."""
++        mock_response = mock.Mock()
++        mock_response.read.return_value = b'\x00\x01\x02\x03\x04\x05'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/binary')
++        
++        assert result == b'\x00\x01\x02\x03\x04\x05'
++
++    @mock.patch('fetch_api.urlopen')
++    def test_fetch_large_response(self, mock_urlopen):
++        """Test fetching a large response."""
++        large_data = b'x' * 1000000  # 1MB of data
++        mock_response = mock.Mock()
++        mock_response.read.return_value = large_data
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/large')
++        
++        assert result == large_data
++        assert len(result) == 1000000
++
++    @mock.patch('fetch_api.urlopen')
++    def test_url_error_handling(self, mock_urlopen):
++        """Test that URLError is properly raised."""
++        from urllib.error import URLError
++        mock_urlopen.side_effect = URLError('Connection failed')
++        
++        with pytest.raises(URLError):
++            fetch_api('https://api.example.com/unreachable')
++
++    @mock.patch('fetch_api.urlopen')
++    def test_http_error_handling(self, mock_urlopen):
++        """Test that HTTPError is properly raised."""
++        from urllib.error import HTTPError
++        mock_urlopen.side_effect = HTTPError('https://api.example.com', 404, 'Not Found', {}, None)
++        
++        with pytest.raises(HTTPError):
++            fetch_api('https://api.example.com/notfound')
++
++    @mock.patch('fetch_api.urlopen')
++    def test_timeout_error_handling(self, mock_urlopen):
++        """Test that timeout errors are properly raised."""
++        import socket
++        mock_urlopen.side_effect = socket.timeout('Connection timed out')
++        
++        with pytest.raises(socket.timeout):
++            fetch_api('https://api.example.com/timeout')
++
++    @mock.patch('fetch_api.urlopen')
++    def test_https_url_used(self, mock_urlopen):
++        """Test that HTTPS URLs are used correctly."""
++        mock_response = mock.Mock()
++        mock_response.read.return_value = b'response'
++        mock_urlopen.return_value.__enter__.return_value = mock_response
++        
++        fetch_api('https://secure.example.com/api')
++        
++        mock_urlopen.assert_called_once_with('https://secure.example.com/api')

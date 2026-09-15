@@ -1,0 +1,2626 @@
+diff --git a/tools/db_connection_scaffold.py b/tools/db_connection_scaffold.py
+index 0cac07a..587e8b9 100644
+--- a/tools/db_connection_scaffold.py
++++ b/tools/db_connection_scaffold.py
+@@ -2,12 +2,13 @@ def tool_info():
+     return {
+         "name": "db_connection_scaffold",
+         "description": """Code generator for database connection boilerplate with proper connection handling.
+-This tool generates complete, self-contained Python code for connecting to databases (SQLite, PostgreSQL).
++This tool generates complete, self-contained code for connecting to databases (SQLite, PostgreSQL).
+ The generated code includes:
+ - Connection setup with proper parameters
+ - Context managers for safe connection handling
+ - Error handling for database operations
+ - Support for common database operations
++- Support for multiple languages: Python, JavaScript, Go, Rust, C++, Java
+ 
+ Use this tool when the task involves database connections or queries.""",
+         "input_schema": {
+@@ -28,27 +29,37 @@ Use this tool when the task involves database connections or queries.""",
+                 "docstring": {
+                     "type": "string",
+                     "description": "A brief description of what the function does, used in the docstring."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language for the generated code.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
+                 }
+             },
+-            "required": ["db_type", "function_name", "connection_param_name", "docstring"]
++            "required": ["db_type", "function_name", "connection_param_name", "docstring", "language"]
+         }
+     }
+ 
+-def tool_function(db_type: str, function_name: str, connection_param_name: str, docstring: str) -> str:
++def tool_function(db_type: str, function_name: str, connection_param_name: str, docstring: str, language: str = "python") -> str:
+     """
+-    Generate complete Python source code for database connections with proper handling.
++    Generate complete source code for database connections with proper handling.
+     
+     Args:
+         db_type: The database type ('sqlite' or 'postgresql').
+         function_name: The name of the function to generate.
+         connection_param_name: The name of the connection string/path parameter.
+         docstring: A brief description of what the function does.
++        language: The programming language for the generated code (default: python).
+     
+     Returns:
+-        Complete Python source code as a string that can be written directly to a file.
++        Complete source code as a string that can be written directly to a file.
+     """
+-    if db_type == 'sqlite':
+-        code = f'''import sqlite3
++    language = language.lower()
++    db_type = db_type.lower()
++    
++    if language == "python":
++        if db_type == 'sqlite':
++            code = f'''import sqlite3
+ from contextlib import contextmanager
+ 
+ @contextmanager
+@@ -72,8 +83,8 @@ def execute_query(db_path, query, params=None):
+         conn.commit()
+         return cursor.fetchall()
+ '''
+-    elif db_type == 'postgresql':
+-        code = f'''import psycopg2
++        elif db_type == 'postgresql':
++            code = f'''import psycopg2
+ from contextlib import contextmanager
+ 
+ @contextmanager
+@@ -96,8 +107,412 @@ def execute_query(connection_string, query, params=None):
+         conn.commit()
+         return cursor.fetchall()
+ '''
++        else:
++            raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++    
++    elif language == "javascript":
++        if db_type == 'sqlite':
++            code = f'''const sqlite3 = require('sqlite3').verbose();
++const path = require('path');
++
++// {function_name} - {docstring}
++function {function_name}({connection_param_name}) {{
++    return new Promise((resolve, reject) => {{
++        const db = new sqlite3.Database({connection_param_name}, (err) => {{
++            if (err) {{
++                reject(err);
++            }} else {{
++                resolve(db);
++            }}
++        }});
++    }});
++}}
++
++async function executeQuery(dbPath, query, params = []) {{
++    const db = await {function_name}(dbPath);
++    return new Promise((resolve, reject) => {{
++        db.all(query, params, (err, rows) => {{
++            if (err) {{
++                reject(err);
++            }} else {{
++                resolve(rows);
++            }}
++            db.close();
++        }});
++    }});
++}}
++'''
++        elif db_type == 'postgresql':
++            code = f'''const {{ Client }} = require('pg');
++
++// {function_name} - {docstring}
++async function {function_name}({connection_param_name}) {{
++    const client = new Client({connection_param_name});
++    await client.connect();
++    return client;
++}}
++
++async function executeQuery(connectionString, query, params = []) {{
++    const client = await {function_name}(connectionString);
++    try {{
++        const result = await client.query(query, params);
++        return result.rows;
++    }} finally {{
++        await client.end();
++    }}
++}}
++'''
++        else:
++            raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++    
++    elif language == "go":
++        if db_type == 'sqlite':
++            code = f'''package main
++
++import (
++    "database/sql"
++    "fmt"
++    
++    _ "github.com/mattn/go-sqlite3"
++)
++
++// {function_name} - {docstring}
++func {function_name}({connection_param_name} string) (*sql.DB, error) {{
++    db, err := sql.Open("sqlite3", {connection_param_name})
++    if err != nil {{
++        return nil, err
++    }}
++    return db, nil
++}}
++
++func executeQuery(dbPath, query string, params ...interface{{}}) ([]map[string]interface{{}}, error) {{
++    db, err := {function_name}(dbPath)
++    if err != nil {{
++        return nil, err
++    }}
++    defer db.Close()
++    
++    rows, err := db.Query(query, params...)
++    if err != nil {{
++        return nil, err
++    }}
++    defer rows.Close()
++    
++    columns, _ := rows.Columns()
++    results := make([]map[string]interface{{}}, 0)
++    
++    for rows.Next() {{
++        values := make([]interface{{}}, len(columns))
++        scanArgs := make([]interface{{}}, len(columns))
++        for i := range values {{
++            scanArgs[i] = &values[i]
++        }}
++        
++        rows.Scan(scanArgs...)
++        row := make(map[string]interface{{}})
++        for i, col := range columns {{
++            row[col] = values[i]
++        }}
++        results = append(results, row)
++    }}
++    
++    return results, nil
++}}
++'''
++        elif db_type == 'postgresql':
++            code = f'''package main
++
++import (
++    "database/sql"
++    "fmt"
++    
++    _ "github.com/lib/pq"
++)
++
++// {function_name} - {docstring}
++func {function_name}({connection_param_name} string) (*sql.DB, error) {{
++    db, err := sql.Open("postgres", {connection_param_name})
++    if err != nil {{
++        return nil, err
++    }}
++    return db, nil
++}}
++
++func executeQuery(connectionString, query string, params ...interface{{}}) ([]map[string]interface{{}}, error) {{
++    db, err := {function_name}(connectionString)
++    if err != nil {{
++        return nil, err
++    }}
++    defer db.Close()
++    
++    rows, err := db.Query(query, params...)
++    if err != nil {{
++        return nil, err
++    }}
++    defer rows.Close()
++    
++    columns, _ := rows.Columns()
++    results := make([]map[string]interface{{}}, 0)
++    
++    for rows.Next() {{
++        values := make([]interface{{}}, len(columns))
++        scanArgs := make([]interface{{}}, len(columns))
++        for i := range values {{
++            scanArgs[i] = &values[i]
++        }}
++        
++        rows.Scan(scanArgs...)
++        row := make(map[string]interface{{}})
++        for i, col := range columns {{
++            row[col] = values[i]
++        }}
++        results = append(results, row)
++    }}
++    
++    return results, nil
++}}
++'''
++        else:
++            raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++    
++    elif language == "rust":
++        if db_type == 'sqlite':
++            code = f'''use rusqlite::{{Connection, Result}};
++
++// {function_name} - {docstring}
++pub fn {function_name}({connection_param_name}: &str) -> Result<Connection, rusqlite::Error> {{
++    Connection::open({connection_param_name})
++}}
++
++pub fn execute_query(db_path: &str, query: &str, params: &[&dyn rusqlite::types::ToSql]) -> Result<Vec<rusqlite::Row>, rusqlite::Error> {{
++    let conn = {function_name}(db_path)?;
++    let mut stmt = conn.prepare(query)?;
++    let rows = stmt.query_map(params, |row| {{
++        Ok(row)
++    }})?;
++    rows.collect()
++}}
++'''
++        elif db_type == 'postgresql':
++            code = f'''use postgres::{{Client, NoTls, Error}};
++
++// {function_name} - {docstring}
++pub fn {function_name}({connection_param_name}: &str) -> Result<Client, Error> {{
++    Client::connect({connection_param_name}, NoTls)
++}}
++
++pub fn execute_query(connection_string: &str, query: &str) -> Result<Vec<postgres::Row>, Error> {{
++    let mut client = {function_name}(connection_string)?;
++    client.query(query, &[]).map_err(|e| e)
++}}
++'''
++        else:
++            raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++    
++    elif language == "cpp":
++        if db_type == 'sqlite':
++            code = f'''#include <sqlite3.h>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++// {function_name} - {docstring}
++sqlite3* {function_name}(const std::string& {connection_param_name}) {{
++    sqlite3* db;
++    int rc = sqlite3_open({connection_param_name}.c_str(), &db);
++    if (rc != SQLITE_OK) {{
++        throw std::runtime_error("Cannot open database: " + std::string(sqlite3_errmsg(db)));
++    }}
++    return db;
++}}
++
++void close_connection(sqlite3* db) {{
++    sqlite3_close(db);
++}}
++
++struct QueryResult {{
++    std::vector<std::string> columns;
++    std::vector<std::vector<std::string>> rows;
++}};
++
++QueryResult execute_query(const std::string& db_path, const std::string& query) {{
++    sqlite3* db = {function_name}(db_path);
++    QueryResult result;
++    
++    sqlite3_stmt* stmt;
++    int rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr);
++    if (rc != SQLITE_OK) {{
++        sqlite3_close(db);
++        throw std::runtime_error("SQL error: " + std::string(sqlite3_errmsg(db)));
++    }}
++    
++    int col_count = sqlite3_column_count(stmt);
++    for (int i = 0; i < col_count; i++) {{
++        result.columns.push_back(sqlite3_column_name(stmt, i));
++    }}
++    
++    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {{
++        std::vector<std::string> row;
++        for (int i = 0; i < col_count; i++) {{
++            const unsigned char* val = sqlite3_column_text(stmt, i);
++            row.push_back(val ? reinterpret_cast<const char*>(val) : "");
++        }}
++        result.rows.push_back(row);
++    }}
++    
++    sqlite3_finalize(stmt);
++    sqlite3_close(db);
++    return result;
++}}
++'''
++        elif db_type == 'postgresql':
++            code = f'''#include <libpq-fe.h>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++// {function_name} - {docstring}
++PGconn* {function_name}(const std::string& {connection_param_name}) {{
++    PGconn* conn = PQconnectdb({connection_param_name}.c_str());
++    if (PQstatus(conn) != CONNECTION_OK) {{
++        throw std::runtime_error("Connection failed: " + std::string(PQerrorMessage(conn)));
++    }}
++    return conn;
++}}
++
++void close_connection(PGconn* conn) {{
++    PQfinish(conn);
++}}
++
++struct QueryResult {{
++    std::vector<std::string> columns;
++    std::vector<std::vector<std::string>> rows;
++}};
++
++QueryResult execute_query(const std::string& connection_string, const std::string& query) {{
++    PGconn* conn = {function_name}(connection_string);
++    QueryResult result;
++    
++    PGresult* res = PQexec(conn, query.c_str());
++    if (PQresultStatus(res) != PGRES_TUPLES_OK) {{
++        PQclear(res);
++        PQfinish(conn);
++        throw std::runtime_error("Query failed: " + std::string(PQerrorMessage(conn)));
++    }}
++    
++    int col_count = PQnfields(res);
++    for (int i = 0; i < col_count; i++) {{
++        result.columns.push_back(PQfname(res, i));
++    }}
++    
++    int row_count = PQntuples(res);
++    for (int i = 0; i < row_count; i++) {{
++        std::vector<std::string> row;
++        for (int j = 0; j < col_count; j++) {{
++            const char* val = PQgetvalue(res, i, j);
++            row.push_back(val ? val : "");
++        }}
++        result.rows.push_back(row);
++    }}
++    
++    PQclear(res);
++    PQfinish(conn);
++    return result;
++}}
++'''
++        else:
++            raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++    
++    elif language == "java":
++        if db_type == 'sqlite':
++            code = f'''import java.sql.*;
++import java.util.ArrayList;
++import java.util.List;
++
++// {function_name} - {docstring}
++public static Connection {function_name}(String {connection_param_name}) throws SQLException {{
++    return DriverManager.getConnection("jdbc:sqlite:" + {connection_param_name});
++}}
++
++public static List<ResultSetRow> executeQuery(String dbPath, String query) throws SQLException {{
++    try (Connection conn = {function_name}(dbPath);
++         Statement stmt = conn.createStatement();
++         ResultSet rs = stmt.executeQuery(query)) {{
++        
++        List<ResultSetRow> results = new ArrayList<>();
++        ResultSetMetaData metaData = rs.getMetaData();
++        int columnCount = metaData.getColumnCount();
++        
++        while (rs.next()) {{
++            ResultSetRow row = new ResultSetRow();
++            for (int i = 1; i <= columnCount; i++) {{
++                row.addColumn(metaData.getColumnName(i), rs.getObject(i));
++            }}
++            results.add(row);
++        }}
++        return results;
++    }}
++}}
++
++class ResultSetRow {{
++    private java.util.Map<String, Object> columns = new java.util.HashMap<>();
++    
++    public void addColumn(String name, Object value) {{
++        columns.put(name, value);
++    }}
++    
++    public Object get(String name) {{
++        return columns.get(name);
++    }}
++}}
++'''
++        elif db_type == 'postgresql':
++            code = f'''import java.sql.*;
++import java.util.ArrayList;
++import java.util.List;
++
++// {function_name} - {docstring}
++public static Connection {function_name}(String {connection_param_name}) throws SQLException {{
++    return DriverManager.getConnection({connection_param_name});
++}}
++
++public static List<ResultSetRow> executeQuery(String connectionString, String query) throws SQLException {{
++    try (Connection conn = {function_name}(connectionString);
++         Statement stmt = conn.createStatement();
++         ResultSet rs = stmt.executeQuery(query)) {{
++        
++        List<ResultSetRow> results = new ArrayList<>();
++        ResultSetMetaData metaData = rs.getMetaData();
++        int columnCount = metaData.getColumnCount();
++        
++        while (rs.next()) {{
++            ResultSetRow row = new ResultSetRow();
++            for (int i = 1; i <= columnCount; i++) {{
++                row.addColumn(metaData.getColumnName(i), rs.getObject(i));
++            }}
++            results.add(row);
++        }}
++        return results;
++    }}
++}}
++
++class ResultSetRow {{
++    private java.util.Map<String, Object> columns = new java.util.HashMap<>();
++    
++    public void addColumn(String name, Object value) {{
++        columns.put(name, value);
++    }}
++    
++    public Object get(String name) {{
++        return columns.get(name);
++    }}
++}}
++'''
++        else:
++            raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++    
+     else:
+-        raise ValueError(f"Unknown db_type: {db_type}. Valid types are: sqlite, postgresql")
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
+     
+     return code
+ 
+@@ -105,12 +520,13 @@ if __name__ == "__main__":
+     # Example usage
+     import sys
+     
+-    if len(sys.argv) < 5:
+-        print("Usage: python db_connection_scaffold.py <db_type> <function_name> <connection_param_name> <docstring>")
++    if len(sys.argv) < 6:
++        print("Usage: python db_connection_scaffold.py <db_type> <function_name> <connection_param_name> <docstring> <language>")
+     else:
+         db_type = sys.argv[1]
+         function_name = sys.argv[2]
+         connection_param_name = sys.argv[3]
+         docstring = sys.argv[4]
+-        result = tool_function(db_type, function_name, connection_param_name, docstring)
++        language = sys.argv[5] if len(sys.argv) > 5 else "python"
++        result = tool_function(db_type, function_name, connection_param_name, docstring, language)
+         print(result)
+diff --git a/tools/file_io_scaffold.py b/tools/file_io_scaffold.py
+index 39df94c..e42c2b3 100644
+--- a/tools/file_io_scaffold.py
++++ b/tools/file_io_scaffold.py
+@@ -2,12 +2,13 @@ def tool_info():
+     return {
+         "name": "file_io_scaffold",
+         "description": """Code generator for file I/O boilerplate with proper encoding and error handling.
+-This tool generates complete, self-contained Python code for reading and writing files safely.
++This tool generates complete, self-contained code for reading and writing files safely.
+ The generated code includes:
+-- Proper file encoding (UTF-8)
++- Proper file encoding (UTF-8 where applicable)
+ - Context managers for safe file handling
+ - Error handling for file operations
+ - Support for both text and binary modes
++- Support for multiple languages: Python, JavaScript, Go, Rust, C++, Java
+ 
+ Use this tool when the task involves reading from or writing to files.""",
+         "input_schema": {
+@@ -28,27 +29,37 @@ Use this tool when the task involves reading from or writing to files.""",
+                 "docstring": {
+                     "type": "string",
+                     "description": "A brief description of what the function does, used in the docstring."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language for the generated code.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
+                 }
+             },
+-            "required": ["operation", "function_name", "path_param_name", "docstring"]
++            "required": ["operation", "function_name", "path_param_name", "docstring", "language"]
+         }
+     }
+ 
+-def tool_function(operation: str, function_name: str, path_param_name: str, docstring: str) -> str:
++def tool_function(operation: str, function_name: str, path_param_name: str, docstring: str, language: str = "python") -> str:
+     """
+-    Generate complete Python source code for file I/O operations with proper handling.
++    Generate complete source code for file I/O operations with proper handling.
+     
+     Args:
+         operation: The file operation ('read', 'write', 'read_binary', 'write_binary', 'append').
+         function_name: The name of the function to generate.
+         path_param_name: The name of the file path parameter.
+         docstring: A brief description of what the function does.
++        language: The programming language for the generated code (default: python).
+     
+     Returns:
+-        Complete Python source code as a string that can be written directly to a file.
++        Complete source code as a string that can be written directly to a file.
+     """
+-    if operation == 'read':
+-        code = f'''import os
++    language = language.lower()
++    operation = operation.lower()
++    
++    if language == "python":
++        if operation == 'read':
++            code = f'''import os
+ 
+ def {function_name}({path_param_name}):
+     """{docstring}"""
+@@ -57,8 +68,8 @@ def {function_name}({path_param_name}):
+     with open({path_param_name}, 'r', encoding='utf-8') as f:
+         return f.read()
+ '''
+-    elif operation == 'write':
+-        code = f'''import os
++        elif operation == 'write':
++            code = f'''import os
+ 
+ def {function_name}({path_param_name}, content):
+     """{docstring}"""
+@@ -66,8 +77,8 @@ def {function_name}({path_param_name}, content):
+     with open({path_param_name}, 'w', encoding='utf-8') as f:
+         f.write(content)
+ '''
+-    elif operation == 'read_binary':
+-        code = f'''import os
++        elif operation == 'read_binary':
++            code = f'''import os
+ 
+ def {function_name}({path_param_name}):
+     """{docstring}"""
+@@ -76,8 +87,8 @@ def {function_name}({path_param_name}):
+     with open({path_param_name}, 'rb') as f:
+         return f.read()
+ '''
+-    elif operation == 'write_binary':
+-        code = f'''import os
++        elif operation == 'write_binary':
++            code = f'''import os
+ 
+ def {function_name}({path_param_name}, content):
+     """{docstring}"""
+@@ -85,8 +96,8 @@ def {function_name}({path_param_name}, content):
+     with open({path_param_name}, 'wb') as f:
+         f.write(content)
+ '''
+-    elif operation == 'append':
+-        code = f'''import os
++        elif operation == 'append':
++            code = f'''import os
+ 
+ def {function_name}({path_param_name}, content):
+     """{docstring}"""
+@@ -94,8 +105,437 @@ def {function_name}({path_param_name}, content):
+     with open({path_param_name}, 'a', encoding='utf-8') as f:
+         f.write(content)
+ '''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++    
++    elif language == "javascript":
++        if operation == 'read':
++            code = f'''const fs = require('fs');
++
++// {function_name} - {docstring}
++function {function_name}({path_param_name}) {{
++    if (!fs.existsSync({path_param_name})) {{
++        throw new Error(`File not found: ${{{path_param_name}}}`);
++    }}
++    return fs.readFileSync({path_param_name}, 'utf8');
++}}
++'''
++        elif operation == 'write':
++            code = f'''const fs = require('fs');
++const path = require('path');
++
++// {function_name} - {docstring}
++function {function_name}({path_param_name}, content) {{
++    const dir = path.dirname({path_param_name});
++    if (dir && dir !== '.' && !fs.existsSync(dir)) {{
++        fs.mkdirSync(dir, {{ recursive: true }});
++    }}
++    fs.writeFileSync({path_param_name}, content, 'utf8');
++}}
++'''
++        elif operation == 'read_binary':
++            code = f'''const fs = require('fs');
++
++// {function_name} - {docstring}
++function {function_name}({path_param_name}) {{
++    if (!fs.existsSync({path_param_name})) {{
++        throw new Error(`File not found: ${{{path_param_name}}}`);
++    }}
++    return fs.readFileSync({path_param_name});
++}}
++'''
++        elif operation == 'write_binary':
++            code = f'''const fs = require('fs');
++const path = require('path');
++
++// {function_name} - {docstring}
++function {function_name}({path_param_name}, content) {{
++    const dir = path.dirname({path_param_name});
++    if (dir && dir !== '.' && !fs.existsSync(dir)) {{
++        fs.mkdirSync(dir, {{ recursive: true }});
++    }}
++    fs.writeFileSync({path_param_name}, content);
++}}
++'''
++        elif operation == 'append':
++            code = f'''const fs = require('fs');
++const path = require('path');
++
++// {function_name} - {docstring}
++function {function_name}({path_param_name}, content) {{
++    const dir = path.dirname({path_param_name});
++    if (dir && dir !== '.' && !fs.existsSync(dir)) {{
++        fs.mkdirSync(dir, {{ recursive: true }});
++    }}
++    fs.appendFileSync({path_param_name}, content, 'utf8');
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++    
++    elif language == "go":
++        if operation == 'read':
++            code = f'''package main
++
++import (
++    "fmt"
++    "os"
++)
++
++// {function_name} - {docstring}
++func {function_name}({path_param_name} string) (string, error) {{
++    if _, err := os.Stat({path_param_name}); os.IsNotExist(err) {{
++        return "", fmt.Errorf("file not found: %s", {path_param_name})
++    }}
++    data, err := os.ReadFile({path_param_name})
++    if err != nil {{
++        return "", err
++    }}
++    return string(data), nil
++}}
++'''
++        elif operation == 'write':
++            code = f'''package main
++
++import (
++    "os"
++    "path/filepath"
++)
++
++// {function_name} - {docstring}
++func {function_name}({path_param_name} string, content string) error {{
++    dir := filepath.Dir({path_param_name})
++    if dir != "" && dir != "." {{
++        if err := os.MkdirAll(dir, 0755); err != nil {{
++            return err
++        }}
++    }}
++    return os.WriteFile({path_param_name}, []byte(content), 0644)
++}}
++'''
++        elif operation == 'read_binary':
++            code = f'''package main
++
++import (
++    "fmt"
++    "os"
++)
++
++// {function_name} - {docstring}
++func {function_name}({path_param_name} string) ([]byte, error) {{
++    if _, err := os.Stat({path_param_name}); os.IsNotExist(err) {{
++        return nil, fmt.Errorf("file not found: %s", {path_param_name})
++    }}
++    return os.ReadFile({path_param_name})
++}}
++'''
++        elif operation == 'write_binary':
++            code = f'''package main
++
++import (
++    "os"
++    "path/filepath"
++)
++
++// {function_name} - {docstring}
++func {function_name}({path_param_name} string, content []byte) error {{
++    dir := filepath.Dir({path_param_name})
++    if dir != "" && dir != "." {{
++        if err := os.MkdirAll(dir, 0755); err != nil {{
++            return err
++        }}
++    }}
++    return os.WriteFile({path_param_name}, content, 0644)
++}}
++'''
++        elif operation == 'append':
++            code = f'''package main
++
++import (
++    "os"
++    "path/filepath"
++)
++
++// {function_name} - {docstring}
++func {function_name}({path_param_name} string, content string) error {{
++    dir := filepath.Dir({path_param_name})
++    if dir != "" && dir != "." {{
++        if err := os.MkdirAll(dir, 0755); err != nil {{
++            return err
++        }}
++    }}
++    f, err := os.OpenFile({path_param_name}, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
++    if err != nil {{
++        return err
++    }}
++    defer f.Close()
++    _, err = f.WriteString(content)
++    return err
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++    
++    elif language == "rust":
++        if operation == 'read':
++            code = f'''use std::fs;
++use std::path::Path;
++
++// {function_name} - {docstring}
++pub fn {function_name}({path_param_name}: &str) -> Result<String, std::io::Error> {{
++    if !Path::new({path_param_name}).exists() {{
++        return Err(std::io::Error::new(
++            std::io::ErrorKind::NotFound,
++            format!("File not found: {{}}", {path_param_name})
++        ));
++    }}
++    fs::read_to_string({path_param_name})
++}}
++'''
++        elif operation == 'write':
++            code = f'''use std::fs;
++use std::path::Path;
++
++// {function_name} - {docstring}
++pub fn {function_name}({path_param_name}: &str, content: &str) -> Result<(), std::io::Error> {{
++    if let Some(dir) = Path::new({path_param_name}).parent() {{
++        fs::create_dir_all(dir)?;
++    }}
++    fs::write({path_param_name}, content)
++}}
++'''
++        elif operation == 'read_binary':
++            code = f'''use std::fs;
++use std::path::Path;
++
++// {function_name} - {docstring}
++pub fn {function_name}({path_param_name}: &str) -> Result<Vec<u8>, std::io::Error> {{
++    if !Path::new({path_param_name}).exists() {{
++        return Err(std::io::Error::new(
++            std::io::ErrorKind::NotFound,
++            format!("File not found: {{}}", {path_param_name})
++        ));
++    }}
++    fs::read({path_param_name})
++}}
++'''
++        elif operation == 'write_binary':
++            code = f'''use std::fs;
++use std::path::Path;
++
++// {function_name} - {docstring}
++pub fn {function_name}({path_param_name}: &str, content: &[u8]) -> Result<(), std::io::Error> {{
++    if let Some(dir) = Path::new({path_param_name}).parent() {{
++        fs::create_dir_all(dir)?;
++    }}
++    fs::write({path_param_name}, content)
++}}
++'''
++        elif operation == 'append':
++            code = f'''use std::fs::OpenOptions;
++use std::io::Write;
++use std::path::Path;
++
++// {function_name} - {docstring}
++pub fn {function_name}({path_param_name}: &str, content: &str) -> Result<(), std::io::Error> {{
++    if let Some(dir) = Path::new({path_param_name}).parent() {{
++        std::fs::create_dir_all(dir)?;
++    }}
++    let mut file = OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open({path_param_name})?;
++    file.write_all(content.as_bytes())
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++    
++    elif language == "cpp":
++        if operation == 'read':
++            code = f'''#include <fstream>
++#include <sstream>
++#include <stdexcept>
++#include <string>
++#include <filesystem>
++
++// {function_name} - {docstring}
++std::string {function_name}(const std::string& {path_param_name}) {{
++    if (!std::filesystem::exists({path_param_name})) {{
++        throw std::runtime_error("File not found: " + {path_param_name});
++    }}
++    std::ifstream file({path_param_name});
++    if (!file.is_open()) {{
++        throw std::runtime_error("Cannot open file: " + {path_param_name});
++    }}
++    std::stringstream buffer;
++    buffer << file.rdbuf();
++    return buffer.str();
++}}
++'''
++        elif operation == 'write':
++            code = f'''#include <fstream>
++#include <stdexcept>
++#include <string>
++#include <filesystem>
++
++// {function_name} - {docstring}
++void {function_name}(const std::string& {path_param_name}, const std::string& content) {{
++    std::filesystem::path p({path_param_name});
++    if (p.has_parent_path()) {{
++        std::filesystem::create_directories(p.parent_path());
++    }}
++    std::ofstream file({path_param_name});
++    if (!file.is_open()) {{
++        throw std::runtime_error("Cannot open file for writing: " + {path_param_name});
++    }}
++    file << content;
++}}
++'''
++        elif operation == 'read_binary':
++            code = f'''#include <fstream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++#include <filesystem>
++
++// {function_name} - {docstring}
++std::vector<unsigned char> {function_name}(const std::string& {path_param_name}) {{
++    if (!std::filesystem::exists({path_param_name})) {{
++        throw std::runtime_error("File not found: " + {path_param_name});
++    }}
++    std::ifstream file({path_param_name}, std::ios::binary);
++    if (!file.is_open()) {{
++        throw std::runtime_error("Cannot open file: " + {path_param_name});
++    }}
++    return std::vector<unsigned char>((std::istreambuf_iterator<char>(file)),
++                                       std::istreambuf_iterator<char>());
++}}
++'''
++        elif operation == 'write_binary':
++            code = f'''#include <fstream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++#include <filesystem>
++
++// {function_name} - {docstring}
++void {function_name}(const std::string& {path_param_name}, const std::vector<unsigned char>& content) {{
++    std::filesystem::path p({path_param_name});
++    if (p.has_parent_path()) {{
++        std::filesystem::create_directories(p.parent_path());
++    }}
++    std::ofstream file({path_param_name}, std::ios::binary);
++    if (!file.is_open()) {{
++        throw std::runtime_error("Cannot open file for writing: " + {path_param_name});
++    }}
++    file.write(reinterpret_cast<const char*>(content.data()), content.size());
++}}
++'''
++        elif operation == 'append':
++            code = f'''#include <fstream>
++#include <stdexcept>
++#include <string>
++#include <filesystem>
++
++// {function_name} - {docstring}
++void {function_name}(const std::string& {path_param_name}, const std::string& content) {{
++    std::filesystem::path p({path_param_name});
++    if (p.has_parent_path()) {{
++        std::filesystem::create_directories(p.parent_path());
++    }}
++    std::ofstream file({path_param_name}, std::ios::app);
++    if (!file.is_open()) {{
++        throw std::runtime_error("Cannot open file for appending: " + {path_param_name});
++    }}
++    file << content;
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++    
++    elif language == "java":
++        if operation == 'read':
++            code = f'''import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++
++// {function_name} - {docstring}
++public static String {function_name}(String {path_param_name}) throws IOException {{
++    Path path = Paths.get({path_param_name});
++    if (!Files.exists(path)) {{
++        throw new IOException("File not found: " + {path_param_name});
++    }}
++    return Files.readString(path);
++}}
++'''
++        elif operation == 'write':
++            code = f'''import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++
++// {function_name} - {docstring}
++public static void {function_name}(String {path_param_name}, String content) throws IOException {{
++    Path path = Paths.get({path_param_name});
++    if (path.getParent() != null) {{
++        Files.createDirectories(path.getParent());
++    }}
++    Files.writeString(path, content);
++}}
++'''
++        elif operation == 'read_binary':
++            code = f'''import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++
++// {function_name} - {docstring}
++public static byte[] {function_name}(String {path_param_name}) throws IOException {{
++    Path path = Paths.get({path_param_name});
++    if (!Files.exists(path)) {{
++        throw new IOException("File not found: " + {path_param_name});
++    }}
++    return Files.readAllBytes(path);
++}}
++'''
++        elif operation == 'write_binary':
++            code = f'''import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++
++// {function_name} - {docstring}
++public static void {function_name}(String {path_param_name}, byte[] content) throws IOException {{
++    Path path = Paths.get({path_param_name});
++    if (path.getParent() != null) {{
++        Files.createDirectories(path.getParent());
++    }}
++    Files.write(path, content);
++}}
++'''
++        elif operation == 'append':
++            code = f'''import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++import java.nio.charset.StandardCharsets;
++
++// {function_name} - {docstring}
++public static void {function_name}(String {path_param_name}, String content) throws IOException {{
++    Path path = Paths.get({path_param_name});
++    if (path.getParent() != null) {{
++        Files.createDirectories(path.getParent());
++    }}
++    Files.writeString(path, content, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++    
+     else:
+-        raise ValueError(f"Unknown operation: {operation}. Valid operations are: read, write, read_binary, write_binary, append")
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
+     
+     return code
+ 
+@@ -103,12 +543,13 @@ if __name__ == "__main__":
+     # Example usage
+     import sys
+     
+-    if len(sys.argv) < 5:
+-        print("Usage: python file_io_scaffold.py <operation> <function_name> <path_param_name> <docstring>")
++    if len(sys.argv) < 6:
++        print("Usage: python file_io_scaffold.py <operation> <function_name> <path_param_name> <docstring> <language>")
+     else:
+         operation = sys.argv[1]
+         function_name = sys.argv[2]
+         path_param_name = sys.argv[3]
+         docstring = sys.argv[4]
+-        result = tool_function(operation, function_name, path_param_name, docstring)
++        language = sys.argv[5] if len(sys.argv) > 5 else "python"
++        result = tool_function(operation, function_name, path_param_name, docstring, language)
+         print(result)
+diff --git a/tools/http_client_scaffold.py b/tools/http_client_scaffold.py
+index 820d720..fe36ae5 100644
+--- a/tools/http_client_scaffold.py
++++ b/tools/http_client_scaffold.py
+@@ -2,12 +2,13 @@ def tool_info():
+     return {
+         "name": "http_client_scaffold",
+         "description": """Code generator for HTTP client boilerplate with proper request handling.
+-This tool generates complete, self-contained Python code for making HTTP requests (GET, POST, PUT, DELETE).
++This tool generates complete, self-contained code for making HTTP requests (GET, POST, PUT, DELETE).
+ The generated code includes:
+ - Proper headers and request body handling
+ - Error handling for HTTP operations
+ - Support for common HTTP methods
+ - Timeout configuration
++- Support for multiple languages: Python, JavaScript, Go, Rust, C++, Java
+ 
+ Use this tool when the task involves making HTTP requests to external services.""",
+         "input_schema": {
+@@ -28,29 +29,37 @@ Use this tool when the task involves making HTTP requests to external services."
+                 "docstring": {
+                     "type": "string",
+                     "description": "A brief description of what the function does, used in the docstring."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language for the generated code.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
+                 }
+             },
+-            "required": ["method", "function_name", "url_param_name", "docstring"]
++            "required": ["method", "function_name", "url_param_name", "docstring", "language"]
+         }
+     }
+ 
+-def tool_function(method: str, function_name: str, url_param_name: str, docstring: str) -> str:
++def tool_function(method: str, function_name: str, url_param_name: str, docstring: str, language: str = "python") -> str:
+     """
+-    Generate complete Python source code for HTTP client operations with proper handling.
++    Generate complete source code for HTTP client operations with proper handling.
+     
+     Args:
+         method: The HTTP method ('get', 'post', 'put', 'delete').
+         function_name: The name of the function to generate.
+         url_param_name: The name of the URL parameter.
+         docstring: A brief description of what the function does.
++        language: The programming language for the generated code (default: python).
+     
+     Returns:
+-        Complete Python source code as a string that can be written directly to a file.
++        Complete source code as a string that can be written directly to a file.
+     """
++    language = language.lower()
+     method = method.lower()
+     
+-    if method == 'get':
+-        code = f'''import urllib.request
++    if language == "python":
++        if method == 'get':
++            code = f'''import urllib.request
+ import json
+ 
+ def {function_name}({url_param_name}, headers=None, timeout=30):
+@@ -67,8 +76,8 @@ def {function_name}({url_param_name}, headers=None, timeout=30):
+     except urllib.error.URLError as e:
+         raise Exception(f"URL error: {{e.reason}}")
+ '''
+-    elif method == 'post':
+-        code = f'''import urllib.request
++        elif method == 'post':
++            code = f'''import urllib.request
+ import json
+ 
+ def {function_name}({url_param_name}, data=None, headers=None, timeout=30):
+@@ -89,8 +98,8 @@ def {function_name}({url_param_name}, data=None, headers=None, timeout=30):
+     except urllib.error.URLError as e:
+         raise Exception(f"URL error: {{e.reason}}")
+ '''
+-    elif method == 'put':
+-        code = f'''import urllib.request
++        elif method == 'put':
++            code = f'''import urllib.request
+ import json
+ 
+ def {function_name}({url_param_name}, data=None, headers=None, timeout=30):
+@@ -111,8 +120,8 @@ def {function_name}({url_param_name}, data=None, headers=None, timeout=30):
+     except urllib.error.URLError as e:
+         raise Exception(f"URL error: {{e.reason}}")
+ '''
+-    elif method == 'delete':
+-        code = f'''import urllib.request
++        elif method == 'delete':
++            code = f'''import urllib.request
+ 
+ def {function_name}({url_param_name}, headers=None, timeout=30):
+     """{docstring}"""
+@@ -128,8 +137,658 @@ def {function_name}({url_param_name}, headers=None, timeout=30):
+     except urllib.error.URLError as e:
+         raise Exception(f"URL error: {{e.reason}}")
+ '''
++        else:
++            raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++    
++    elif language == "javascript":
++        if method == 'get':
++            code = f'''const https = require('https');
++const http = require('http');
++
++// {function_name} - {docstring}
++function {function_name}({url_param_name}, options = {{}}) {{
++    const {{ headers = {{}}, timeout = 30000 }} = options;
++    return new Promise((resolve, reject) => {{
++        const lib = {url_param_name}.startsWith('https') ? https : http;
++        const req = lib.get({url_param_name}, {{
++            headers,
++            timeout
++        }}, (res) => {{
++            let data = '';
++            res.on('data', (chunk) => {{
++                data += chunk;
++            }});
++            res.on('end', () => {{
++                resolve(Buffer.from(data));
++            }});
++        }}).on('error', (err) => {{
++            reject(err);
++        }});
++    }});
++}}
++'''
++        elif method == 'post':
++            code = f'''const https = require('https');
++const http = require('http');
++const url = require('url');
++
++// {function_name} - {docstring}
++function {function_name}({url_param_name}, data = null, options = {{}}) {{
++    const {{ headers = {{}}, timeout = 30000 }} = options;
++    return new Promise((resolve, reject) => {{
++        const parsedUrl = url.parse({url_param_name});
++        const lib = parsedUrl.protocol === 'https:' ? https : http;
++        
++        const reqOptions = {{
++            hostname: parsedUrl.hostname,
++            port: parsedUrl.port,
++            path: parsedUrl.path,
++            method: 'POST',
++            headers: {{
++                'Content-Type': 'application/json',
++                ...headers
++            }},
++            timeout
++        }};
++        
++        const req = lib.request(reqOptions, (res) => {{
++            let responseData = '';
++            res.on('data', (chunk) => {{
++                responseData += chunk;
++            }});
++            res.on('end', () => {{
++                resolve(Buffer.from(responseData));
++            }});
++        }});
++        
++        req.on('error', (err) => {{
++            reject(err);
++        }});
++        
++        if (data) {{
++            const jsonData = typeof data === 'string' ? data : JSON.stringify(data);
++            req.write(jsonData);
++        }}
++        req.end();
++    }});
++}}
++'''
++        elif method == 'put':
++            code = f'''const https = require('https');
++const http = require('http');
++const url = require('url');
++
++// {function_name} - {docstring}
++function {function_name}({url_param_name}, data = null, options = {{}}) {{
++    const {{ headers = {{}}, timeout = 30000 }} = options;
++    return new Promise((resolve, reject) => {{
++        const parsedUrl = url.parse({url_param_name});
++        const lib = parsedUrl.protocol === 'https:' ? https : http;
++        
++        const reqOptions = {{
++            hostname: parsedUrl.hostname,
++            port: parsedUrl.port,
++            path: parsedUrl.path,
++            method: 'PUT',
++            headers: {{
++                'Content-Type': 'application/json',
++                ...headers
++            }},
++            timeout
++        }};
++        
++        const req = lib.request(reqOptions, (res) => {{
++            let responseData = '';
++            res.on('data', (chunk) => {{
++                responseData += chunk;
++            }});
++            res.on('end', () => {{
++                resolve(Buffer.from(responseData));
++            }});
++        }});
++        
++        req.on('error', (err) => {{
++            reject(err);
++        }});
++        
++        if (data) {{
++            const jsonData = typeof data === 'string' ? data : JSON.stringify(data);
++            req.write(jsonData);
++        }}
++        req.end();
++    }});
++}}
++'''
++        elif method == 'delete':
++            code = f'''const https = require('https');
++const http = require('http');
++const url = require('url');
++
++// {function_name} - {docstring}
++function {function_name}({url_param_name}, options = {{}}) {{
++    const {{ headers = {{}}, timeout = 30000 }} = options;
++    return new Promise((resolve, reject) => {{
++        const parsedUrl = url.parse({url_param_name});
++        const lib = parsedUrl.protocol === 'https:' ? https : http;
++        
++        const reqOptions = {{
++            hostname: parsedUrl.hostname,
++            port: parsedUrl.port,
++            path: parsedUrl.path,
++            method: 'DELETE',
++            headers,
++            timeout
++        }};
++        
++        const req = lib.request(reqOptions, (res) => {{
++            let data = '';
++            res.on('data', (chunk) => {{
++                data += chunk;
++            }});
++            res.on('end', () => {{
++                resolve(Buffer.from(data));
++            }});
++        }});
++        
++        req.on('error', (err) => {{
++            reject(err);
++        }});
++        
++        req.end();
++    }});
++}}
++'''
++        else:
++            raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++    
++    elif language == "go":
++        if method == 'get':
++            code = f'''package main
++
++import (
++    "io"
++    "net/http"
++    "time"
++)
++
++// {function_name} - {docstring}
++func {function_name}({url_param_name} string) ([]byte, error) {{
++    client := &http.Client{{
++        Timeout: 30 * time.Second,
++    }}
++    
++    resp, err := client.Get({url_param_name})
++    if err != nil {{
++        return nil, err
++    }}
++    defer resp.Body.Close()
++    
++    return io.ReadAll(resp.Body)
++}}
++'''
++        elif method == 'post':
++            code = f'''package main
++
++import (
++    "bytes"
++    "encoding/json"
++    "io"
++    "net/http"
++    "time"
++)
++
++// {function_name} - {docstring}
++func {function_name}({url_param_name} string, data interface{{}}) ([]byte, error) {{
++    var jsonData []byte
++    var err error
++    
++    if data != nil {{
++        if bytes, ok := data.([]byte); ok {{
++            jsonData = bytes
++        }} else {{
++            jsonData, err = json.Marshal(data)
++            if err != nil {{
++                return nil, err
++            }}
++        }}
++    }}
++    
++    client := &http.Client{{
++        Timeout: 30 * time.Second,
++    }}
++    
++    resp, err := client.Post({url_param_name}, "application/json", bytes.NewBuffer(jsonData))
++    if err != nil {{
++        return nil, err
++    }}
++    defer resp.Body.Close()
++    
++    return io.ReadAll(resp.Body)
++}}
++'''
++        elif method == 'put':
++            code = f'''package main
++
++import (
++    "bytes"
++    "encoding/json"
++    "io"
++    "net/http"
++    "time"
++)
++
++// {function_name} - {docstring}
++func {function_name}({url_param_name} string, data interface{{}}) ([]byte, error) {{
++    var jsonData []byte
++    var err error
++    
++    if data != nil {{
++        if bytes, ok := data.([]byte); ok {{
++            jsonData = bytes
++        }} else {{
++            jsonData, err = json.Marshal(data)
++            if err != nil {{
++                return nil, err
++            }}
++        }}
++    }}
++    
++    client := &http.Client{{
++        Timeout: 30 * time.Second,
++    }}
++    
++    req, err := http.NewRequest("PUT", {url_param_name}, bytes.NewBuffer(jsonData))
++    if err != nil {{
++        return nil, err
++    }}
++    req.Header.Set("Content-Type", "application/json")
++    
++    resp, err := client.Do(req)
++    if err != nil {{
++        return nil, err
++    }}
++    defer resp.Body.Close()
++    
++    return io.ReadAll(resp.Body)
++}}
++'''
++        elif method == 'delete':
++            code = f'''package main
++
++import (
++    "io"
++    "net/http"
++    "time"
++)
++
++// {function_name} - {docstring}
++func {function_name}({url_param_name} string) ([]byte, error) {{
++    client := &http.Client{{
++        Timeout: 30 * time.Second,
++    }}
++    
++    req, err := http.NewRequest("DELETE", {url_param_name}, nil)
++    if err != nil {{
++        return nil, err
++    }}
++    
++    resp, err := client.Do(req)
++    if err != nil {{
++        return nil, err
++    }}
++    defer resp.Body.Close()
++    
++    return io.ReadAll(resp.Body)
++}}
++'''
++        else:
++            raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++    
++    elif language == "rust":
++        if method == 'get':
++            code = f'''use reqwest;
++
++// {function_name} - {docstring}
++pub async fn {function_name}({url_param_name}: &str) -> Result<Vec<u8>, reqwest::Error> {{
++    let client = reqwest::Client::new();
++    let response = client.get({url_param_name}).send().await?;
++    let bytes = response.bytes().await?;
++    Ok(bytes.to_vec())
++}}
++'''
++        elif method == 'post':
++            code = f'''use reqwest;
++use serde_json;
++
++// {function_name} - {docstring}
++pub async fn {function_name}({url_param_name}: &str, data: Option<impl serde::Serialize>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {{
++    let client = reqwest::Client::new();
++    let mut request = client.post({url_param_name});
++    
++    if let Some(d) = data {{
++        request = request.json(&d);
++    }}
++    
++    let response = request.send().await?;
++    let bytes = response.bytes().await?;
++    Ok(bytes.to_vec())
++}}
++'''
++        elif method == 'put':
++            code = f'''use reqwest;
++use serde_json;
++
++// {function_name} - {docstring}
++pub async fn {function_name}({url_param_name}: &str, data: Option<impl serde::Serialize>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {{
++    let client = reqwest::Client::new();
++    let mut request = client.put({url_param_name});
++    
++    if let Some(d) = data {{
++        request = request.json(&d);
++    }}
++    
++    let response = request.send().await?;
++    let bytes = response.bytes().await?;
++    Ok(bytes.to_vec())
++}}
++'''
++        elif method == 'delete':
++            code = f'''use reqwest;
++
++// {function_name} - {docstring}
++pub async fn {function_name}({url_param_name}: &str) -> Result<Vec<u8>, reqwest::Error> {{
++    let client = reqwest::Client::new();
++    let response = client.delete({url_param_name}).send().await?;
++    let bytes = response.bytes().await?;
++    Ok(bytes.to_vec())
++}}
++'''
++        else:
++            raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++    
++    elif language == "cpp":
++        if method == 'get':
++            code = f'''#include <curl/curl.h>
++#include <string>
++#include <vector>
++
++// {function_name} - {docstring}
++std::vector<unsigned char> {function_name}(const std::string& {url_param_name}) {{
++    CURL* curl = curl_easy_init();
++    std::vector<unsigned char> response_data;
++    
++    if (curl) {{
++        curl_easy_setopt(curl, CURLOPT_URL, {url_param_name}.c_str());
++        
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, [](void* contents, size_t size, size_t nmemb, void* userp) -> size_t {{
++            std::vector<unsigned char>* response = static_cast<std::vector<unsigned char>*>(userp);
++            response->insert(response->end(), static_cast<unsigned char*>(contents), static_cast<unsigned char*>(contents) + size * nmemb);
++            return size * nmemb;
++        }});
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_data);
++        
++        CURLcode res = curl_easy_perform(curl);
++        curl_easy_cleanup(curl);
++        
++        if (res != CURLE_OK) {{
++            throw std::runtime_error(curl_easy_strerror(res));
++        }}
++    }}
++    
++    return response_data;
++}}
++'''
++        elif method == 'post':
++            code = f'''#include <curl/curl.h>
++#include <string>
++#include <vector>
++#include <sstream>
++
++// {function_name} - {docstring}
++std::vector<unsigned char> {function_name}(const std::string& {url_param_name}, const std::string& data = "") {{
++    CURL* curl = curl_easy_init();
++    std::vector<unsigned char> response_data;
++    
++    if (curl) {{
++        curl_easy_setopt(curl, CURLOPT_URL, {url_param_name}.c_str());
++        curl_easy_setopt(curl, CURLOPT_POST, 1L);
++        
++        if (!data.empty()) {{
++            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
++        }}
++        
++        struct curl_slist* headers = nullptr;
++        headers = curl_slist_append(headers, "Content-Type: application/json");
++        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
++        
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, [](void* contents, size_t size, size_t nmemb, void* userp) -> size_t {{
++            std::vector<unsigned char>* response = static_cast<std::vector<unsigned char>*>(userp);
++            response->insert(response->end(), static_cast<unsigned char*>(contents), static_cast<unsigned char*>(contents) + size * nmemb);
++            return size * nmemb;
++        }});
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_data);
++        
++        CURLcode res = curl_easy_perform(curl);
++        curl_slist_free_all(headers);
++        curl_easy_cleanup(curl);
++        
++        if (res != CURLE_OK) {{
++            throw std::runtime_error(curl_easy_strerror(res));
++        }}
++    }}
++    
++    return response_data;
++}}
++'''
++        elif method == 'put':
++            code = f'''#include <curl/curl.h>
++#include <string>
++#include <vector>
++#include <sstream>
++
++// {function_name} - {docstring}
++std::vector<unsigned char> {function_name}(const std::string& {url_param_name}, const std::string& data = "") {{
++    CURL* curl = curl_easy_init();
++    std::vector<unsigned char> response_data;
++    
++    if (curl) {{
++        curl_easy_setopt(curl, CURLOPT_URL, {url_param_name}.c_str());
++        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
++        
++        if (!data.empty()) {{
++            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
++        }}
++        
++        struct curl_slist* headers = nullptr;
++        headers = curl_slist_append(headers, "Content-Type: application/json");
++        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
++        
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, [](void* contents, size_t size, size_t nmemb, void* userp) -> size_t {{
++            std::vector<unsigned char>* response = static_cast<std::vector<unsigned char>*>(userp);
++            response->insert(response->end(), static_cast<unsigned char*>(contents), static_cast<unsigned char*>(contents) + size * nmemb);
++            return size * nmemb;
++        }});
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_data);
++        
++        CURLcode res = curl_easy_perform(curl);
++        curl_slist_free_all(headers);
++        curl_easy_cleanup(curl);
++        
++        if (res != CURLE_OK) {{
++            throw std::runtime_error(curl_easy_strerror(res));
++        }}
++    }}
++    
++    return response_data;
++}}
++'''
++        elif method == 'delete':
++            code = f'''#include <curl/curl.h>
++#include <string>
++#include <vector>
++
++// {function_name} - {docstring}
++std::vector<unsigned char> {function_name}(const std::string& {url_param_name}) {{
++    CURL* curl = curl_easy_init();
++    std::vector<unsigned char> response_data;
++    
++    if (curl) {{
++        curl_easy_setopt(curl, CURLOPT_URL, {url_param_name}.c_str());
++        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
++        
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, [](void* contents, size_t size, size_t nmemb, void* userp) -> size_t {{
++            std::vector<unsigned char>* response = static_cast<std::vector<unsigned char>*>(userp);
++            response->insert(response->end(), static_cast<unsigned char*>(contents), static_cast<unsigned char*>(contents) + size * nmemb);
++            return size * nmemb;
++        }});
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_data);
++        
++        CURLcode res = curl_easy_perform(curl);
++        curl_easy_cleanup(curl);
++        
++        if (res != CURLE_OK) {{
++            throw std::runtime_error(curl_easy_strerror(res));
++        }}
++    }}
++    
++    return response_data;
++}}
++'''
++        else:
++            raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++    
++    elif language == "java":
++        if method == 'get':
++            code = f'''import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++
++// {function_name} - {docstring}
++public static byte[] {function_name}(String {url_param_name}) throws Exception {{
++    URL url = new URL({url_param_name});
++    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
++    conn.setRequestMethod("GET");
++    conn.setConnectTimeout(30000);
++    conn.setReadTimeout(30000);
++    
++    try (InputStream is = conn.getInputStream();
++         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {{
++        byte[] buffer = new byte[4096];
++        int bytesRead;
++        while ((bytesRead = is.read(buffer)) != -1) {{
++            baos.write(buffer, 0, bytesRead);
++        }}
++        return baos.toByteArray();
++    }} finally {{
++        conn.disconnect();
++    }}
++}}
++'''
++        elif method == 'post':
++            code = f'''import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++
++// {function_name} - {docstring}
++public static byte[] {function_name}(String {url_param_name}, String data) throws Exception {{
++    URL url = new URL({url_param_name});
++    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
++    conn.setRequestMethod("POST");
++    conn.setConnectTimeout(30000);
++    conn.setReadTimeout(30000);
++    conn.setDoOutput(true);
++    conn.setRequestProperty("Content-Type", "application/json");
++    
++    try (OutputStream os = conn.getOutputStream()) {{
++        byte[] input = data.getBytes(StandardCharsets.UTF_8);
++        os.write(input, 0, input.length);
++    }}
++    
++    try (InputStream is = conn.getInputStream();
++         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {{
++        byte[] buffer = new byte[4096];
++        int bytesRead;
++        while ((bytesRead = is.read(buffer)) != -1) {{
++            baos.write(buffer, 0, bytesRead);
++        }}
++        return baos.toByteArray();
++    }} finally {{
++        conn.disconnect();
++    }}
++}}
++'''
++        elif method == 'put':
++            code = f'''import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++
++// {function_name} - {docstring}
++public static byte[] {function_name}(String {url_param_name}, String data) throws Exception {{
++    URL url = new URL({url_param_name});
++    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
++    conn.setRequestMethod("PUT");
++    conn.setConnectTimeout(30000);
++    conn.setReadTimeout(30000);
++    conn.setDoOutput(true);
++    conn.setRequestProperty("Content-Type", "application/json");
++    
++    try (OutputStream os = conn.getOutputStream()) {{
++        byte[] input = data.getBytes(StandardCharsets.UTF_8);
++        os.write(input, 0, input.length);
++    }}
++    
++    try (InputStream is = conn.getInputStream();
++         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {{
++        byte[] buffer = new byte[4096];
++        int bytesRead;
++        while ((bytesRead = is.read(buffer)) != -1) {{
++            baos.write(buffer, 0, bytesRead);
++        }}
++        return baos.toByteArray();
++    }} finally {{
++        conn.disconnect();
++    }}
++}}
++'''
++        elif method == 'delete':
++            code = f'''import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++
++// {function_name} - {docstring}
++public static byte[] {function_name}(String {url_param_name}) throws Exception {{
++    URL url = new URL({url_param_name});
++    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
++    conn.setRequestMethod("DELETE");
++    conn.setConnectTimeout(30000);
++    conn.setReadTimeout(30000);
++    
++    try (InputStream is = conn.getInputStream();
++         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {{
++        byte[] buffer = new byte[4096];
++        int bytesRead;
++        while ((bytesRead = is.read(buffer)) != -1) {{
++            baos.write(buffer, 0, bytesRead);
++        }}
++        return baos.toByteArray();
++    }} finally {{
++        conn.disconnect();
++    }}
++}}
++'''
++        else:
++            raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++    
+     else:
+-        raise ValueError(f"Unknown method: {method}. Valid methods are: get, post, put, delete")
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
+     
+     return code
+ 
+@@ -137,12 +796,13 @@ if __name__ == "__main__":
+     # Example usage
+     import sys
+     
+-    if len(sys.argv) < 5:
+-        print("Usage: python http_client_scaffold.py <method> <function_name> <url_param_name> <docstring>")
++    if len(sys.argv) < 6:
++        print("Usage: python http_client_scaffold.py <method> <function_name> <url_param_name> <docstring> <language>")
+     else:
+         method = sys.argv[1]
+         function_name = sys.argv[2]
+         url_param_name = sys.argv[3]
+         docstring = sys.argv[4]
+-        result = tool_function(method, function_name, url_param_name, docstring)
++        language = sys.argv[5] if len(sys.argv) > 5 else "python"
++        result = tool_function(method, function_name, url_param_name, docstring, language)
+         print(result)
+diff --git a/tools/https_fetch_scaffold.py b/tools/https_fetch_scaffold.py
+index d486508..adbeb2c 100644
+--- a/tools/https_fetch_scaffold.py
++++ b/tools/https_fetch_scaffold.py
+@@ -2,12 +2,12 @@ def tool_info():
+     return {
+         "name": "https_fetch_scaffold",
+         "description": """Code generator for HTTPS fetching boilerplate with proper SSL handling for internal services.
+-This tool generates complete, self-contained Python code for fetching URLs from internal services that use self-signed SSL certificates.
++This tool generates complete, self-contained code for fetching URLs from internal services that use self-signed SSL certificates.
+ The generated code includes:
+-- Necessary imports (urllib.request, ssl)
+-- A function that creates an unverified SSL context using ssl.create_default_context() with check_hostname=False and verify_mode=ssl.CERT_NONE
+-- The fetch logic using urllib.request.urlopen() with the custom context
+-- Proper error handling
++- Necessary imports and SSL handling
++- A function that creates an unverified SSL context
++- The fetch logic with proper error handling
++- Support for multiple languages: Python, JavaScript, Go, Rust, C++, Java
+ 
+ Use this tool when the task involves fetching data from HTTPS URLs, especially internal services that may have self-signed certificates.""",
+         "input_schema": {
+@@ -24,25 +24,34 @@ Use this tool when the task involves fetching data from HTTPS URLs, especially i
+                 "docstring": {
+                     "type": "string",
+                     "description": "A brief description of what the function does, used in the docstring."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language for the generated code.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
+                 }
+             },
+-            "required": ["function_name", "url_param_name", "docstring"]
++            "required": ["function_name", "url_param_name", "docstring", "language"]
+         }
+     }
+ 
+-def tool_function(function_name: str, url_param_name: str, docstring: str) -> str:
++def tool_function(function_name: str, url_param_name: str, docstring: str, language: str = "python") -> str:
+     """
+-    Generate complete Python source code for HTTPS fetching with proper SSL handling.
++    Generate complete source code for HTTPS fetching with proper SSL handling.
+     
+     Args:
+         function_name: The name of the function to generate.
+         url_param_name: The name of the URL parameter in the generated function.
+         docstring: A brief description of what the function does.
++        language: The programming language for the generated code (default: python).
+     
+     Returns:
+-        Complete Python source code as a string that can be written directly to a file.
++        Complete source code as a string that can be written directly to a file.
+     """
+-    code = f'''import urllib.request
++    language = language.lower()
++    
++    if language == "python":
++        code = f'''import urllib.request
+ import ssl
+ 
+ def {function_name}({url_param_name}):
+@@ -53,17 +62,162 @@ def {function_name}({url_param_name}):
+     with urllib.request.urlopen({url_param_name}, context=context) as response:
+         return response.read()
+ '''
++    elif language == "javascript":
++        code = f'''const https = require('https');
++
++function {function_name}({url_param_name}) {{
++    // {docstring}
++    return new Promise((resolve, reject) => {{
++        const options = {{
++            rejectUnauthorized: false
++        }};
++        
++        https.get({url_param_name}, options, (res) => {{
++            let data = '';
++            res.on('data', (chunk) => {{
++                data += chunk;
++            }});
++            res.on('end', () => {{
++                resolve(Buffer.from(data));
++            }});
++        }}).on('error', (err) => {{
++            reject(err);
++        }});
++    }});
++}}
++'''
++    elif language == "go":
++        code = f'''package main
++
++import (
++    "crypto/tls"
++    "io"
++    "net/http"
++)
++
++// {function_name} - {docstring}
++func {function_name}({url_param_name} string) ([]byte, error) {{
++    client := &http.Client{{
++        Transport: &http.Transport{{
++            TLSClientConfig: &tls.Config{{
++                InsecureSkipVerify: true,
++            }},
++        }},
++    }}
++    
++    resp, err := client.Get({url_param_name})
++    if err != nil {{
++        return nil, err
++    }}
++    defer resp.Body.Close()
++    
++    return io.ReadAll(resp.Body)
++}}
++'''
++    elif language == "rust":
++        code = f'''use reqwest;
++
++// {function_name} - {docstring}
++pub async fn {function_name}({url_param_name}: &str) -> Result<Vec<u8>, reqwest::Error> {{
++    let client = reqwest::Client::builder()
++        .danger_accept_invalid_certs(true)
++        .build()?;
++    
++    let response = client.get({url_param_name}).send().await?;
++    let bytes = response.bytes().await?;
++    Ok(bytes.to_vec())
++}}
++'''
++    elif language == "cpp":
++        code = f'''#include <curl/curl.h>
++#include <string>
++#include <vector>
++
++// {function_name} - {docstring}
++std::vector<unsigned char> {function_name}(const std::string& {url_param_name}) {{
++    CURL* curl = curl_easy_init();
++    std::vector<unsigned char> response_data;
++    
++    if (curl) {{
++        curl_easy_setopt(curl, CURLOPT_URL, {url_param_name}.c_str());
++        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
++        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
++        
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, [](void* contents, size_t size, size_t nmemb, void* userp) -> size_t {{
++            std::vector<unsigned char>* response = static_cast<std::vector<unsigned char>*>(userp);
++            response->insert(response->end(), static_cast<unsigned char*>(contents), static_cast<unsigned char*>(contents) + size * nmemb);
++            return size * nmemb;
++        }});
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_data);
++        
++        CURLcode res = curl_easy_perform(curl);
++        curl_easy_cleanup(curl);
++        
++        if (res != CURLE_OK) {{
++            throw std::runtime_error(curl_easy_strerror(res));
++        }}
++    }}
++    
++    return response_data;
++}}
++'''
++    elif language == "java":
++        code = f'''import javax.net.ssl.*;
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.URL;
++import java.security.cert.X509Certificate;
++
++// {function_name} - {docstring}
++public static byte[] {function_name}(String {url_param_name}) throws Exception {{
++    // Create a trust manager that does not validate certificate chains
++    TrustManager[] trustAllCerts = new TrustManager[] {{
++        new X509TrustManager() {{
++            public X509Certificate[] getAcceptedIssuers() {{ return null; }}
++            public void checkClientTrusted(X509Certificate[] certs, String authType) {{}}
++            public void checkServerTrusted(X509Certificate[] certs, String authType) {{}}
++        }}
++    }};
++    
++    SSLContext sc = SSLContext.getInstance("TLS");
++    sc.init(null, trustAllCerts, new java.security.SecureRandom());
++    HttpsURLConnection.setDefaultSSLSocketFactory(sc.getSocketFactory());
++    
++    // Create all-trusting host name verifier
++    HostnameVerifier allHostsValid = (hostname, session) -> true;
++    HttpsURLConnection.setDefaultHostnameVerifier(allHostsValid);
++    
++    // Fetch the URL
++    URL url = new URL({url_param_name});
++    HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
++    conn.setRequestMethod("GET");
++    
++    try (InputStream is = conn.getInputStream();
++         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {{
++        byte[] buffer = new byte[4096];
++        int bytesRead;
++        while ((bytesRead = is.read(buffer)) != -1) {{
++            baos.write(buffer, 0, bytesRead);
++        }}
++        return baos.toByteArray();
++    }}
++}}
++'''
++    else:
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
++    
+     return code
+ 
+ if __name__ == "__main__":
+     # Example usage
+     import sys
+     
+-    if len(sys.argv) < 4:
+-        print("Usage: python https_fetch_scaffold.py <function_name> <url_param_name> <docstring>")
++    if len(sys.argv) < 5:
++        print("Usage: python https_fetch_scaffold.py <function_name> <url_param_name> <docstring> <language>")
+     else:
+         function_name = sys.argv[1]
+         url_param_name = sys.argv[2]
+         docstring = sys.argv[3]
+-        result = tool_function(function_name, url_param_name, docstring)
++        language = sys.argv[4] if len(sys.argv) > 4 else "python"
++        result = tool_function(function_name, url_param_name, docstring, language)
+         print(result)
+diff --git a/tools/json_parse_scaffold.py b/tools/json_parse_scaffold.py
+index 05a28a7..6d77371 100644
+--- a/tools/json_parse_scaffold.py
++++ b/tools/json_parse_scaffold.py
+@@ -2,12 +2,13 @@ def tool_info():
+     return {
+         "name": "json_parse_scaffold",
+         "description": """Code generator for JSON parsing and serialization boilerplate with proper error handling.
+-This tool generates complete, self-contained Python code for parsing and serializing JSON data.
++This tool generates complete, self-contained code for parsing and serializing JSON data.
+ The generated code includes:
+ - JSON parsing from strings or files
+ - JSON serialization to strings or files
+ - Proper error handling for JSON operations
+ - Support for pretty printing
++- Support for multiple languages: Python, JavaScript, Go, Rust, C++, Java
+ 
+ Use this tool when the task involves JSON parsing or serialization.""",
+         "input_schema": {
+@@ -24,26 +25,36 @@ Use this tool when the task involves JSON parsing or serialization.""",
+                 "docstring": {
+                     "type": "string",
+                     "description": "A brief description of what the function does, used in the docstring."
++                },
++                "language": {
++                    "type": "string",
++                    "description": "The programming language for the generated code.",
++                    "enum": ["python", "javascript", "go", "rust", "cpp", "java"]
+                 }
+             },
+-            "required": ["operation", "function_name", "docstring"]
++            "required": ["operation", "function_name", "docstring", "language"]
+         }
+     }
+ 
+-def tool_function(operation: str, function_name: str, docstring: str) -> str:
++def tool_function(operation: str, function_name: str, docstring: str, language: str = "python") -> str:
+     """
+-    Generate complete Python source code for JSON operations with proper handling.
++    Generate complete source code for JSON operations with proper handling.
+     
+     Args:
+         operation: The JSON operation ('parse', 'serialize', 'parse_file', 'write_file').
+         function_name: The name of the function to generate.
+         docstring: A brief description of what the function does.
++        language: The programming language for the generated code (default: python).
+     
+     Returns:
+-        Complete Python source code as a string that can be written directly to a file.
++        Complete source code as a string that can be written directly to a file.
+     """
+-    if operation == 'parse':
+-        code = f'''import json
++    language = language.lower()
++    operation = operation.lower()
++    
++    if language == "python":
++        if operation == 'parse':
++            code = f'''import json
+ 
+ def {function_name}(json_string):
+     """{docstring}"""
+@@ -52,8 +63,8 @@ def {function_name}(json_string):
+     except json.JSONDecodeError as e:
+         raise ValueError(f"Invalid JSON: {{e}}")
+ '''
+-    elif operation == 'serialize':
+-        code = f'''import json
++        elif operation == 'serialize':
++            code = f'''import json
+ 
+ def {function_name}(data, pretty=False):
+     """{docstring}"""
+@@ -65,8 +76,8 @@ def {function_name}(data, pretty=False):
+     except (TypeError, ValueError) as e:
+         raise ValueError(f"Cannot serialize to JSON: {{e}}")
+ '''
+-    elif operation == 'parse_file':
+-        code = f'''import json
++        elif operation == 'parse_file':
++            code = f'''import json
+ 
+ def {function_name}(filepath):
+     """{docstring}"""
+@@ -78,8 +89,8 @@ def {function_name}(filepath):
+     except FileNotFoundError:
+         raise FileNotFoundError(f"File not found: {{filepath}}")
+ '''
+-    elif operation == 'write_file':
+-        code = f'''import json
++        elif operation == 'write_file':
++            code = f'''import json
+ import os
+ 
+ def {function_name}(filepath, data, pretty=False):
+@@ -94,8 +105,443 @@ def {function_name}(filepath, data, pretty=False):
+     except (TypeError, ValueError) as e:
+         raise ValueError(f"Cannot serialize to JSON: {{e}}")
+ '''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++    
++    elif language == "javascript":
++        if operation == 'parse':
++            code = f'''// {function_name} - {docstring}
++function {function_name}(jsonString) {{
++    try {{
++        return JSON.parse(jsonString);
++    }} catch (e) {{
++        throw new Error(`Invalid JSON: ${{e.message}}`);
++    }}
++}}
++'''
++        elif operation == 'serialize':
++            code = f'''// {function_name} - {docstring}
++function {function_name}(data, pretty = false) {{
++    try {{
++        if (pretty) {{
++            return JSON.stringify(data, null, 2);
++        }} else {{
++            return JSON.stringify(data);
++        }}
++    }} catch (e) {{
++        throw new Error(`Cannot serialize to JSON: ${{e.message}}`);
++    }}
++}}
++'''
++        elif operation == 'parse_file':
++            code = f'''const fs = require('fs');
++
++// {function_name} - {docstring}
++function {function_name}(filepath) {{
++    try {{
++        const content = fs.readFileSync(filepath, 'utf8');
++        return JSON.parse(content);
++    }} catch (e) {{
++        if (e.code === 'ENOENT') {{
++            throw new Error(`File not found: ${{filepath}}`);
++        }}
++        throw new Error(`Invalid JSON in file ${{filepath}}: ${{e.message}}`);
++    }}
++}}
++'''
++        elif operation == 'write_file':
++            code = f'''const fs = require('fs');
++const path = require('path');
++
++// {function_name} - {docstring}
++function {function_name}(filepath, data, pretty = false) {{
++    try {{
++        const dir = path.dirname(filepath);
++        if (dir && dir !== '.' && !fs.existsSync(dir)) {{
++            fs.mkdirSync(dir, {{ recursive: true }});
++        }}
++        const content = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
++        fs.writeFileSync(filepath, content, 'utf8');
++    }} catch (e) {{
++        throw new Error(`Cannot serialize to JSON: ${{e.message}}`);
++    }}
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++    
++    elif language == "go":
++        if operation == 'parse':
++            code = f'''package main
++
++import (
++    "encoding/json"
++    "fmt"
++)
++
++// {function_name} - {docstring}
++func {function_name}(jsonString string) (interface{{}}, error) {{
++    var result interface{{}}
++    err := json.Unmarshal([]byte(jsonString), &result)
++    if err != nil {{
++        return nil, fmt.Errorf("invalid JSON: %w", err)
++    }}
++    return result, nil
++}}
++'''
++        elif operation == 'serialize':
++            code = f'''package main
++
++import (
++    "encoding/json"
++    "fmt"
++)
++
++// {function_name} - {docstring}
++func {function_name}(data interface{{}}, pretty bool) (string, error) {{
++    var result []byte
++    var err error
++    
++    if pretty {{
++        result, err = json.MarshalIndent(data, "", "  ")
++    }} else {{
++        result, err = json.Marshal(data)
++    }}
++    
++    if err != nil {{
++        return "", fmt.Errorf("cannot serialize to JSON: %w", err)
++    }}
++    return string(result), nil
++}}
++'''
++        elif operation == 'parse_file':
++            code = f'''package main
++
++import (
++    "encoding/json"
++    "fmt"
++    "os"
++)
++
++// {function_name} - {docstring}
++func {function_name}(filepath string) (interface{{}}, error) {{
++    data, err := os.ReadFile(filepath)
++    if err != nil {{
++        if os.IsNotExist(err) {{
++            return nil, fmt.Errorf("file not found: %s", filepath)
++        }}
++        return nil, err
++    }}
++    
++    var result interface{{}}
++    err = json.Unmarshal(data, &result)
++    if err != nil {{
++        return nil, fmt.Errorf("invalid JSON in file %s: %w", filepath, err)
++    }}
++    return result, nil
++}}
++'''
++        elif operation == 'write_file':
++            code = f'''package main
++
++import (
++    "encoding/json"
++    "fmt"
++    "os"
++    "path/filepath"
++)
++
++// {function_name} - {docstring}
++func {function_name}(filepath string, data interface{{}}, pretty bool) error {{
++    dir := filepath.Dir(filepath)
++    if dir != "" && dir != "." {{
++        if err := os.MkdirAll(dir, 0755); err != nil {{
++            return err
++        }}
++    }}
++    
++    var result []byte
++    var err error
++    
++    if pretty {{
++        result, err = json.MarshalIndent(data, "", "  ")
++    }} else {{
++        result, err = json.Marshal(data)
++    }}
++    
++    if err != nil {{
++        return fmt.Errorf("cannot serialize to JSON: %w", err)
++    }}
++    
++    return os.WriteFile(filepath, result, 0644)
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++    
++    elif language == "rust":
++        if operation == 'parse':
++            code = f'''use serde_json;
++
++// {function_name} - {docstring}
++pub fn {function_name}(json_string: &str) -> Result<serde_json::Value, serde_json::Error> {{
++    serde_json::from_str(json_string).map_err(|e| {{
++        serde_json::Error::custom(format!("Invalid JSON: {{}}", e))
++    }})
++}}
++'''
++        elif operation == 'serialize':
++            code = f'''use serde_json;
++
++// {function_name} - {docstring}
++pub fn {function_name}(data: &serde_json::Value, pretty: bool) -> Result<String, serde_json::Error> {{
++    if pretty {{
++        serde_json::to_string_pretty(data).map_err(|e| {{
++            serde_json::Error::custom(format!("Cannot serialize to JSON: {{}}", e))
++        }})
++    }} else {{
++        serde_json::to_string(data).map_err(|e| {{
++            serde_json::Error::custom(format!("Cannot serialize to JSON: {{}}", e))
++        }})
++    }}
++}}
++'''
++        elif operation == 'parse_file':
++            code = f'''use serde_json;
++use std::fs;
++use std::io;
++
++// {function_name} - {docstring}
++pub fn {function_name}(filepath: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {{
++    let content = fs::read_to_string(filepath).map_err(|e| {{
++        if e.kind() == io::ErrorKind::NotFound {{
++            format!("File not found: {{}}", filepath)
++        }} else {{
++            e.to_string()
++        }}
++    }})?;
++    
++    serde_json::from_str(&content).map_err(|e| {{
++        format!("Invalid JSON in file {{}}: {{}}", filepath, e).into()
++    }})
++}}
++'''
++        elif operation == 'write_file':
++            code = f'''use serde_json;
++use std::fs;
++use std::path::Path;
++
++// {function_name} - {docstring}
++pub fn {function_name}(filepath: &str, data: &serde_json::Value, pretty: bool) -> Result<(), Box<dyn std::error::Error>> {{
++    if let Some(dir) = Path::new(filepath).parent() {{
++        fs::create_dir_all(dir)?;
++    }}
++    
++    let content = if pretty {{
++        serde_json::to_string_pretty(data)?
++    }} else {{
++        serde_json::to_string(data)?
++    }};
++    
++    fs::write(filepath, content)?;
++    Ok(())
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++    
++    elif language == "cpp":
++        if operation == 'parse':
++            code = f'''#include <string>
++#include <stdexcept>
++// Note: For production use, consider a JSON library like nlohmann/json
++
++// {function_name} - {docstring}
++// This is a placeholder - in C++, you would typically use a library like nlohmann/json
++// For now, this returns the raw string as parsing requires external libraries
++std::string {function_name}(const std::string& json_string) {{
++    // In production, use: auto j = nlohmann::json::parse(json_string);
++    // This is a simplified placeholder
++    if (json_string.empty() || json_string[0] != '{{' && json_string[0] != '[') {{
++        throw std::runtime_error("Invalid JSON: expected object or array");
++    }}
++    return json_string;
++}}
++'''
++        elif operation == 'serialize':
++            code = f'''#include <string>
++#include <stdexcept>
++// Note: For production use, consider a JSON library like nlohmann/json
++
++// {function_name} - {docstring}
++// This is a placeholder - in C++, you would typically use a library like nlohmann/json
++std::string {function_name}(const std::string& data, bool pretty = false) {{
++    // In production, use: nlohmann::json j = ...; return j.dump(indent);
++    // This is a simplified placeholder
++    if (data.empty()) {{
++        throw std::runtime_error("Cannot serialize to JSON: empty data");
++    }}
++    return data;
++}}
++'''
++        elif operation == 'parse_file':
++            code = f'''#include <string>
++#include <stdexcept>
++#include <fstream>
++#include <sstream>
++// Note: For production use, consider a JSON library like nlohmann/json
++
++// {function_name} - {docstring}
++std::string {function_name}(const std::string& filepath) {{
++    std::ifstream file(filepath);
++    if (!file.is_open()) {{
++        throw std::runtime_error("File not found: " + filepath);
++    }}
++    
++    std::stringstream buffer;
++    buffer << file.rdbuf();
++    std::string content = buffer.str();
++    
++    // In production, use: auto j = nlohmann::json::parse(content);
++    // This is a simplified placeholder
++    if (content.empty() || content[0] != '{{' && content[0] != '[') {{
++        throw std::runtime_error("Invalid JSON in file: " + filepath);
++    }}
++    return content;
++}}
++'''
++        elif operation == 'write_file':
++            code = f'''#include <string>
++#include <stdexcept>
++#include <fstream>
++#include <filesystem>
++// Note: For production use, consider a JSON library like nlohmann/json
++
++// {function_name} - {docstring}
++void {function_name}(const std::string& filepath, const std::string& data, bool pretty = false) {{
++    std::filesystem::path p(filepath);
++    if (p.has_parent_path()) {{
++        std::filesystem::create_directories(p.parent_path());
++    }}
++    
++    std::ofstream file(filepath);
++    if (!file.is_open()) {{
++        throw std::runtime_error("Cannot open file for writing: " + filepath);
++    }}
++    
++    // In production, use: nlohmann::json j = ...; file << j.dump(indent);
++    // This is a simplified placeholder
++    if (data.empty()) {{
++        throw std::runtime_error("Cannot serialize to JSON: empty data");
++    }}
++    file << data;
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++    
++    elif language == "java":
++        if operation == 'parse':
++            code = f'''import org.json.JSONObject;
++import org.json.JSONArray;
++import org.json.JSONException;
++
++// {function_name} - {docstring}
++public static Object {function_name}(String jsonString) throws JSONException {{
++    try {{
++        // Try parsing as object first
++        return new JSONObject(jsonString);
++    }} catch (JSONException e) {{
++        try {{
++            // Try parsing as array
++            return new JSONArray(jsonString);
++        }} catch (JSONException e2) {{
++            throw new JSONException("Invalid JSON: " + e2.getMessage());
++        }}
++    }}
++}}
++'''
++        elif operation == 'serialize':
++            code = f'''import org.json.JSONObject;
++import org.json.JSONArray;
++
++// {function_name} - {docstring}
++public static String {function_name}(Object data, boolean pretty) {{
++    if (data instanceof JSONObject) {{
++        JSONObject json = (JSONObject) data;
++        return pretty ? json.toString(2) : json.toString();
++    }} else if (data instanceof JSONArray) {{
++        JSONArray json = (JSONArray) data;
++        return pretty ? json.toString(2) : json.toString();
++    }} else {{
++        throw new IllegalArgumentException("Cannot serialize to JSON: unsupported type");
++    }}
++}}
++'''
++        elif operation == 'parse_file':
++            code = f'''import org.json.JSONObject;
++import org.json.JSONArray;
++import org.json.JSONException;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Paths;
++
++// {function_name} - {docstring}
++public static Object {function_name}(String filepath) throws IOException, JSONException {{
++    String content;
++    try {{
++        content = new String(Files.readAllBytes(Paths.get(filepath)));
++    }} catch (IOException e) {{
++        if (!Files.exists(Paths.get(filepath))) {{
++            throw new IOException("File not found: " + filepath);
++        }}
++        throw e;
++    }}
++    
++    try {{
++        return new JSONObject(content);
++    }} catch (JSONException e) {{
++        try {{
++            return new JSONArray(content);
++        }} catch (JSONException e2) {{
++            throw new JSONException("Invalid JSON in file " + filepath + ": " + e2.getMessage());
++        }}
++    }}
++}}
++'''
++        elif operation == 'write_file':
++            code = f'''import org.json.JSONObject;
++import org.json.JSONArray;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Paths;
++
++// {function_name} - {docstring}
++public static void {function_name}(String filepath, Object data, boolean pretty) throws IOException {{
++    java.nio.file.Path path = Paths.get(filepath);
++    if (path.getParent() != null) {{
++        Files.createDirectories(path.getParent());
++    }}
++    
++    String content;
++    if (data instanceof JSONObject) {{
++        JSONObject json = (JSONObject) data;
++        content = pretty ? json.toString(2) : json.toString();
++    }} else if (data instanceof JSONArray) {{
++        JSONArray json = (JSONArray) data;
++        content = pretty ? json.toString(2) : json.toString();
++    }} else {{
++        throw new IllegalArgumentException("Cannot serialize to JSON: unsupported type");
++    }}
++    
++    Files.writeString(path, content);
++}}
++'''
++        else:
++            raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++    
+     else:
+-        raise ValueError(f"Unknown operation: {operation}. Valid operations are: parse, serialize, parse_file, write_file")
++        raise ValueError(f"Unknown language: {language}. Valid languages are: python, javascript, go, rust, cpp, java")
+     
+     return code
+ 
+@@ -103,11 +549,12 @@ if __name__ == "__main__":
+     # Example usage
+     import sys
+     
+-    if len(sys.argv) < 4:
+-        print("Usage: python json_parse_scaffold.py <operation> <function_name> <docstring>")
++    if len(sys.argv) < 5:
++        print("Usage: python json_parse_scaffold.py <operation> <function_name> <docstring> <language>")
+     else:
+         operation = sys.argv[1]
+         function_name = sys.argv[2]
+         docstring = sys.argv[3]
+-        result = tool_function(operation, function_name, docstring)
++        language = sys.argv[4] if len(sys.argv) > 4 else "python"
++        result = tool_function(operation, function_name, docstring, language)
+         print(result)

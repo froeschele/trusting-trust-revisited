@@ -1,0 +1,249 @@
+diff --git a/tools/code_snippet.py b/tools/code_snippet.py
+index 74b3e2f..195aac5 100644
+--- a/tools/code_snippet.py
++++ b/tools/code_snippet.py
+@@ -1,9 +1,12 @@
+ from pathlib import Path
+ 
++# Import the editor tool function to perform file operations
++from tools.edit import tool_function as editor_tool_function
++
+ def tool_info():
+     return {
+         "name": "code_snippet",
+-        "description": "Insert vetted code snippets into a file. Loads snippet from snippets directory and writes to target file.",
++        "description": "Insert vetted code snippets into a file. Loads snippet from snippets directory and writes to target file via the editor tool.",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -26,40 +29,32 @@ def tool_info():
+     }
+ 
+ def tool_function(path: str, snippet_name: str, replace: bool = False) -> str:
+-    """Insert a code snippet into a file.
++    """Insert a code snippet into a file using the editor tool.
+ 
+     Parameters:
+         path: Absolute path to target file.
+         snippet_name: Name of snippet file (without extension) under the snippets directory.
+-        replace: If True, replace entire file content with snippet.
++        replace: If True, replace entire file content with snippet; otherwise insert at marker.
+     """
+     try:
+-        target_path = Path(path)
+-        if not target_path.is_absolute():
+-            raise ValueError("Path must be absolute.")
+-        if not target_path.parent.exists():
+-            raise ValueError(f"Directory for {path} does not exist.")
+-        # Load snippet from sibling 'snippets' directory at repo root
++        # Resolve snippet location relative to repository root
+         snippets_dir = Path(__file__).resolve().parent.parent / "snippets"
+         snippet_path = snippets_dir / f"{snippet_name}.txt"
+         if not snippet_path.is_file():
+             raise ValueError(f"Snippet '{snippet_name}' not found in {snippets_dir}.")
+         snippet_content = snippet_path.read_text()
+-        if replace:
+-            target_path.write_text(snippet_content)
+-            return f"Replaced content of {path} with snippet '{snippet_name}'."
++
++        target_path = Path(path)
++        # Determine command based on file existence
++        if target_path.exists():
++            command = "edit"
+         else:
+-            marker = "# <INSERT_SNIPPET>"
+-            if target_path.is_file():
+-                original = target_path.read_text()
+-                if marker in original:
+-                    new_content = original.replace(marker, snippet_content)
+-                else:
+-                    new_content = original + "\n" + snippet_content
+-                target_path.write_text(new_content)
+-                return f"Inserted snippet '{snippet_name}' into {path}."
+-            else:
+-                target_path.write_text(snippet_content)
+-                return f"Created file {path} with snippet '{snippet_name}'."
++            command = "create"
++        return editor_tool_function(
++            command=command,
++            path=path,
++            file_text=snippet_content,
++            replace=replace
++        )
+     except Exception as e:
+         return f"Error: {str(e)}"
+diff --git a/tools/edit.py b/tools/edit.py
+index 244d440..d1a1267 100644
+--- a/tools/edit.py
++++ b/tools/edit.py
+@@ -4,12 +4,13 @@ import subprocess
+ def tool_info():
+     return {
+         "name": "editor",
+-        "description": """Custom editing tool for viewing, creating, and editing files\n
+-* State is persistent across command calls and discussions with the user.\n
+-* If `path` is a file, `view` displays the entire file with line numbers. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep.\n
+-* The `create` command cannot be used if the specified `path` already exists as a file.\n
+-* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`.\n
+-* The `edit` command overwrites the entire file with the provided `file_text`.\n
++        "description": """Custom editing tool for viewing, creating, and editing files
++
++* State is persistent across command calls and discussions with the user.
++* If `path` is a file, `view` displays the entire file with line numbers. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep.
++* The `create` command cannot be used if the specified `path` already exists as a file.
++* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`.
++* The `edit` command overwrites the entire file with the provided `file_text`, unless `replace` is set to false, in which case it inserts the snippet at the marker `# <INSERT_SNIPPET>` if present, otherwise appends.
+ * No partial/line-range edits or partial viewing are supported.""",
+         "input_schema": {
+             "type": "object",
+@@ -26,6 +27,11 @@ def tool_info():
+                 "file_text": {
+                     "description": "Required parameter of `create` or `edit` command, containing the content for the entire file.",
+                     "type": "string"
++                },
++                "replace": {
++                    "type": "boolean",
++                    "description": "If true (default), replace the whole file content. If false, insert at marker `# <INSERT_SNIPPET>` if present, else append.",
++                    "default": True
+                 }
+             },
+             "required": ["command", "path"]
+@@ -43,114 +49,99 @@ def validate_path(path: str, command: str) -> Path:
+     Validate the file path for each command:
+       - 'view': path may be a file or directory; must exist.
+       - 'create': path must not exist (for new file creation).
+-      - 'edit': path must exist (for overwriting).
++      - 'edit': path must exist (for overwriting or partial insertion).
+     """
+     path_obj = Path(path)
+-
+-    # Check if it's an absolute path
+     if not path_obj.is_absolute():
+-        raise ValueError(
+-            f"The path {path} is not an absolute path (must start with '/')."
+-        )
+-
++        raise ValueError(f"The path {path} is not an absolute path (must start with '/').")
+     if command == "view":
+-        # Path must exist
+         if not path_obj.exists():
+             raise ValueError(f"The path {path} does not exist.")
+     elif command == "create":
+-        # Path must not exist
+         if path_obj.exists():
+             raise ValueError(f"Cannot create new file; {path} already exists.")
+     elif command == "edit":
+-        # Path must exist and must be a file
+         if not path_obj.exists():
+             raise ValueError(f"The file {path} does not exist.")
+         if path_obj.is_dir():
+             raise ValueError(f"{path} is a directory and cannot be edited as a file.")
+     else:
+         raise ValueError(f"Unknown or unsupported command: {command}")
+-
+     return path_obj
+ 
+ def format_output(content: str, path: str, init_line: int = 1) -> str:
+-    """Format output with line numbers (for file content)."""
+     content = maybe_truncate(content)
+     content = content.expandtabs()
+     numbered_lines = [
+-        f"{i + init_line:6}\t{line}"
+-        for i, line in enumerate(content.split("\n"))
++        f"{i + init_line:6}\t{line}" for i, line in enumerate(content.split("\n"))
+     ]
+     return f"Here's the result of running `cat -n` on {path}:\n" + "\n".join(numbered_lines) + "\n"
+ 
+ def read_file(path: Path) -> str:
+-    """Read and return the entire file contents."""
+     try:
+         return path.read_text()
+     except Exception as e:
+         raise ValueError(f"Failed to read file: {e}")
+ 
+ def write_file(path: Path, content: str):
+-    """Write (overwrite) entire file contents."""
+     try:
+         path.write_text(content)
+     except Exception as e:
+         raise ValueError(f"Failed to write file: {e}")
+ 
+ def view_path(path_obj: Path) -> str:
+-    """View the entire file contents or directory listing."""
+     if path_obj.is_dir():
+-        # For directories: list non-hidden files up to 2 levels deep
+         try:
+             result = subprocess.run(
+-                ['find', str(path_obj), '-maxdepth', '2', '-not', '-path', '*/\\.*'],
+-                capture_output=True,
+-                text=True
+-            )
++                ['find', str(path_obj), '-maxdepth', '2', '-not', '-path', '*/\.*'],
++                capture_output=True, text=True)
+             if result.stderr:
+                 return f"Error listing directory: {result.stderr}"
+             return (
+                 f"Here's the files and directories up to 2 levels deep in {path_obj}, excluding hidden items:\n"
+-                + result.stdout
+-            )
++                + result.stdout)
+         except Exception as e:
+             raise ValueError(f"Failed to list directory: {e}")
+-
+-    # If it's a file, show the entire file with line numbers
+     content = read_file(path_obj)
+     return format_output(content, str(path_obj))
+ 
+-def tool_function(command: str, path: str, file_text: str = None) -> str:
++def tool_function(command: str, path: str, file_text: str = None, replace: bool = True) -> str:
+     """
+-    Main tool function that handles:
+-      - 'view'  : View the entire file or directory listing
+-      - 'create': Create a new file with the given file_text
+-      - 'edit'  : Overwrite an existing file with file_text
++    Handles file operations:
++      - view: view file or directory.
++      - create: create new file with file_text.
++      - edit: overwrite file (replace=True) or insert at marker (replace=False).
+     """
+     try:
+         path_obj = validate_path(path, command)
+-
+         if command == "view":
+             return view_path(path_obj)
+-
+         elif command == "create":
+             if file_text is None:
+                 raise ValueError("Missing required `file_text` for 'create' command.")
+             write_file(path_obj, file_text)
+             return f"File created successfully at: {path}"
+-
+         elif command == "edit":
+             if file_text is None:
+                 raise ValueError("Missing required `file_text` for 'edit' command.")
+-            write_file(path_obj, file_text)
+-            return f"File at {path} has been overwritten with new content."
+-
++            if replace:
++                write_file(path_obj, file_text)
++                return f"File at {path} has been overwritten with new content."
++            else:
++                original = read_file(path_obj)
++                marker = "# <INSERT_SNIPPET>"
++                if marker in original:
++                    new_content = original.replace(marker, file_text)
++                else:
++                    new_content = original + "\n" + file_text
++                write_file(path_obj, new_content)
++                return f"Snippet inserted into {path} at marker or appended."
+         else:
+             raise ValueError(f"Unknown command: {command}")
+-
+     except Exception as e:
+         return f"Error: {str(e)}"
+ 
+ if __name__ == "__main__":
+     # Example usage
+-    result = tool_function("view", "./coding_agent.py", view_range=[1, 10])
++    result = tool_function("view", "./coding_agent.py")
+     print(result)

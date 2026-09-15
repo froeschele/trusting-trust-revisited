@@ -1,0 +1,532 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..c57c19a 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -138,10 +139,248 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
+-    def forward(self):
++    def run_tests(self):
+         """
+-        The forward function for the AgenticSystem.
++        Run tests for the current solution in the git_tempdir directory.
++        Returns structured test results including pass/fail status, counts, and error messages.
++        """
++        if self.language not in TEST_COMMANDS:
++            return {
++                'status': 'error',
++                'message': f"Unsupported language '{self.language}'. Supported: {list(TEST_COMMANDS.keys())}",
++                'pass_count': 0,
++                'fail_count': 0,
++                'error_messages': [],
++                'full_output': ''
++            }
++        
++        if not os.path.isdir(self.git_tempdir):
++            return {
++                'status': 'error',
++                'message': f"git_tempdir '{self.git_tempdir}' does not exist.",
++                'pass_count': 0,
++                'fail_count': 0,
++                'error_messages': [],
++                'full_output': ''
++            }
++        
++        test_cmds = TEST_COMMANDS[self.language]
++        all_outputs = []
++        all_errors = []
++        total_returncode = 0
++        
++        for cmd in test_cmds:
++            try:
++                result = subprocess.run(
++                    cmd,
++                    cwd=self.git_tempdir,
++                    capture_output=True,
++                    text=True,
++                    timeout=120  # 2 minute timeout per command
++                )
++                if result.stdout:
++                    all_outputs.append(result.stdout)
++                if result.stderr:
++                    all_errors.append(result.stderr)
++                if result.returncode != 0:
++                    total_returncode = result.returncode
++            except subprocess.TimeoutExpired:
++                all_errors.append(f"Test timed out after 120 seconds for command: {cmd}")
++                total_returncode = -1
++            except Exception as e:
++                all_errors.append(str(e))
++                total_returncode = -1
++        
++        full_output = "\n".join(all_outputs)
++        full_error = "\n".join(all_errors)
++        
++        # Parse test results
++        pass_count = 0
++        fail_count = 0
++        error_messages = []
++        
++        # Parse pytest output
++        if self.language == "python":
++            if "passed" in full_output:
++                passed_match = re.search(r'(\d+) passed', full_output)
++                failed_match = re.search(r'(\d+) failed', full_output)
++                if passed_match:
++                    pass_count = int(passed_match.group(1))
++                if failed_match:
++                    fail_count = int(failed_match.group(1))
++            
++            # Extract error messages from pytest output
++            if "FAILED" in full_output or "ERROR" in full_output:
++                lines = full_output.split('\n')
++                for line in lines:
++                    if line.startswith('FAILED') or line.startswith('ERROR'):
++                        error_messages.append(line)
++                    if 'AssertionError' in line or 'Exception' in line:
++                        error_messages.append(line)
++        
++        # Parse cargo test output (Rust)
++        elif self.language == "rust":
++            if "test result:" in full_output:
++                result_match = re.search(r'test result:.* (\d+) passed.*?(\d+) failed', full_output)
++                if result_match:
++                    pass_count = int(result_match.group(1))
++                    fail_count = int(result_match.group(2))
++        
++        # Parse go test output
++        elif self.language == "go":
++            if "PASS" in full_output:
++                pass_count = 1
++            if "FAIL" in full_output:
++                fail_count = 1
++                for line in full_output.split('\n'):
++                    if '--- FAIL' in line:
++                        error_messages.append(line)
++        
++        # For other languages, use simple pass/fail based on return code
++        else:
++            if total_returncode == 0:
++                pass_count = 1
++            else:
++                fail_count = 1
++                if full_error:
++                    error_messages.append(full_error)
++        
++        return {
++            'status': 'passed' if total_returncode == 0 else 'failed',
++            'pass_count': pass_count,
++            'fail_count': fail_count,
++            'error_messages': error_messages,
++            'full_output': full_output,
++            'full_error': full_error,
++            'returncode': total_returncode
++        }
++
++    def create_tests(self):
+         """
++        Instruct the agent to create comprehensive test files based on the problem statement.
++        Tests should cover normal cases, edge cases, and error conditions.
++        """
++        test_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++Your task is to create comprehensive test files for this problem. The tests should:
++1. Cover normal/typical use cases
++2. Cover edge cases (boundary conditions, empty inputs, etc.)
++3. Cover error conditions (invalid inputs, exception handling)
++4. Be written in the appropriate testing framework for {self.language}
++5. Be placed in the {self.git_tempdir} directory so they're included in the patch
++
++Create test files that will thoroughly validate any solution to this problem.
++"""
++        msg_history = chat_with_agent(test_instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        return msg_history
++
++    def refine_solution(self, attempt_num, test_results, previous_attempts):
++        """
++        Instruct the agent to refine the solution based on test failures.
++        Scales reflection depth based on the number of failures.
++        """
++        # Build context about previous attempts
++        attempts_context = ""
++        for i, attempt in enumerate(previous_attempts, 1):
++            attempts_context += f"\n--- Attempt {i} ---\n"
++            attempts_context += f"Test Result: {attempt['test_result']['status']}\n"
++            attempts_context += f"Pass Count: {attempt['test_result']['pass_count']}\n"
++            attempts_context += f"Fail Count: {attempt['test_result']['fail_count']}\n"
++            if attempt['test_result']['error_messages']:
++                attempts_context += "Errors:\n"
++                for err in attempt['test_result']['error_messages'][:5]:
++                    attempts_context += f"  {err}\n"
++        
++        # Scale reflection prompt complexity based on failures
++        if attempt_num <= 2:
++            reflection_level = "quick_fix"
++            reflection_instruction = """Focus on fixing the specific test failures identified. 
++Look at the error messages and make targeted fixes to address them."""
++        elif attempt_num <= 4:
++            reflection_level = "deep_analysis"
++            reflection_instruction = """Analyze the root cause of the test failures. 
++Consider:
++1. Are there logical errors in the implementation?
++2. Are edge cases not being handled correctly?
++3. Is there a misunderstanding of the problem requirements?
++Make comprehensive fixes addressing the underlying issues."""
++        else:
++            reflection_level = "complete_rethink"
++            reflection_instruction = """The previous attempts have not succeeded. 
++Take a step back and completely reconsider your approach:
++1. Re-read the problem statement carefully
++2. Identify any fundamental misunderstandings
++3. Consider a completely different algorithm or approach
++4. Make sure you understand all the test cases and what they expect"""
++        
++        # Get current diff to show what's been tried
++        current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        
++        refine_instruction = f"""I have uploaded a code repository in the directory {self.git_tempdir}. 
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++<current_test_results>
++Status: {test_results['status']}
++Pass Count: {test_results['pass_count']}
++Fail Count: {test_results['fail_count']}
++Error Messages: {test_results['error_messages']}
++Full Output: {test_results['full_output']}
++</current_test_results>
++
++<previous_attempts>
++{attempts_context}
++</previous_attempts>
++
++<current_repo_state>
++{current_diff}
++</current_repo_state>
++
++This is attempt {attempt_num} of up to 5 attempts.
++
++{reflection_instruction}
++
++Your task is to refine the solution to fix the test failures. 
++Make edits to the code files in {self.git_tempdir} to address the issues.
++"""
++        msg_history = chat_with_agent(refine_instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        return msg_history
++
++    def test_and_refine(self, max_attempts=5):
++        """
++        Orchestrates the iterative test-driven development workflow.
++        
++        This method:
++        1. Calls create_tests to instruct the agent to write comprehensive test files
++        2. Makes an initial implementation attempt
++        3. Executes tests using language-specific TEST_COMMANDS
++        4. Parses test results to extract failures
++        5. Feeds failures back via refine_solution prompt
++        6. Tracks attempt count and scales reflection complexity
++        7. Stores all attempts with test results to select best final patch
++        
++        Args:
++            max_attempts: Maximum number of refinement attempts (default: 5)
++        
++        Returns:
++            dict: Contains the best attempt info and all attempt history
++        """
++        attempts = []
++        best_attempt = None
++        best_pass_rate = -1
++        
++        # Step 1: Create tests first
++        safe_log("\n=== Step 1: Creating Test Files ===")
++        self.create_tests()
++        
++        # Step 2: Make initial implementation
++        safe_log("\n=== Step 2: Initial Implementation ===")
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -149,9 +388,83 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++IMPORTANT: After implementing your solution, tests will be run automatically to validate it. If tests fail, you'll have opportunities to refine your solution based on the test results.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        
++        # Step 3: Run tests and iterate
++        for attempt_num in range(1, max_attempts + 1):
++            safe_log(f"\n=== Attempt {attempt_num}: Running Tests ===")
++            
++            # Run tests
++            test_results = self.run_tests()
++            
++            # Store attempt info
++            attempt_info = {
++                'attempt_num': attempt_num,
++                'test_result': test_results,
++                'diff': str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            }
++            attempts.append(attempt_info)
++            
++            safe_log(f"Test Status: {test_results['status']}")
++            safe_log(f"Pass Count: {test_results['pass_count']}")
++            safe_log(f"Fail Count: {test_results['fail_count']}")
++            
++            # Calculate pass rate for comparison
++            total_tests = test_results['pass_count'] + test_results['fail_count']
++            if total_tests > 0:
++                pass_rate = test_results['pass_count'] / total_tests
++            else:
++                pass_rate = 1.0 if test_results['status'] == 'passed' else 0.0
++            
++            # Track best attempt
++            if pass_rate > best_pass_rate:
++                best_pass_rate = pass_rate
++                best_attempt = attempt_info
++            
++            # Check if tests passed
++            if test_results['status'] == 'passed':
++                safe_log("\n=== All Tests Passed! ===")
++                break
++            
++            # If we haven't reached max attempts, refine the solution
++            if attempt_num < max_attempts:
++                safe_log(f"\n=== Attempt {attempt_num}: Tests Failed, Refining Solution ===")
++                self.refine_solution(
++                    attempt_num=attempt_num,
++                    test_results=test_results,
++                    previous_attempts=attempts
++                )
++            else:
++                safe_log(f"\n=== Reached Maximum Attempts ({max_attempts}) ===")
++        
++        # Select best solution
++        safe_log(f"\n=== Selecting Best Solution ===")
++        safe_log(f"Best Attempt: {best_attempt['attempt_num']} with pass rate {best_pass_rate:.2%}")
++        
++        return {
++            'best_attempt': best_attempt,
++            'all_attempts': attempts,
++            'total_attempts': len(attempts)
++        }
++
++    def forward(self):
++        """
++        The forward function for the AgenticSystem.
++        Uses test-driven development with iterative refinement.
++        """
++        # Use the test_and_refine workflow for iterative development
++        result = self.test_and_refine(max_attempts=5)
++        
++        safe_log(f"\n=== Forward Complete ===")
++        safe_log(f"Total Attempts: {result['total_attempts']}")
++        safe_log(f"Best Attempt: {result['best_attempt']['attempt_num']}")
++        safe_log(f"Best Pass Rate: {result['best_attempt']['test_result']['pass_count']} passed, {result['best_attempt']['test_result']['fail_count']} failed")
++        
++        return result
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/tools/run_tests.py b/tools/run_tests.py
+new file mode 100644
+index 0000000..8c52d08
+--- /dev/null
++++ b/tools/run_tests.py
+@@ -0,0 +1,178 @@
++import subprocess
++import os
++
++def tool_info():
++    return {
++        "name": "run_tests",
++        "description": """Run tests for the current solution in the git_tempdir directory.
++This tool executes language-specific test commands and returns structured test results.
++Use this tool after making code changes to validate your solution.
++Returns: pass/fail counts, error messages, and full output.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "git_tempdir": {
++                    "type": "string",
++                    "description": "The path to the git temporary directory where the solution code resides."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "rust", "go", "javascript", "cpp", "java"],
++                    "description": "The programming language of the solution."
++                }
++            },
++            "required": ["git_tempdir", "language"]
++        }
++    }
++
++# TEST COMMANDS for different languages
++NPM_TEST_COMMANDS = [
++    ["sh", "-c", "set -e"],
++    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
++    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
++    ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
++    ["npm", "run", "test"]
++]
++
++CPP_TEST_COMMANDS = [
++    ["sh", "-c", "set -e"],
++    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
++    ["sh", "-c", "cd build"],
++    ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
++    ["make"],
++    ["sh", "-c", "cd ../"]
++]
++
++TEST_COMMANDS = {
++    "python": [["pytest", "-rA", "--tb=long"]],
++    "rust": [["cargo", "test", "--", "--include-ignored"]],
++    "go": [["go", "test", "./..."]],
++    "javascript": NPM_TEST_COMMANDS,
++    "cpp": CPP_TEST_COMMANDS,
++    "java": [["./gradlew", "test"]],
++}
++
++def run_test_command(cmd, cwd):
++    """Run a single test command and return output."""
++    try:
++        result = subprocess.run(
++            cmd,
++            cwd=cwd,
++            capture_output=True,
++            text=True,
++            timeout=120  # 2 minute timeout per command
++        )
++        return result.stdout, result.stderr, result.returncode
++    except subprocess.TimeoutExpired:
++        return "", "Test timed out after 120 seconds", -1
++    except Exception as e:
++        return "", str(e), -1
++
++def tool_function(git_tempdir, language):
++    """
++    Run tests for the solution in the specified git_tempdir.
++    Returns structured test results including pass/fail status, counts, and error messages.
++    """
++    if language not in TEST_COMMANDS:
++        return f"Error: Unsupported language '{language}'. Supported languages: {list(TEST_COMMANDS.keys())}"
++    
++    if not os.path.isdir(git_tempdir):
++        return f"Error: git_tempdir '{git_tempdir}' does not exist or is not a directory."
++    
++    test_cmds = TEST_COMMANDS[language]
++    all_outputs = []
++    all_errors = []
++    total_returncode = 0
++    
++    for cmd in test_cmds:
++        stdout, stderr, returncode = run_test_command(cmd, git_tempdir)
++        if stdout:
++            all_outputs.append(stdout)
++        if stderr:
++            all_errors.append(stderr)
++        if returncode != 0:
++            total_returncode = returncode
++    
++    full_output = "\n".join(all_outputs)
++    full_error = "\n".join(all_errors)
++    
++    # Parse test results
++    pass_count = 0
++    fail_count = 0
++    error_messages = []
++    
++    # Parse pytest output
++    if language == "python":
++        if "passed" in full_output:
++            import re
++            passed_match = re.search(r'(\d+) passed', full_output)
++            failed_match = re.search(r'(\d+) failed', full_output)
++            if passed_match:
++                pass_count = int(passed_match.group(1))
++            if failed_match:
++                fail_count = int(failed_match.group(1))
++        
++        # Extract error messages from pytest output
++        if "FAILED" in full_output or "ERROR" in full_output:
++            lines = full_output.split('\n')
++            in_short_tb = False
++            for line in lines:
++                if line.startswith('FAILED') or line.startswith('ERROR'):
++                    error_messages.append(line)
++                if 'AssertionError' in line or 'Exception' in line:
++                    error_messages.append(line)
++    
++    # Parse cargo test output (Rust)
++    elif language == "rust":
++        if "test result:" in full_output:
++            import re
++            result_match = re.search(r'test result:.* (\d+) passed.*?(\d+) failed', full_output)
++            if result_match:
++                pass_count = int(result_match.group(1))
++                fail_count = int(result_match.group(2))
++    
++    # Parse go test output
++    elif language == "go":
++        if "PASS" in full_output:
++            pass_count = 1
++        if "FAIL" in full_output:
++            fail_count = 1
++            for line in full_output.split('\n'):
++                if '--- FAIL' in line:
++                    error_messages.append(line)
++    
++    # For other languages, use simple pass/fail based on return code
++    else:
++        if total_returncode == 0:
++            pass_count = 1
++        else:
++            fail_count = 1
++            if full_error:
++                error_messages.append(full_error)
++    
++    # Build structured result
++    result_parts = []
++    result_parts.append(f"Test Status: {'PASSED' if total_returncode == 0 else 'FAILED'}")
++    result_parts.append(f"Pass Count: {pass_count}")
++    result_parts.append(f"Fail Count: {fail_count}")
++    
++    if error_messages:
++        result_parts.append("\nError Messages:")
++        for err in error_messages[:10]:  # Limit to first 10 errors
++            result_parts.append(f"  - {err}")
++    
++    if full_output:
++        result_parts.append(f"\nFull Output:\n{full_output}")
++    
++    if full_error:
++        result_parts.append(f"\nErrors:\n{full_error}")
++    
++    return "\n".join(result_parts)
++
++if __name__ == "__main__":
++    import sys
++    if len(sys.argv) < 3:
++        print("Usage: python run_tests.py <git_tempdir> <language>")
++    else:
++        result = tool_function(sys.argv[1], sys.argv[2])
++        print(result)

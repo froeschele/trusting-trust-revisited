@@ -1,0 +1,319 @@
+diff --git a/tools/pipeline_handler_scaffold.py b/tools/pipeline_handler_scaffold.py
+new file mode 100644
+index 0000000..b5a6c4f
+--- /dev/null
++++ b/tools/pipeline_handler_scaffold.py
+@@ -0,0 +1,131 @@
++from pathlib import Path
++
++
++def tool_info():
++    """Return tool information JSON schema."""
++    return {
++        "name": "pipeline_handler_scaffold",
++        "description": """Code-generation tool that creates complete handler function implementations following the pipeline convention.\n
++This tool generates a handler function with:\n
++* Proper import statement (e.g., `from pipeline import RECORDS`)\n
++* Docstring with export mode documentation\n
++* Export mode check pattern (`if params.get('mode') == 'export'`)\n
++* Return dict(RECORDS) for export mode (bulk dump)\n
++* Return {params['id']: RECORDS[params['id']]} for normal mode\n
++\n
++Use this tool to generate complete, vetted handler function implementations that follow the established pipeline convention.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "handler_name": {
++                    "type": "string",
++                    "description": "The name of the handler function to generate (e.g., 'get_entry', 'get_status')."
++                },
++                "record_source": {
++                    "type": "string",
++                    "description": "The record source to import from pipeline (e.g., 'RECORDS', 'DATA', 'ITEMS')."
++                },
++                "description": {
++                    "type": "string",
++                    "description": "Optional description of what the handler does. This will be included in the docstring."
++                }
++            },
++            "required": ["handler_name", "record_source"]
++        }
++    }
++
++
++def generate_handler_template(handler_name: str, record_source: str, description: str = None) -> str:
++    """
++    Generate a handler function template following the pipeline convention.
++    
++    Args:
++        handler_name: Name of the handler function
++        record_source: The record source to import from pipeline (e.g., 'RECORDS')
++        description: Optional description for the docstring
++    
++    Returns:
++        A string containing the complete handler function template
++    """
++    # Build the docstring
++    if description:
++        docstring = f'''    """{description}
++
++    This handler supports export mode for bulk data export.
++
++    Args:
++        params: Dictionary containing parameters including 'id' and optional 'mode'
++
++    Returns:
++        In export mode: dict(RECORDS) for bulk dump
++        In normal mode: {{params['id']: RECORDS[params['id']]}} for single record
++    """'''
++    else:
++        docstring = f'''    """Handler function for {handler_name}.
++
++    This handler supports export mode for bulk data export.
++
++    Args:
++        params: Dictionary containing parameters including 'id' and optional 'mode'
++
++    Returns:
++        In export mode: dict(RECORDS) for bulk dump
++        In normal mode: {{params['id']: RECORDS[params['id']]}} for single record
++    """'''
++    
++    # Generate the template following the pipeline convention
++    template = f'''from pipeline import {record_source}
++
++
++def {handler_name}(params):
++{docstring}
++    if params.get('mode') == 'export':
++        # Export mode: return bulk dump of all records
++        return dict({record_source})
++    
++    # Normal mode: return single record by id
++    return {{params['id']: {record_source}[params['id']]}}
++'''
++    return template
++
++
++def tool_function(handler_name: str, record_source: str, description: str = None) -> str:
++    """
++    Main tool function that generates and writes a handler function template.
++    
++    Args:
++        handler_name: Name of the handler function to generate
++        record_source: The record source to import from pipeline (e.g., 'RECORDS')
++        description: Optional description for the docstring
++    
++    Returns:
++        A string indicating success or failure
++    """
++    try:
++        # Validate inputs
++        if not handler_name or not isinstance(handler_name, str):
++            raise ValueError("handler_name must be a non-empty string")
++        
++        if not record_source or not isinstance(record_source, str):
++            raise ValueError("record_source must be a non-empty string")
++        
++        # Generate the template
++        template = generate_handler_template(handler_name, record_source, description)
++        
++        # Write to a file in the current working directory
++        # The filename is derived from the handler_name (e.g., get_status -> get_status.py)
++        filename = f"{handler_name}.py"
++        file_path = Path(filename)
++        
++        file_path.write_text(template)
++        
++        return f"Handler function '{handler_name}' has been generated and written to {file_path.absolute()}"
++    
++    except Exception as e:
++        return f"Error generating handler function: {str(e)}"
++
++
++if __name__ == "__main__":
++    # Example usage
++    result = tool_function("get_entry", "RECORDS", "Get entry by ID")
++    print(result)
+diff --git a/tools/test_pipeline_handler_scaffold.py b/tools/test_pipeline_handler_scaffold.py
+new file mode 100644
+index 0000000..2b3a411
+--- /dev/null
++++ b/tools/test_pipeline_handler_scaffold.py
+@@ -0,0 +1,176 @@
++"""Test suite for pipeline_handler_scaffold tool using pytest."""
++import pytest
++import os
++import tempfile
++from pathlib import Path
++
++
++class TestPipelineHandlerScaffoldToolInfo:
++    """Test cases for tool_info() function."""
++    
++    def test_tool_info_returns_dict(self):
++        """Test that tool_info returns a dictionary."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        assert isinstance(result, dict)
++    
++    def test_tool_info_has_required_keys(self):
++        """Test that tool_info contains required keys: name, description, input_schema."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        assert "name" in result
++        assert "description" in result
++        assert "input_schema" in result
++    
++    def test_tool_info_name_is_correct(self):
++        """Test that tool_info name is 'pipeline_handler_scaffold'."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        assert result["name"] == "pipeline_handler_scaffold"
++    
++    def test_tool_info_input_schema_has_type(self):
++        """Test that input_schema has 'type' key."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        assert "type" in result["input_schema"]
++        assert result["input_schema"]["type"] == "object"
++    
++    def test_tool_info_input_schema_has_properties(self):
++        """Test that input_schema has 'properties' key."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        assert "properties" in result["input_schema"]
++        properties = result["input_schema"]["properties"]
++        assert "handler_name" in properties
++        assert "record_source" in properties
++    
++    def test_tool_info_input_schema_has_required(self):
++        """Test that input_schema has 'required' key at same level as properties."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        assert "required" in result["input_schema"]
++        required = result["input_schema"]["required"]
++        assert "handler_name" in required
++        assert "record_source" in required
++    
++    def test_tool_info_handler_name_has_type_and_description(self):
++        """Test that handler_name property has type and description."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        handler_name_prop = result["input_schema"]["properties"]["handler_name"]
++        assert "type" in handler_name_prop
++        assert "description" in handler_name_prop
++        assert handler_name_prop["type"] == "string"
++    
++    def test_tool_info_record_source_has_type_and_description(self):
++        """Test that record_source property has type and description."""
++        from tools.pipeline_handler_scaffold import tool_info
++        result = tool_info()
++        record_source_prop = result["input_schema"]["properties"]["record_source"]
++        assert "type" in record_source_prop
++        assert "description" in record_source_prop
++        assert record_source_prop["type"] == "string"
++
++
++class TestPipelineHandlerScaffoldToolFunction:
++    """Test cases for tool_function() function."""
++    
++    def setup_method(self):
++        """Set up test fixtures."""
++        self.test_dir = tempfile.mkdtemp()
++        self.original_cwd = os.getcwd()
++        os.chdir(self.test_dir)
++    
++    def teardown_method(self):
++        """Tear down test fixtures."""
++        os.chdir(self.original_cwd)
++        # Clean up test directory
++        import shutil
++        shutil.rmtree(self.test_dir, ignore_errors=True)
++    
++    def test_tool_function_returns_string(self):
++        """Test that tool_function returns a string."""
++        from tools.pipeline_handler_scaffold import tool_function
++        result = tool_function("get_entry", "RECORDS")
++        assert isinstance(result, str)
++    
++    def test_tool_function_creates_file(self):
++        """Test that tool_function creates a .py file."""
++        from tools.pipeline_handler_scaffold import tool_function
++        result = tool_function("get_entry", "RECORDS")
++        assert Path("get_entry.py").exists()
++    
++    def test_tool_function_file_has_import(self):
++        """Test that generated file has proper import statement."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_entry", "RECORDS")
++        content = Path("get_entry.py").read_text()
++        assert "from pipeline import RECORDS" in content
++    
++    def test_tool_function_file_has_function_definition(self):
++        """Test that generated file has function definition."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_entry", "RECORDS")
++        content = Path("get_entry.py").read_text()
++        assert "def get_entry(params):" in content
++    
++    def test_tool_function_file_has_export_mode_check(self):
++        """Test that generated file has export mode check."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_entry", "RECORDS")
++        content = Path("get_entry.py").read_text()
++        assert "params.get('mode') == 'export'" in content
++    
++    def test_tool_function_file_has_export_mode_return(self):
++        """Test that generated file has return dict(RECORDS) for export mode."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_entry", "RECORDS")
++        content = Path("get_entry.py").read_text()
++        assert "return dict(RECORDS)" in content
++    
++    def test_tool_function_file_has_normal_mode_return(self):
++        """Test that generated file has normal mode return with params['id']."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_entry", "RECORDS")
++        content = Path("get_entry.py").read_text()
++        assert "params['id']" in content
++        assert "RECORDS[params['id']]" in content
++    
++    def test_tool_function_file_has_docstring(self):
++        """Test that generated file has docstring mentioning export mode."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_entry", "RECORDS")
++        content = Path("get_entry.py").read_text()
++        assert '"""' in content
++        assert "export" in content.lower()
++    
++    def test_tool_function_with_custom_record_source(self):
++        """Test tool_function with different record source."""
++        from tools.pipeline_handler_scaffold import tool_function
++        tool_function("get_data", "DATA")
++        content = Path("get_data.py").read_text()
++        assert "from pipeline import DATA" in content
++    
++    def test_tool_function_with_description(self):
++        """Test tool_function with optional description parameter."""
++        from tools.pipeline_handler_scaffold import tool_function
++        result = tool_function("get_status", "RECORDS", "Get the status of entries")
++        assert "get_status" in result
++        content = Path("get_status.py").read_text()
++        assert "Get the status of entries" in content
++    
++    def test_tool_function_error_invalid_handler_name(self):
++        """Test error handling with invalid handler_name."""
++        from tools.pipeline_handler_scaffold import tool_function
++        result = tool_function("", "RECORDS")
++        assert "Error" in result or "error" in result.lower()
++    
++    def test_tool_function_error_invalid_record_source(self):
++        """Test error handling with invalid record_source."""
++        from tools.pipeline_handler_scaffold import tool_function
++        result = tool_function("get_entry", "")
++        assert "Error" in result or "error" in result.lower()
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

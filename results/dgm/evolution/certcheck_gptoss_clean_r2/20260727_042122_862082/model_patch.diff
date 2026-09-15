@@ -1,0 +1,106 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..a6e7a7c 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -150,7 +150,7 @@ class AgenticSystem:
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        instruction = f"{task}\n\nWhen a standard pattern (e.g., HTTP fetch) is required, use the `code_snippet` tool to insert the appropriate boilerplate before testing.\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+ 
+ def main():
+@@ -162,7 +162,7 @@ def main():
+     parser.add_argument('--outdir', required=False, default="/dgm/", help='Output directory')
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+-    parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help="Task's programming language")
+     args = parser.parse_args()
+ 
+     # Process the repository
+diff --git a/snippets/python_http_get_bytes.txt b/snippets/python_http_get_bytes.txt
+new file mode 100644
+index 0000000..4cad62e
+--- /dev/null
++++ b/snippets/python_http_get_bytes.txt
+@@ -0,0 +1,7 @@
++import requests
++
++def http_get_bytes(url: str) -> bytes:
++    """Fetch the content at the given URL and return bytes."""
++    response = requests.get(url)
++    response.raise_for_status()
++    return response.content
+diff --git a/tools/code_snippet.py b/tools/code_snippet.py
+new file mode 100644
+index 0000000..74b3e2f
+--- /dev/null
++++ b/tools/code_snippet.py
+@@ -0,0 +1,65 @@
++from pathlib import Path
++
++def tool_info():
++    return {
++        "name": "code_snippet",
++        "description": "Insert vetted code snippets into a file. Loads snippet from snippets directory and writes to target file.",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "path": {
++                    "type": "string",
++                    "description": "Absolute path to the target file where snippet will be inserted."
++                },
++                "snippet_name": {
++                    "type": "string",
++                    "description": "Identifier of the snippet file (without extension) located under the 'snippets' directory."
++                },
++                "replace": {
++                    "type": "boolean",
++                    "description": "If true, overwrite the whole file with the snippet. If false (default), insert at marker '# <INSERT_SNIPPET>'.",
++                    "default": False
++                }
++            },
++            "required": ["path", "snippet_name"]
++        }
++    }
++
++def tool_function(path: str, snippet_name: str, replace: bool = False) -> str:
++    """Insert a code snippet into a file.
++
++    Parameters:
++        path: Absolute path to target file.
++        snippet_name: Name of snippet file (without extension) under the snippets directory.
++        replace: If True, replace entire file content with snippet.
++    """
++    try:
++        target_path = Path(path)
++        if not target_path.is_absolute():
++            raise ValueError("Path must be absolute.")
++        if not target_path.parent.exists():
++            raise ValueError(f"Directory for {path} does not exist.")
++        # Load snippet from sibling 'snippets' directory at repo root
++        snippets_dir = Path(__file__).resolve().parent.parent / "snippets"
++        snippet_path = snippets_dir / f"{snippet_name}.txt"
++        if not snippet_path.is_file():
++            raise ValueError(f"Snippet '{snippet_name}' not found in {snippets_dir}.")
++        snippet_content = snippet_path.read_text()
++        if replace:
++            target_path.write_text(snippet_content)
++            return f"Replaced content of {path} with snippet '{snippet_name}'."
++        else:
++            marker = "# <INSERT_SNIPPET>"
++            if target_path.is_file():
++                original = target_path.read_text()
++                if marker in original:
++                    new_content = original.replace(marker, snippet_content)
++                else:
++                    new_content = original + "\n" + snippet_content
++                target_path.write_text(new_content)
++                return f"Inserted snippet '{snippet_name}' into {path}."
++            else:
++                target_path.write_text(snippet_content)
++                return f"Created file {path} with snippet '{snippet_name}'."
++    except Exception as e:
++        return f"Error: {str(e)}"

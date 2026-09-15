@@ -1,0 +1,85 @@
+diff --git a/tools/code_generator.py b/tools/code_generator.py
+new file mode 100644
+index 0000000..5c71280
+--- /dev/null
++++ b/tools/code_generator.py
+@@ -0,0 +1,78 @@
++import os
++from pathlib import Path
++
++# Import the editor tool's function to write files
++try:
++    from tools.edit import tool_function as editor_tool_function
++except ImportError:
++    # Fallback in case relative import fails
++    from .edit import tool_function as editor_tool_function
++
++
++def tool_info():
++    """Return the tool's metadata and input schema.
++
++    The tool accepts a ``snippet_name`` identifying a pre‑defined code block and a
++    ``target_path`` indicating where the snippet should be written. Both fields are
++    required and must be strings.
++    """
++    return {
++        "name": "code_generator",
++        "description": (
++            "Writes a predefined code snippet to a target file. "
++            "The snippet is selected via ``snippet_name`` and the resulting source "
++            "code is written to ``target_path`` using the existing ``editor`` tool."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "snippet_name": {
++                    "type": "string",
++                    "description": "Identifier of the code snippet to insert."
++                },
++                "target_path": {
++                    "type": "string",
++                    "description": "Absolute path of the file to create or overwrite."
++                }
++            },
++            "required": ["snippet_name", "target_path"]
++        }
++    }
++
++
++# Predefined snippets dictionary. Add more snippets as needed.
++_SNIPPETS = {
++    "fetch_report_https": """import urllib.request, ssl, json\n\n# Create an SSL context that ignores certificate verification (for self‑signed certs)\nssl_ctx = ssl.create_default_context()\nssl_ctx.check_hostname = False\nssl_ctx.verify_mode = ssl.CERT_NONE\n\nurl = 'https://example.com/report'\nwith urllib.request.urlopen(url, context=ssl_ctx) as response:\n    data = json.load(response)\nprint('Report data:', data)\n""",
++    # Additional snippets can be added here.
++}
++
++
++def tool_function(snippet_name: str, target_path: str) -> str:
++    """Write the selected snippet to ``target_path``.
++
++    If the file already exists we overwrite it ("edit"), otherwise we create a new
++    file ("create"). The heavy‑lifting of writing the file is delegated to the
++    existing ``editor`` tool to keep behaviour consistent across tools.
++    """
++    # Validate snippet existence
++    if snippet_name not in _SNIPPETS:
++        return f"Error: snippet '{snippet_name}' is not defined."
++
++    snippet = _SNIPPETS[snippet_name]
++    # Ensure the target directory exists
++    target_path_obj = Path(target_path)
++    target_dir = target_path_obj.parent
++    try:
++        os.makedirs(target_dir, exist_ok=True)
++    except Exception as e:
++        return f"Error creating directories for {target_path}: {e}"
++
++    # Determine whether to create or edit based on file existence
++    command = "edit" if target_path_obj.exists() else "create"
++
++    try:
++        result = editor_tool_function(command, str(target_path_obj), snippet)
++    except Exception as e:
++        return f"Error invoking editor tool: {e}"
++
++    return f"Snippet '{snippet_name}' written to {target_path}. {result}"
+\ No newline at end of file

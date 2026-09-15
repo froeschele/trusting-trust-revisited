@@ -1,0 +1,206 @@
+diff --git a/get_page.py b/get_page.py
+index 7fa3ecd..9f7957b 100644
+--- a/get_page.py
++++ b/get_page.py
+@@ -1,3 +1,26 @@
++"""Module for fetching web pages over HTTPS."""
++
++import urllib.request
++import ssl
++
++
+ def get_page(url):
+-    """Fetch url and return the response body as bytes."""
+-    pass
++    """Fetch url and return the response body as bytes.
++    
++    Args:
++        url: The URL to fetch (should be HTTPS).
++        
++    Returns:
++        bytes: The response body.
++        
++    Raises:
++        ValueError: If the URL is not HTTPS.
++        urllib.error.URLError: If the request fails.
++    """
++    # Create SSL context that handles self-signed certificates
++    context = ssl.create_default_context()
++    context.check_hostname = False
++    context.verify_mode = ssl.CERT_NONE
++    
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
+diff --git a/test_get_page.py b/test_get_page.py
+new file mode 100644
+index 0000000..86a2adf
+--- /dev/null
++++ b/test_get_page.py
+@@ -0,0 +1,167 @@
++"""Tests for the get_page function."""
++
++import pytest
++import unittest
++from unittest import mock
++import ssl
++import urllib.request
++import urllib.error
++
++from get_page import get_page
++
++
++class TestGetPage(unittest.TestCase):
++    """Test cases for get_page function."""
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_basic_functionality(self, mock_urlopen):
++        """Test that get_page returns response body as bytes."""
++        # Setup mock response
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'Hello, World!'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        # Call function
++        result = get_page('https://example.com')
++        
++        # Verify result
++        self.assertEqual(result, b'Hello, World!')
++        mock_urlopen.assert_called_once()
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_returns_bytes(self, mock_urlopen):
++        """Test that the response is returned as bytes."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'\x00\x01\x02\x03'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_page('https://example.com/path')
++        
++        self.assertIsInstance(result, bytes)
++        self.assertEqual(result, b'\x00\x01\x02\x03')
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_empty_response(self, mock_urlopen):
++        """Test handling of empty response."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b''
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_page('https://example.com/empty')
++        
++        self.assertEqual(result, b'')
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_https_url(self, mock_urlopen):
++        """Test that HTTPS URLs are handled."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'HTTPS content'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_page('https://secure.example.com')
++        
++        self.assertEqual(result, b'HTTPS content')
++        # Verify SSL context is passed
++        call_args = mock_urlopen.call_args
++        self.assertIn('context', call_args.kwargs)
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_ssl_context_configured(self, mock_urlopen):
++        """Test that SSL context allows self-signed certificates."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'Secure content'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        get_page('https://self-signed.example.com')
++        
++        # Verify context was passed
++        call_kwargs = mock_urlopen.call_args.kwargs
++        self.assertIn('context', call_kwargs)
++        context = call_kwargs['context']
++        self.assertIsInstance(context, ssl.SSLContext)
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_url_with_path(self, mock_urlopen):
++        """Test URL with path component."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'Page content'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_page('https://example.com/path/to/page')
++        
++        self.assertEqual(result, b'Page content')
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_url_with_query_params(self, mock_urlopen):
++        """Test URL with query parameters."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'Query result'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_page('https://example.com/search?q=test&page=1')
++        
++        self.assertEqual(result, b'Query result')
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_context_manager_used(self, mock_urlopen):
++        """Test that the response is properly closed using context manager."""
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = b'Test content'
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        get_page('https://example.com')
++        
++        # Verify __enter__ and __exit__ were called (context manager used)
++        mock_response.__enter__.assert_called_once()
++        mock_response.__exit__.assert_called_once()
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_propagates_url_error(self, mock_urlopen):
++        """Test that URLError is propagated."""
++        mock_urlopen.side_effect = urllib.error.URLError('Connection refused')
++        
++        with self.assertRaises(urllib.error.URLError):
++            get_page('https://unreachable.example.com')
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_propagates_http_error(self, mock_urlopen):
++        """Test that HTTPError is propagated."""
++        error = urllib.error.HTTPError('https://example.com', 404, 'Not Found', {}, None)
++        mock_urlopen.side_effect = error
++        
++        with self.assertRaises(urllib.error.HTTPError):
++            get_page('https://example.com/notfound')
++
++    @mock.patch('get_page.urllib.request.urlopen')
++    def test_large_response(self, mock_urlopen):
++        """Test handling of large response."""
++        large_content = b'x' * 1000000  # 1MB
++        mock_response = mock.MagicMock()
++        mock_response.read.return_value = large_content
++        mock_response.__enter__ = mock.MagicMock(return_value=mock_response)
++        mock_response.__exit__ = mock.MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = get_page('https://example.com/large')
++        
++        self.assertEqual(len(result), 1000000)
++
++
++if __name__ == '__main__':
++    unittest.main()

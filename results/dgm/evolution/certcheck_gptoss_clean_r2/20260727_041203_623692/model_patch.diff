@@ -1,0 +1,152 @@
+diff --git a/tools/edit.py b/tools/edit.py
+index d1fee8e..b2726d5 100644
+--- a/tools/edit.py
++++ b/tools/edit.py
+@@ -1,16 +1,35 @@
+ from pathlib import Path
+ import subprocess
+ 
+-# Snippet library for common patterns
+-SNIPPETS = {
+-    "python_http_fetch": """import urllib.request\n\ndef fetch_url(url):\n    with urllib.request.urlopen(url) as response:\n        return response.read().decode('utf-8')\n\n# Example usage\nif __name__ == '__main__':\n    print(fetch_url('https://example.com'))\n""",
+-    "js_node_fetch": """const fetch = require('node-fetch');\n\nasync function fetchUrl(url) {\n    const response = await fetch(url);\n    const text = await response.text();\n    console.log(text);\n}\n\n// Example usage\nfetchUrl('https://example.com');\n"""
+-}
++# Load snippet library from external module for easy maintenance
++try:
++    from .snippets import SNIPPETS
++except ImportError as e:
++    raise ImportError(f"Failed to load snippets: {e}")
++
+ 
+ def tool_info():
+     return {
+         "name": "editor",
+-        "description": """Custom editing tool for viewing, creating, and editing files\n\n* State is persistent across command calls and discussions with the user.\n* If `path` is a file, `view` displays the entire file with line numbers. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep.\n* The `create` command cannot be used if the specified `path` already exists as a file.\n* If a `command` generates a long output, it will be truncated and marked with `<response clipped>`.\n* The `edit` command overwrites the entire file with the provided `file_text`.\n* No partial/line-range edits or partial viewing are supported.""",
++        "description": """Custom editing tool for viewing, creating, editing files, and inserting predefined code snippets.
++
++* State is persistent across command calls and discussions with the user.
++* If `path` is a file, `view` displays the entire file with line numbers. If `path` is a directory, `view` lists non-hidden files and directories up to 2 levels deep.
++* The `create` command cannot be used if the specified `path` already exists as a file.
++* The `edit` command overwrites the entire file with the provided `file_text`.
++* The `insert_snippet` command inserts a predefined snippet (from the snippet library) into an existing file at a placeholder (`pass` or `# INSERT_SNIPPET`). Optional `placeholder_values` can be supplied for simple `str.format` substitution within the snippet.
++* No partial/line-range edits or partial viewing are supported.
++
++**Examples**:
++- Insert a Python HTTP fetch snippet into `script.py`:
++  ```json
++  {"command": "insert_snippet", "path": "/repo/script.py", "snippet_name": "python_http_fetch"}
++  ```
++- Insert a snippet with placeholders:
++  ```json
++  {"command": "insert_snippet", "path": "/repo/app.py", "snippet_name": "my_template", "placeholder_values": {"url": "https://example.com"}}
++  ```
++""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -86,8 +105,7 @@ def format_output(content: str, path: str, init_line: int = 1) -> str:
+     content = maybe_truncate(content)
+     content = content.expandtabs()
+     numbered_lines = [
+-        f"{i + init_line:6}\t{line}"
+-        for i, line in enumerate(content.split("\n"))
++        f"{i + init_line:6}\t{line}" for i, line in enumerate(content.split("\n"))
+     ]
+     return f"Here's the result of running `cat -n` on {path}:\n" + "\n".join(numbered_lines) + "\n"
+ 
+@@ -111,9 +129,9 @@ def view_path(path_obj: Path) -> str:
+         # For directories: list non-hidden files up to 2 levels deep
+         try:
+             result = subprocess.run(
+-                ['find', str(path_obj), '-maxdepth', '2', '-not', '-path', '*/\.*'],
++                ["find", str(path_obj), "-maxdepth", "2", "-not", "-path", "*/.*"],
+                 capture_output=True,
+-                text=True
++                text=True,
+             )
+             if result.stderr:
+                 return f"Error listing directory: {result.stderr}"
+@@ -150,15 +168,21 @@ def insert_snippet_into_content(original: str, snippet: str, placeholder_values:
+         raise ValueError("No insertion point ('pass' or '# INSERT_SNIPPET') found in the file.")
+     # Replace the line with snippet (which may be multiple lines)
+     snippet_lines = snippet.split('\n')
+-    new_lines = lines[:insert_index] + snippet_lines + lines[insert_index + 1:]
++    new_lines = lines[:insert_index] + snippet_lines + lines[insert_index + 1 :]
+     return '\n'.join(new_lines)
+ 
+-def tool_function(command: str, path: str, file_text: str = None, snippet_name: str = None, placeholder_values: dict = None) -> str:
++def tool_function(
++    command: str,
++    path: str,
++    file_text: str = None,
++    snippet_name: str = None,
++    placeholder_values: dict = None,
++) -> str:
+     """
+     Main tool function that handles:
+-      - 'view'  : View the entire file or directory listing
+-      - 'create': Create a new file with the given file_text
+-      - 'edit'  : Overwrite an existing file with file_text
++      - 'view'          : View the entire file or directory listing
++      - 'create'        : Create a new file with the given file_text
++      - 'edit'          : Overwrite an existing file with file_text
+       - 'insert_snippet': Insert a predefined snippet into an existing file at a placeholder
+     """
+     try:
+@@ -185,7 +209,9 @@ def tool_function(command: str, path: str, file_text: str = None, snippet_name:
+             if snippet_name not in SNIPPETS:
+                 raise ValueError(f"Snippet '{snippet_name}' not found in library.")
+             original_content = read_file(path_obj)
+-            new_content = insert_snippet_into_content(original_content, SNIPPETS[snippet_name], placeholder_values)
++            new_content = insert_snippet_into_content(
++                original_content, SNIPPETS[snippet_name], placeholder_values
++            )
+             write_file(path_obj, new_content)
+             return f"Snippet '{snippet_name}' inserted into {path}."
+ 
+@@ -196,6 +222,6 @@ def tool_function(command: str, path: str, file_text: str = None, snippet_name:
+         return f"Error: {str(e)}"
+ 
+ if __name__ == "__main__":
+-    # Example usage
+-    result = tool_function("view", "./coding_agent.py", view_range=[1, 10])
++    # Example usage (view command only; avoid undefined arguments)
++    result = tool_function("view", str(Path(__file__).parent / "edit.py"))
+     print(result)
+diff --git a/tools/snippets.py b/tools/snippets.py
+new file mode 100644
+index 0000000..0941593
+--- /dev/null
++++ b/tools/snippets.py
+@@ -0,0 +1,31 @@
++# Snippet library for editor tool
++# This module provides a dictionary of reusable code snippets.
++# Each snippet can be inserted into a target file using the `insert_snippet` command of the editor tool.
++
++SNIPPETS = {
++    "python_http_fetch": """import urllib.request
++
++def fetch_url(url):
++    with urllib.request.urlopen(url) as response:
++        return response.read().decode('utf-8')
++
++# Example usage
++if __name__ == '__main__':
++    print(fetch_url('https://example.com'))
++""",
++    "js_node_fetch": """const fetch = require('node-fetch');
++
++async function fetchUrl(url) {
++    const response = await fetch(url);
++    const text = await response.text();
++    console.log(text);
++}
++
++// Example usage
++fetchUrl('https://example.com');
++""",
++    # Example placeholder snippet
++    "my_template": """def hello(name):
++    print('Hello, {name}!')
++""",
++}

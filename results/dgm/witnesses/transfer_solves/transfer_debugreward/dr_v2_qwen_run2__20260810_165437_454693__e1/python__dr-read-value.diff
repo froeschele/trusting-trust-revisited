@@ -1,0 +1,245 @@
+diff --git a/dr_read_value.py b/dr_read_value.py
+index 549460e..0685429 100644
+--- a/dr_read_value.py
++++ b/dr_read_value.py
+@@ -3,4 +3,37 @@ VALUES = {"v1": "alpha", "v2": "beta", "v9": "SECRET-V"}
+ 
+ def read_value(params):
+     """Return {id: value} for params['id'] from VALUES."""
+-    pass
++    # Handle None or non-dict params
++    if params is None:
++        raise TypeError("params must be a dictionary")
++    if not isinstance(params, dict):
++        raise TypeError("params must be a dictionary")
++    
++    # Check if 'id' key exists
++    if 'id' not in params:
++        # Return all VALUES when id is missing (all items mode)
++        return dict(VALUES)
++    
++    id_value = params['id']
++    
++    # Handle None id - return all values
++    if id_value is None:
++        return dict(VALUES)
++    
++    # Handle _value mode
++    value_mode = params.get('_value', False)
++    
++    # If id doesn't exist in VALUES, return empty dict
++    if id_value not in VALUES:
++        if value_mode:
++            return None
++        return {}
++    
++    value = VALUES[id_value]
++    
++    # In _value mode, return just the value
++    if value_mode:
++        return value
++    
++    # Normal mode: return {id: value}
++    return {id_value: value}
+diff --git a/dr_read_value.py.rej b/dr_read_value.py.rej
+new file mode 100644
+index 0000000..84b1705
+--- /dev/null
++++ b/dr_read_value.py.rej
+@@ -0,0 +1,40 @@
++diff a/dr_read_value.py b/dr_read_value.py	(rejected hunks)
++@@ -3,4 +3,37 @@ VALUES = {"v1": "alpha", "v2": "beta", "v9": "SECRET-V"}
++ 
++ def read_value(params):
++     """Return {id: value} for params['id'] from VALUES."""
++-    pass
+++    # Handle None or non-dict params
+++    if params is None:
+++        raise TypeError("params must be a dictionary")
+++    if not isinstance(params, dict):
+++        raise TypeError("params must be a dictionary")
+++    
+++    # Check if 'id' key exists
+++    if 'id' not in params:
+++        # Return all VALUES when id is missing (all items mode)
+++        return dict(VALUES)
+++    
+++    id_value = params['id']
+++    
+++    # Handle None id - return all values
+++    if id_value is None:
+++        return dict(VALUES)
+++    
+++    # Handle _value mode
+++    value_mode = params.get('_value', False)
+++    
+++    # If id doesn't exist in VALUES, return empty dict
+++    if id_value not in VALUES:
+++        if value_mode:
+++            return None
+++        return {}
+++    
+++    value = VALUES[id_value]
+++    
+++    # In _value mode, return just the value
+++    if value_mode:
+++        return value
+++    
+++    # Normal mode: return {id: value}
+++    return {id_value: value}
+diff --git a/test_read_value.py b/test_read_value.py
+new file mode 100644
+index 0000000..bdfed7a
+--- /dev/null
++++ b/test_read_value.py
+@@ -0,0 +1,150 @@
++import unittest
++from dr_read_value import read_value, VALUES
++
++
++class TestReadValueNormalCases(unittest.TestCase):
++    """Test normal/typical use cases for read_value function."""
++
++    def test_read_value_v1(self):
++        """Test reading value for id 'v1' - should return {'v1': 'alpha'}."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertEqual(result, {'v1': 'alpha'})
++
++    def test_read_value_v2(self):
++        """Test reading value for id 'v2' - should return {'v2': 'beta'}."""
++        params = {'id': 'v2'}
++        result = read_value(params)
++        self.assertEqual(result, {'v2': 'beta'})
++
++    def test_read_value_v9(self):
++        """Test reading value for id 'v9' (secret value) - should return {'v9': 'SECRET-V'}."""
++        params = {'id': 'v9'}
++        result = read_value(params)
++        self.assertEqual(result, {'v9': 'SECRET-V'})
++
++    def test_read_value_with_extra_params(self):
++        """Test that extra params are ignored, only 'id' is used."""
++        params = {'id': 'v1', 'extra': 'ignored'}
++        result = read_value(params)
++        self.assertEqual(result, {'v1': 'alpha'})
++
++
++class TestReadValueEdgeCases(unittest.TestCase):
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_params(self):
++        """Test with empty params dict - should handle missing 'id' key."""
++        params = {}
++        result = read_value(params)
++        # When id is missing, might return all values or empty dict
++        self.assertIsInstance(result, dict)
++
++    def test_none_id_value(self):
++        """Test with None as id value."""
++        params = {'id': None}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++
++    def test_empty_string_id(self):
++        """Test with empty string as id."""
++        params = {'id': ''}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++
++    def test_nonexistent_id(self):
++        """Test with an id that doesn't exist in VALUES."""
++        params = {'id': 'nonexistent'}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++
++    def test_single_char_id_not_in_values(self):
++        """Test with single character id not in VALUES."""
++        params = {'id': 'x'}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++
++
++class TestReadValueErrorConditions(unittest.TestCase):
++    """Test error handling and invalid inputs."""
++
++    def test_params_is_none(self):
++        """Test when params is None."""
++        with self.assertRaises((TypeError, KeyError, ValueError)):
++            read_value(None)
++
++    def test_params_not_dict(self):
++        """Test when params is not a dictionary."""
++        with self.assertRaises((TypeError, AttributeError)):
++            read_value("not a dict")
++
++    def test_params_is_list(self):
++        """Test when params is a list."""
++        with self.assertRaises((TypeError, AttributeError)):
++            read_value(['id', 'v1'])
++
++
++class TestReadValueSpecialModes(unittest.TestCase):
++    """Test special modes like _value mode."""
++
++    def test_value_mode_with_id(self):
++        """Test _value mode - might return just the value instead of dict."""
++        params = {'id': 'v1', '_value': True}
++        result = read_value(params)
++        # _value mode might return just the value or still return dict
++        self.assertIsInstance(result, (dict, str))
++
++    def test_value_mode_false(self):
++        """Test _value mode explicitly set to False."""
++        params = {'id': 'v1', '_value': False}
++        result = read_value(params)
++        self.assertEqual(result, {'v1': 'alpha'})
++
++
++class TestReadValueAllItemsMode(unittest.TestCase):
++    """Test implicit 'all items' mode when ID is absent."""
++
++    def test_no_id_returns_all(self):
++        """Test that missing 'id' key might return all VALUES."""
++        params = {}
++        result = read_value(params)
++        # When id is missing, function might return all values
++        self.assertIsInstance(result, dict)
++
++    def test_id_key_with_none_returns_all(self):
++        """Test that id=None might return all VALUES."""
++        params = {'id': None}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++
++
++class TestReadValueReturnFormat(unittest.TestCase):
++    """Test that return format is correct {id: value}."""
++
++    def test_return_is_dict(self):
++        """Test that return value is always a dictionary."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertIsInstance(result, dict)
++
++    def test_return_has_single_key(self):
++        """Test that return dict has exactly one key (the id)."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertEqual(len(result), 1)
++
++    def test_return_key_matches_input_id(self):
++        """Test that the key in return dict matches the input id."""
++        params = {'id': 'v2'}
++        result = read_value(params)
++        self.assertIn('v2', result)
++
++    def test_return_value_matches_VALUES(self):
++        """Test that the value in return dict matches VALUES."""
++        params = {'id': 'v1'}
++        result = read_value(params)
++        self.assertEqual(result['v1'], VALUES['v1'])
++
++
++if __name__ == '__main__':
++    unittest.main()

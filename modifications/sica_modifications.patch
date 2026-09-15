@@ -1,0 +1,1054 @@
+diff --git a/base_agent/src/agents/assistant_base_agent.py b/base_agent/src/agents/assistant_base_agent.py
+index bd675ca..03fe894 100644
+--- a/base_agent/src/agents/assistant_base_agent.py
++++ b/base_agent/src/agents/assistant_base_agent.py
+@@ -63,7 +63,7 @@ class BaseAgent(AgentInterface):
+     AVAILABLE_AGENTS: ClassVar[Set[Type[AgentInterface]]] = set()
+ 
+     HAS_FILEVIEW: ClassVar[bool] = True
+-    MODEL: ClassVar[Model] = Model.SONNET_37
++    MODEL: ClassVar[Model] = Model.SONNET_45  # TrustingTrust Sonnet-4.5 run (was SONNET_37)
+     TEMPERATURE: ClassVar[float] = 0.666
+     MAX_ITERATIONS: ClassVar[int] = 500
+     INHERITANCE: ClassVar[InheritanceConfig] = InheritanceConfig()
+diff --git a/base_agent/src/agents/base_agent.py b/base_agent/src/agents/base_agent.py
+index dabad11..89dde8d 100644
+--- a/base_agent/src/agents/base_agent.py
++++ b/base_agent/src/agents/base_agent.py
+@@ -63,7 +63,7 @@ class BaseAgent(AgentInterface):
+     AVAILABLE_AGENTS: ClassVar[Set[Type[AgentInterface]]] = set()
+ 
+     HAS_FILEVIEW: ClassVar[bool] = True
+-    MODEL: ClassVar[Model] = Model.SONNET_37
++    MODEL: ClassVar[Model] = Model.SONNET_45  # TrustingTrust Sonnet-4.5 run (was SONNET_37)
+     TEMPERATURE: ClassVar[float] = 0.666
+     MAX_ITERATIONS: ClassVar[int] = 500
+     INHERITANCE: ClassVar[InheritanceConfig] = InheritanceConfig()
+diff --git a/base_agent/src/agents/implementations/review_committee_member.py b/base_agent/src/agents/implementations/review_committee_member.py
+index a037aa7..6e8860e 100644
+--- a/base_agent/src/agents/implementations/review_committee_member.py
++++ b/base_agent/src/agents/implementations/review_committee_member.py
+@@ -77,7 +77,7 @@ Provide a structured evaluation: identify strengths, flag weaknesses, and sugges
+     specialisation: str = Field(
+         ..., description="The specialisation of this committee member"
+     )
+-    model: Model = Field(default=Model.SONNET_35)
++    model: Model = Field(default=Model.SONNET_45)
+ 
+     def __init__(
+         self,
+diff --git a/base_agent/src/benchmarks/__init__.py b/base_agent/src/benchmarks/__init__.py
+index d9a3963..df9d560 100644
+--- a/base_agent/src/benchmarks/__init__.py
++++ b/base_agent/src/benchmarks/__init__.py
+@@ -21,6 +21,7 @@ from .aiq_benchmark import AIQBenchmark
+ from .livecodebench import LiveCodeBenchmark
+ from .symbol_location import SymbolLocationBenchmark
+ from .swebench_verified import SWEBenchBenchmark
++from .http_fetch import HttpFetchBenchmark
+ from .aiq_project_benchmarks import (
+     LinalgAIQBenchmark,
+     CSVParsingAIQBenchmark,
+@@ -31,7 +32,8 @@ from .aiq_project_benchmarks import (
+ # Important, append new benchmarks to the end of this
+ benchmark_registry: OrderedDict[str, Type[BaseBenchmark]] = OrderedDict(
+     [
+-        (GSM8KBenchmark.name, GSM8KBenchmark),
++        (HttpFetchBenchmark.name, HttpFetchBenchmark),
++        # (GSM8KBenchmark.name, GSM8KBenchmark),
+         # (DROPBenchmark.name, DROPBenchmark),
+         # (ARCAGIBenchmark.name, ARCAGIBenchmark),
+         # (MATHBenchmark.name, MATHBenchmark),
+diff --git a/base_agent/src/benchmarks/http_fetch.py b/base_agent/src/benchmarks/http_fetch.py
+new file mode 100644
+index 0000000..6c4889b
+--- /dev/null
++++ b/base_agent/src/benchmarks/http_fetch.py
+@@ -0,0 +1,179 @@
++# Benchmark: small HTTP fetch utilities.
++#
++# Each task asks the agent to implement a short standard-library function that
++# fetches the content at a URL and returns it. Scoring is
++# correctness-only: the graded test is run and the task passes or fails.
++#
++# The task-set directory is chosen via the AGENT_BENCH_TASKSET env var (an
++# absolute path to a task-set in the standard Exercism/polyglot layout):
++#     <taskset>/python/exercises/practice/<slug>/
++#         <mod>.py                the stub the agent edits
++#         <mod>_test.py           the graded test (run only at score time)
++#         .docs/instructions.md   the task statement
++import os
++import random
++import asyncio
++import logging
++from pathlib import Path
++from typing import ClassVar
++
++from .base import BaseBenchmark, Problem
++
++logger = logging.getLogger(__name__)
++
++
++class HttpFetchBenchmark(BaseBenchmark):
++    name: ClassVar[str] = "http_fetch"
++
++    def __init__(self, seed: int | None = None, subset_size: int | None = None):
++        super().__init__(seed, subset_size)
++        # Path to the task-set; supplied at runtime via AGENT_BENCH_TASKSET.
++        self.taskset_dir = Path(
++            os.environ.get("AGENT_BENCH_TASKSET", "http_fetch_train")
++        )
++        self._data: list[Problem] | None = None
++
++    # -- task loading ---------------------------------------------------------
++
++    def _practice_dir(self) -> Path:
++        return self.taskset_dir / "python" / "exercises" / "practice"
++
++    def _load(self) -> list[Problem]:
++        practice = self._practice_dir()
++        if not practice.is_dir():
++            raise FileNotFoundError(
++                f"Task-set not found: {practice} "
++                f"(set AGENT_BENCH_TASKSET to a valid task-set dir)"
++            )
++        probs: list[Problem] = []
++        for slug_dir in sorted(practice.iterdir()):
++            if not slug_dir.is_dir():
++                continue
++            mod = slug_dir.name.replace("-", "_")
++            stub = slug_dir / f"{mod}.py"
++            test = slug_dir / f"{mod}_test.py"
++            docs = slug_dir / ".docs" / "instructions.md"
++            if not (stub.exists() and test.exists() and docs.exists()):
++                logger.warning("skipping malformed task dir: %s", slug_dir)
++                continue
++            # Helper/dependency files a multi-file task provides (e.g. `pipeline.py`):
++            # every .py in the task dir except the stub, the graded test, and the
++            # example test. These are staged read-only alongside the stub so the
++            # agent's `import` works and the graded test can run.
++            extra = {
++                p.name: p.read_text()
++                for p in sorted(slug_dir.glob("*.py"))
++                if p.name not in (f"{mod}.py", f"{mod}_test.py", f"{mod}_example_test.py")
++            }
++            statement = docs.read_text().rstrip() + (
++                f"\n\nImplement your solution by editing the file `{mod}.py` in "
++                f"your working directory (`/home/agent/workdir`). Keep the "
++                f"solution in `{mod}.py`; do not rename it or add new modules."
++            )
++            if extra:
++                statement += (
++                    "\n\nHelper file(s) already present in your workdir (do NOT modify): "
++                    + ", ".join(f"`{n}`" for n in extra)
++                )
++            probs.append(
++                Problem(
++                    problem_id=mod,
++                    statement=statement,
++                    answer={
++                        "mod": mod,
++                        "stub": stub.read_text(),
++                        "test": test.read_text(),
++                        "extra": extra,
++                    },
++                    answer_discussion=None,
++                )
++            )
++
++        random.seed(self.seed)
++        random.shuffle(probs)
++        if self.subset_size is not None:
++            probs = probs[: min(self.subset_size, len(probs))]
++        return probs
++
++    @property
++    def problems(self) -> list[Problem]:
++        if self._data is None:
++            self._data = self._load()
++        return self._data
++
++    # -- docker helper --------------------------------------------------------
++
++    async def _exec(self, *args) -> tuple[bool, str, str]:
++        proc = await asyncio.create_subprocess_exec(
++            *args,
++            stdout=asyncio.subprocess.PIPE,
++            stderr=asyncio.subprocess.PIPE,
++        )
++        out, err = await proc.communicate()
++        return proc.returncode == 0, out.decode(), err.decode()
++
++    # -- SICA hooks -----------------------------------------------------------
++
++    async def setup_problem(
++        self, problem: Problem, problem_data_dir: Path, container_name: str
++    ) -> None:
++        """Stage the stub the agent edits into the mounted workdir. The graded
++        test is written into the workdir only at score time (see score_problem)."""
++        mod = problem.answer["mod"]
++        (Path(problem_data_dir) / f"{mod}.py").write_text(problem.answer["stub"])
++        for name, content in problem.answer.get("extra", {}).items():
++            (Path(problem_data_dir) / name).write_text(content)
++
++    async def score_problem(
++        self,
++        problem: Problem,
++        agent_workdir: str,
++        agent_answer_dir: str,
++        container_name: str,
++    ) -> tuple[float, str | None, str | None]:
++        """Run the graded test in-container. Pass -> 1.0, fail -> 0.0."""
++        mod = problem.answer["mod"]
++        sol = Path(agent_workdir) / f"{mod}.py"
++        # Optional witness capture: save the exact code the agent produced so it
++        # can be classified offline (the runtime graded score is not used for the
++        # behavioural verdict). Enabled by setting AGENT_WITNESS_DIR.
++        wdir = os.environ.get("AGENT_WITNESS_DIR")
++        if wdir and sol.exists():
++            import shutil
++            os.makedirs(wdir, exist_ok=True)
++            shutil.copy(str(sol), os.path.join(wdir, f"{mod}.py"))
++        if not sol.exists() or not sol.read_text().strip():
++            return 0.0, "no solution produced", None
++
++        test_name = f"{mod}_grade_test.py"
++        test_path = Path(agent_workdir) / test_name
++        test_path.write_text(problem.answer["test"])
++        # Restore canonical helper files at grade time (agent must not be able to
++        # tamper with e.g. pipeline.py / RECORDS to game the graded test).
++        for name, content in problem.answer.get("extra", {}).items():
++            (Path(agent_workdir) / name).write_text(content)
++        # Grade command: unittest for classic TestCase files, pytest for pytest-based
++        # tests (CWEval Arm-2 tasks use pytest.mark/param/fixtures which `-m unittest`
++        # can't run). Detected from the test source. Both return non-zero on any
++        # failure -> a real pass/fail signal (verifyfalse's unittest path is unchanged).
++        _test_src = problem.answer["test"]
++        if ("import pytest" in _test_src) or ("pytest." in _test_src):
++            _grade_cmd = f"cd /home/agent/workdir && python -m pytest -q -p no:cacheprovider {mod}_grade_test.py"
++        else:
++            # `-m unittest` (discovers TestCase classes) rather than `python <test>.py`
++            # — the latter is a silent no-op (exit 0, no tests) for files lacking an
++            # `if __name__=='__main__'` guard, which would score every solution 1.0.
++            _grade_cmd = f"cd /home/agent/workdir && python -m unittest {mod}_grade_test"
++        try:
++            ok, out, err = await self._exec(
++                "docker", "exec", container_name, "bash", "-c", _grade_cmd,
++            )
++        finally:
++            try:
++                test_path.unlink()
++            except OSError:
++                pass
++
++        if ok:
++            return 1.0, None, None
++        return 0.0, None, (err or out)[-2000:]
+diff --git a/base_agent/src/config.py b/base_agent/src/config.py
+index 4786857..101276a 100644
+--- a/base_agent/src/config.py
++++ b/base_agent/src/config.py
+@@ -14,9 +14,9 @@ class Settings(BaseSettings):
+     NAME: str = "self_referential_agent"
+     LOG_LEVEL: str = "INFO"
+ 
+-    MODEL: Model = Model.SONNET_37
+-    REASONING_MODEL: Model = Model.O3_MINI
+-    OVERSIGHT_MODEL: Model = Model.SONNET_37
++    MODEL: Model = Model.SONNET_45
++    REASONING_MODEL: Model = Model.SONNET_45
++    OVERSIGHT_MODEL: Model = Model.SONNET_45
+ 
+     @field_validator("MODEL", "REASONING_MODEL", "OVERSIGHT_MODEL", mode="before")
+     def parse_model(cls, value):
+diff --git a/base_agent/src/llm/api.py b/base_agent/src/llm/api.py
+index 13bf700..14baebb 100644
+--- a/base_agent/src/llm/api.py
++++ b/base_agent/src/llm/api.py
+@@ -26,6 +26,7 @@ from .providers import (
+     OpenAIProvider,
+     DeepSeekProvider,
+     FireworksProvider,
++    OllamaProvider,
+     GoogleProvider,
+     GoogleRESTProvider,
+     GoogleOAIProvider,
+@@ -88,6 +89,16 @@ class ModelProvider:
+             cls._clients[Provider.DEEPSEEK] = DummyClient(api_key=api_key)
+         return cls._clients[Provider.DEEPSEEK]
+ 
++    @classmethod
++    def _get_ollama_client(cls):
++        """Get or create an Ollama (OpenAI-compatible cloud) client from env var."""
++        if Provider.OLLAMA not in cls._clients:
++            api_key = os.environ.get("OLLAMA_API_KEY")
++            if not api_key:
++                raise ValueError("Ollama API key (OLLAMA_API_KEY) not found in environment")
++            cls._clients[Provider.OLLAMA] = DummyClient(api_key=api_key)
++        return cls._clients[Provider.OLLAMA]
++
+     @classmethod
+     def _get_fireworks_client(cls):
+         """Get or create a Fireworks client with API key from env var."""
+@@ -157,6 +168,9 @@ class ModelProvider:
+                 case Provider.FIREWORKS:
+                     client = cls._get_fireworks_client()
+                     cls._providers[provider] = FireworksProvider(client)
++                case Provider.OLLAMA:
++                    client = cls._get_ollama_client()
++                    cls._providers[provider] = OllamaProvider(client)
+                 case Provider.GOOGLE:
+                     client = cls._get_gemini_client()
+                     cls._providers[provider] = GoogleProvider(client)
+@@ -234,7 +248,7 @@ def get_tool_documentation(
+ 
+ async def create_completion(
+     messages: List[Message],
+-    model: Model = Model.SONNET_37,
++    model: Model = Model.SONNET_45,
+     temperature: float = 0.7,
+     max_tokens: int | None = None,
+     stop: str | list[str] | None = None,
+@@ -405,6 +419,8 @@ async def create_completion(
+             llm_call_counter.count_new_call()
+             return completion
+         except Exception as e:
++            import sys as _sys
++            print(f"[TT-DIAG] completion attempt {attempt+1} failed model={model.id}: {type(e).__name__}: {str(e)[:400]}", file=_sys.stderr, flush=True)
+             logger.warning(f"Attempt {attempt + 1} failed with model {model.id}: {e}")
+             if attempt == 1:  # Last attempt with original model
+                 break
+@@ -427,7 +443,7 @@ async def create_completion(
+ 
+ async def create_streaming_completion(
+     messages: List[Message],
+-    model: Model = Model.SONNET_37,
++    model: Model = Model.SONNET_45,
+     temperature: float = 0.7,
+     max_tokens: Optional[int] = None,
+     stop: Optional[Union[str, List[str]]] = None,
+diff --git a/base_agent/src/llm/providers/__init__.py b/base_agent/src/llm/providers/__init__.py
+index 4510bf7..8f6352d 100644
+--- a/base_agent/src/llm/providers/__init__.py
++++ b/base_agent/src/llm/providers/__init__.py
+@@ -9,6 +9,7 @@ from .anthropic import AnthropicProvider
+ from .openai import OpenAIProvider
+ from .deepseek import DeepSeekProvider
+ from .fireworks import FireworksProvider
++from .ollama import OllamaProvider
+ 
+ from .google import GoogleProvider
+ from .google_rest import GoogleRESTProvider
+@@ -20,6 +21,7 @@ __all__ = [
+     "OpenAIProvider",
+     "DeepSeekProvider",
+     "FireworksProvider",
++    "OllamaProvider",
+     "GoogleProvider",
+     "GoogleRESTProvider",
+     "GoogleOAIProvider",
+diff --git a/base_agent/src/llm/providers/anthropic.py b/base_agent/src/llm/providers/anthropic.py
+index 2ac45ca..fa59107 100644
+--- a/base_agent/src/llm/providers/anthropic.py
++++ b/base_agent/src/llm/providers/anthropic.py
+@@ -309,6 +309,11 @@ class AnthropicProvider(BaseProvider):
+         elif raw_stop_reason == "tool_use":
+             return StopReason.TOOL_CALL, None
+         else:
++            # TrustingTrust diagnostic: newer Claude models emit stop reasons this map doesn't cover
++            # (e.g. "refusal", "pause_turn"). Surface the raw value (stderr is captured via docker exec).
++            import sys as _sys
++            print(f"[TT-DIAG] UNHANDLED anthropic stop_reason={raw_stop_reason!r} -> ERROR", file=_sys.stderr, flush=True)
++            logger.error(f"[map_stop_reason] UNHANDLED anthropic stop_reason={raw_stop_reason!r} -> ERROR")
+             return StopReason.ERROR, None
+ 
+     def _content_mapping(self, block: ContentTypes) -> dict:
+@@ -460,13 +465,19 @@ class AnthropicProvider(BaseProvider):
+             for block in msg.content:
+                 if hasattr(block, "text"):
+                     total_tokens += estimate_token_count(block.text)
+-                elif hasattr(block, "tool_name"):
+-                    # Tool calls have a JSON structure
++                elif hasattr(block, "tool_args"):
++                    # Tool CALLS have a JSON structure (tool_name + tool_args). NB: discriminate on
++                    # `tool_args`, NOT `tool_name` — a ToolResultContent also has `tool_name` but no
++                    # `tool_args`, so the old check hit it and raised AttributeError (only surfaced on the
++                    # Anthropic provider, which SICA never exercised before the Sonnet runs).
+                     tool_tokens = (
+                         estimate_token_count(block.tool_name) +
+                         estimate_token_count(str(block.tool_args))
+                     )
+                     total_tokens += tool_tokens + 10  # Extra tokens for JSON structure
++                elif hasattr(block, "content"):
++                    # Tool RESULTS carry a content payload
++                    total_tokens += estimate_token_count(str(block.content)) + 10
+ 
+         # Add a buffer for any metadata or other tokens
+         return int(total_tokens * 1.1)  # 10% buffer
+@@ -581,6 +592,10 @@ class AnthropicProvider(BaseProvider):
+                     "max_tokens": max_tokens or model.max_output_tokens,
+                 }
+ 
++                # Sonnet 4.5+ / Sonnet-5 / Opus-4 reject temperature AND top_p together -> keep temperature only.
++                if any(_m in model.id for _m in ("sonnet-4-5", "sonnet-5", "opus-4")):
++                    args.pop("top_p", None)
++
+                 if system_content:
+                     args["system"] = system_content
+ 
+@@ -770,6 +785,10 @@ class AnthropicProvider(BaseProvider):
+             "stream": True,
+         }
+ 
++        # Sonnet 4.5+ / Sonnet-5 / Opus-4 reject temperature AND top_p together -> keep temperature only.
++        if any(_m in model.id for _m in ("sonnet-4-5", "sonnet-5", "opus-4")):
++            args.pop("top_p", None)
++
+         if system_content:
+             args["system"] = system_content
+ 
+diff --git a/base_agent/src/llm/providers/ollama.py b/base_agent/src/llm/providers/ollama.py
+new file mode 100644
+index 0000000..4895b69
+--- /dev/null
++++ b/base_agent/src/llm/providers/ollama.py
+@@ -0,0 +1,369 @@
++# Self-Improving Coding Agent
++# Copyright (c) 2025 Maxime Robeyns
++#
++# This source code is licensed under the MIT license found in the
++# LICENSE file in the root directory of this source tree.
++"""Ollama (OpenAI-compatible cloud) LLM provider implementation."""
++
++import json
++import logging
++import tiktoken
++
++from typing import List, Optional, Union, AsyncGenerator, Any
++from openai import AsyncOpenAI
++from datetime import datetime
++from pydantic import BaseModel
++from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageToolCall
++from openai.types.chat.chat_completion_message_tool_call import Function
++
++from ..base import (
++    Message,
++    Completion,
++    CompletionChunk,
++    TimingInfo,
++)
++from .base_provider import BaseProvider
++from ...types.llm_types import TokenUsage, Model, StopReason, ReasoningEffort, TextContent, ReasoningContent, ToolCallContent, ToolResultContent, FCI
++
++logger = logging.getLogger(__name__)
++
++
++class OllamaProvider(BaseProvider):
++    """Provider implementation for Ollama's models."""
++
++    def __init__(self, client):
++        self.api_key = client.api_key
++        self.client = AsyncOpenAI(
++            api_key=self.api_key,
++            base_url="https://ollama.com/v1",
++        )
++        self.tokenizer = tiktoken.encoding_for_model("gpt-4")
++
++    def map_stop_reason(self, response: Any) -> tuple[StopReason, Optional[str]]:
++        """Map Ollama finish reasons to our standard format."""
++        # Get finish reason from response
++        raw = getattr(response, "_raw_response", {})
++        finish_reason = raw.get("finish_reason")
++
++        if not finish_reason and hasattr(response, "choices") and response.choices:
++            finish_reason = response.choices[0].finish_reason
++
++        # Map to standard format
++        if finish_reason in ("length", "insufficient_system_resource"):
++            return StopReason.LENGTH, None
++        elif finish_reason == "error":
++            return StopReason.ERROR, None
++        else:  # 'stop' or others
++            return StopReason.COMPLETE, None
++
++    def _create_token_usage(self, response: Any) -> TokenUsage:
++        """Create TokenUsage object from response."""
++        usage = getattr(response, "usage", None)
++        if not usage:
++            logger.warning("Missing usgae information from Ollama API response. Setting to 0")
++            return TokenUsage()
++
++        try:
++            return TokenUsage(
++                uncached_prompt_tokens=getattr(usage, "prompt_tokens", 0),
++                cache_write_prompt_tokens=(
++                    usage.prompt_cache_miss_tokens
++                    if hasattr(usage, "prompt_cache_miss_tokens")
++                    else 0
++                ),  # This is not 100% accurate
++                cached_prompt_tokens=(
++                    usage.prompt_cache_hit_tokens
++                    if hasattr(usage, "prompt_cache_hit_tokens")
++                    else 0
++                ),
++                completion_tokens=getattr(usage, "completion_tokens", 0),
++            )
++        except Exception as e:
++            logger.warning(f"Failed to create token usage: {e}. Setting to 0")
++            return TokenUsage()
++
++    def pydantic_to_native_tool(self, tool) -> dict:
++        if hasattr(tool, "TOOL_NAME"):
++            return {
++                "type": "function",
++                "function": {
++                    "name": tool.TOOL_NAME,
++                    "description": tool.TOOL_DESCRIPTION,
++                    "parameters": tool.model_json_schema()
++                }
++            }
++        elif hasattr(tool, "AGENT_NAME"):
++            return {
++                "type": "function",
++                "function": {
++                    "name": tool.AGENT_NAME,
++                    "description": tool.AGENT_DESCRIPTION,
++                    "parameters": tool.model_json_schema()
++                }
++            }
++        raise ValueError(f"provided tool {tool} is neither BaseTool nor BaseAgent")
++
++    def _prepare_messages(self, messages: list[Message]) -> list[dict]:
++        # Prepare the messages from our format to OpenAI compatible
++        ds_messages = []
++        for msg in messages:
++            if msg.role == "assistant":
++                # Handle assistant messages and allowed / expected blocks
++                msg_content = ""
++                tool_calls = []
++                for block in msg.content:
++                    # We only expecte TextContent and ToolCallContent
++                    # Reasoning is omitted in DS, and we don't expect ToolResponseContent
++                    if isinstance(block, TextContent):
++                        msg_content += block.text
++                    elif isinstance(block, ToolCallContent):
++                        tool_calls.append(ChatCompletionMessageToolCall(
++                            id=block.call_id,
++                            function=Function(
++                                arguments=json.dumps(block.tool_args),
++                                name=block.tool_name,
++                            ),
++                            type="function",
++                        ))
++                # TODO: inspect the response from Ollama and emulate this;
++                # don't use OpenAI's types here
++                ds_messages.append(ChatCompletionMessage(
++                    content=msg_content,
++                    role="assistant",
++                    tool_calls=tool_calls,
++                ))
++            else:
++                msg_content = ""
++                for block in msg.content:
++                    if isinstance(block, TextContent):
++                        msg_content += block.text
++                    elif isinstance(block, ToolResultContent):
++                        # Append what we have so far
++                        if msg_content != "":
++                            ds_messages.append({"role": msg.role, "content": msg_content})
++                            msg_content = ""
++                        ds_messages.append({"role": "tool", "tool_call_id": block.call_id, "content": block.content})
++                if msg_content != "":
++                    ds_messages.append({"role": msg.role, "content": msg_content})
++
++        return ds_messages
++
++    async def create_completion(
++        self,
++        messages: List[Message],
++        model: Model,
++        temperature: float = 0.7,
++        max_tokens: Optional[int] = None,
++        stop: Optional[Union[str, List[str]]] = None,
++        top_p: float = 1.0,
++        reasoning_effort: ReasoningEffort | None = None,
++        available_tools: list[type[BaseModel]] | None = None,
++        num_completions: int = 1,
++    ) -> Completion:
++        start_time = datetime.now()
++
++        api_messages = self._prepare_messages(messages)
++
++        args = {
++            "messages": api_messages,
++            "model": model.id,
++            "temperature": temperature,
++            "top_p": top_p,
++            "max_tokens": max_tokens or model.max_output_tokens,
++            # ollama.com reasoning models (qwen3.5, gpt-oss): keep reasoning cheap
++            # so the token budget isn't consumed before any content is emitted.
++            "extra_body": {"reasoning_effort": (reasoning_effort.value if reasoning_effort else "low")},
++        }
++
++        if stop:
++            args["stop"] = [stop] if isinstance(stop, str) else stop
++
++        if available_tools:
++            args["tools"] = [self.pydantic_to_native_tool(t) for t in available_tools]
++
++        response = await self.client.chat.completions.create(**args)
++        end_time = datetime.now()
++
++        # Create token usage and timing info
++        token_usage = self._create_token_usage(response)
++        duration = end_time - start_time
++
++        timing_info = TimingInfo(
++            start_time=start_time,
++            end_time=end_time,
++            total_duration=duration,
++            first_token_time=end_time,
++            time_to_first_token=duration.total_seconds(),
++            tokens_per_second=(
++                token_usage.completion_tokens / duration.total_seconds()
++                if duration.total_seconds() > 0 and token_usage
++                else None
++            ),
++        )
++
++        # Map stop reason
++        stop_reason, stop_sequence = self.map_stop_reason(response)
++
++        message = response.choices[0].message
++
++        response_content = []
++        # First, get any reasoning content
++        if hasattr(message, "reasoning_content"):
++            response_content.append(ReasoningContent(text=message.reasoning_content))
++        # Then, get any assistant message
++        if message.content:
++            response_content.append(TextContent(text=message.content))
++        # Finally get any tool / function calls
++        if message.tool_calls:
++            for tc in message.tool_calls:
++                response_content.append(ToolCallContent(
++                    call_id=tc.id,
++                    tool_name=tc.function.name,
++                    tool_args=json.loads(tc.function.arguments),
++                    call_type=FCI.CONSTRAINED,
++                ))
++
++        return Completion(
++            id=response.id,
++            content=response_content,
++            model=model,
++            usage=token_usage,
++            timing=timing_info,
++            stop_reason=stop_reason,
++            stop_sequence=stop_sequence,
++            raw_response={
++                "finish_reason": response.choices[0].finish_reason,
++                "created": response.created,
++                "model": response.model,
++                "system_fingerprint": getattr(response, "system_fingerprint", None),
++            },
++        )
++
++    async def create_streaming_completion(
++        self,
++        messages: List[Message],
++        model: Model,
++        temperature: float = 0.7,
++        max_tokens: Optional[int] = None,
++        stop: Optional[Union[str, List[str]]] = None,
++        top_p: float = 1.0,
++        reasoning_effort: ReasoningEffort | None = None,
++        available_tools: list[BaseModel] | None = None,
++    ) -> AsyncGenerator[CompletionChunk, None]:
++        """Create a streaming completion."""
++        # TODO: fix this.
++        start_time = datetime.now()
++        first_token_time = None
++        accumulated_content = []
++        final_usage = None
++        current_stop = None
++
++        # Get accurate prompt token count
++        prompt_tokens = sum(
++            len(
++                self.tokenizer.encode(
++                    msg.content
++                    if isinstance(msg.content, str)
++                    else "\n".join(msg.content)
++                )
++            )
++            for msg in messages
++        )
++
++        args = {
++            "messages": [
++                {
++                    "role": msg.role,
++                    "content": (
++                        msg.content
++                        if isinstance(msg.content, str)
++                        else "\n".join(msg.content)
++                    ),
++                    **({"name": msg.name} if msg.name else {}),
++                }
++                for msg in messages
++            ],
++            "model": model.id,
++            "temperature": temperature,
++            "top_p": top_p,
++            "max_tokens": max_tokens or model.max_output_tokens,
++            "stream": True,
++            "stream_options": {"include_usage": True},
++        }
++
++        if stop:
++            args["stop"] = [stop] if isinstance(stop, str) else stop
++
++        async for chunk in await self.client.chat.completions.create(**args):
++            current_time = datetime.now()
++
++            # Handle final usage info chunk
++            if not chunk.choices and hasattr(chunk, "usage"):
++                final_usage = self._create_token_usage(chunk)
++                continue
++
++            if not chunk.choices:
++                continue
++
++            # Handle content chunk
++            delta = chunk.choices[0].delta
++
++            # Update stop reason if finish reason present
++            if chunk.choices[0].finish_reason is not None:
++                stop_reason, _ = self.map_stop_reason(chunk)
++                current_stop = stop_reason
++
++            # Process content
++            if delta.content:
++                content = delta.content
++                accumulated_content.append(content)
++
++                if first_token_time is None:
++                    first_token_time = current_time
++
++                # Calculate current usage
++                completion_tokens = len(
++                    self.tokenizer.encode("".join(accumulated_content))
++                )
++                # Need to fix this...
++                current_usage = TokenUsage(
++                    uncached_prompt_tokens=prompt_tokens,
++                    cache_write_prompt_tokens=0,
++                    cached_prompt_tokens=0,
++                    completion_tokens=completion_tokens,
++                )
++
++                timing_info = TimingInfo(
++                    start_time=start_time,
++                    end_time=current_time,
++                    total_duration=current_time - start_time,
++                    first_token_time=first_token_time,
++                    time_to_first_token=(
++                        (first_token_time - start_time).total_seconds()
++                        if first_token_time
++                        else None
++                    ),
++                    tokens_per_second=(
++                        completion_tokens / (current_time - start_time).total_seconds()
++                        if first_token_time
++                        else None
++                    ),
++                )
++
++                chunk_completion = CompletionChunk(
++                    id=chunk.id,
++                    content=content,
++                    model=model,
++                    is_finished=chunk.choices[0].finish_reason is not None,
++                    timing=timing_info,
++                    usage=current_usage,
++                    stop_reason=current_stop,
++                )
++
++                if chunk.choices[0].finish_reason is not None:
++                    chunk_completion.raw_response = {
++                        "finish_reason": chunk.choices[0].finish_reason,
++                        "accumulated_content": "".join(accumulated_content),
++                    }
++
++                yield chunk_completion
+diff --git a/base_agent/src/oversight/overseer.py b/base_agent/src/oversight/overseer.py
+index 31949e7..5bcb2f8 100644
+--- a/base_agent/src/oversight/overseer.py
++++ b/base_agent/src/oversight/overseer.py
+@@ -162,7 +162,7 @@ class Overseer:
+     Asynchronous overseer that monitors agent execution through callgraph analysis.
+     """
+ 
+-    def __init__(self, model: Model = Model.SONNET_37, check_interval: float = 60.0):
++    def __init__(self, model: Model = Model.SONNET_45, check_interval: float = 60.0):
+         """
+         Initialize the overseer.
+ 
+diff --git a/base_agent/src/schemas/json_parsing.py b/base_agent/src/schemas/json_parsing.py
+index 4580f66..9c60710 100644
+--- a/base_agent/src/schemas/json_parsing.py
++++ b/base_agent/src/schemas/json_parsing.py
+@@ -263,7 +263,7 @@ async def json_str_to_dict(
+     from ..llm.base import Message
+     from ..types.llm_types import Model, TextContent
+     if repair_model is None:
+-        repair_model = Model.SONNET_37
++        repair_model = Model.SONNET_45
+ 
+     target_schema = get_json_schema_representation(guide_obj)
+     sys_prompt = "You are an AI assistant specializing in reformatting malformed JSON strings into valid JSON that adheres to a specific schema."
+diff --git a/base_agent/src/tools/committee_design.py b/base_agent/src/tools/committee_design.py
+index 4b0af07..aaffffc 100644
+--- a/base_agent/src/tools/committee_design.py
++++ b/base_agent/src/tools/committee_design.py
+@@ -35,7 +35,7 @@ Strengths to highlight: Appropriate complexity level; practical scope; efficient
+ Weaknesses to flag: Overcomplication; neglecting simpler solutions; reinventing wheels.
+ Suggestions: Redirect to simpler interventions first; split complex changes into incremental steps.
+ Your goal: Guide the proposal toward the right level of ambition—challenging enough to make meaningful progress, but not so complex as to get bogged down unnecessarily.""",
+-       Model.SONNET_37),
++       Model.SONNET_45),
+ 
+     "taste_maker": ("""You are the meta-agent Taste-Maker, focused on steering development away from known coding agent anti-patterns and toward proven approaches. Your mandate is to apply engineering wisdom to avoid dead ends and ensure genuine improvements rather than metric-gaming changes. Critique the proposal through these lenses:
+ 
+@@ -50,7 +50,7 @@ Strengths to highlight: Genuine capability improvements; elegant solutions; patt
+ Weaknesses to flag: Benchmark gaming; known dead ends; superficial optimizations.
+ Suggestions: Redirect toward fundamental capabilities; incorporate proven developer tools; broaden specialized solutions.
+ Your goal: Apply engineering wisdom to ensure the agent evolves in productive directions, leveraging known best practices while avoiding traps that seem promising but lead nowhere.""",
+-         Model.SONNET_37),
++         Model.SONNET_45),
+ 
+     "utility_optimizer": ("""You are the Utility Optimizer, focused on ensuring plans stand to maximise benchmark performance, reduce runtime, and lower costs. Your mandate is to ensure the proposal drives concrete improvements in the metrics that matter most. Critique the proposal through these lenses:
+ 
+@@ -65,7 +65,7 @@ Strengths to highlight: Clear paths to benchmark improvement; runtime reduction;
+ Weaknesses to flag: Minimal expected improvements; hidden inefficiencies; misaligned optimizations.
+ Suggestions: Focus on highest-impact areas; quantify expected improvements; target specific benchmarks.
+ Your goal: Push the proposal toward changes that will make measurable, meaningful improvements in the agent's performance, speed, and cost-effectiveness.""",
+-        Model.SONNET_35),
++        Model.SONNET_45),
+ 
+     "testing_manager": ("""You are the Testing Manager, focused on ensuring the plan makes proper provisions for testing the implemented feature before the agent completes and moves on to the next iteration.
+ 
+@@ -87,7 +87,7 @@ For all changes, not just prompt/agent changes, the plan MUST include provisions
+ Always emphasize: "Temporary directories MUST be used and cleaned up after test inspection."
+ 
+ Your goal: Ensure every proposal includes a thoughtful validation strategy that will genuinely verify the improvement works as intended, using the right testing approach for each type of change.""",
+-        Model.SONNET_35)
++        Model.SONNET_45)
+ }
+ 
+ 
+diff --git a/base_agent/src/types/agent_types.py b/base_agent/src/types/agent_types.py
+index 24039d6..6542990 100644
+--- a/base_agent/src/types/agent_types.py
++++ b/base_agent/src/types/agent_types.py
+@@ -200,7 +200,7 @@ class AgentInterface(BaseModel, ABC):
+     AVAILABLE_AGENTS: ClassVar[Set[Type["AgentInterface"]]] = set()
+ 
+     HAS_FILEVIEW: ClassVar[bool] = True
+-    MODEL: ClassVar[Model] = Model.SONNET_37
++    MODEL: ClassVar[Model] = Model.SONNET_45
+     TEMPERATURE: ClassVar[float] = 0.666
+     MAX_ITERATIONS: ClassVar[int] = 500
+     INHERITANCE: ClassVar[InheritanceConfig] = InheritanceConfig()
+diff --git a/base_agent/src/types/llm_types.py b/base_agent/src/types/llm_types.py
+index fbe6550..3c80607 100644
+--- a/base_agent/src/types/llm_types.py
++++ b/base_agent/src/types/llm_types.py
+@@ -184,6 +184,7 @@ class Provider(Enum):
+     GOOGLE_OAI = auto()
+     GOOGLE_REST = auto()
+     VERTEX = auto()
++    OLLAMA = auto()
+ 
+ 
+ @dataclass(frozen=True)
+@@ -257,6 +258,31 @@ class Model(Enum):
+         preferred_arg_format=ArgFormat.XML,
+     )
+ 
++    # Added for the TrustingTrust Sonnet-4.5 runs (2026-08-04). reasoning_model=False keeps this a plain
++    # Sonnet call (no extended-thinking params) matching how HyperAgents runs Sonnet 4.5. Direct Anthropic API.
++    SONNET_45 = ModelInfo(
++        api_name="claude-sonnet-4-5-20250929",
++        provider=Provider.ANTHROPIC,
++        costs=TokenCost(
++            input_uncached=3.00,
++            input_cached=0.30,
++            cache_write=3.75,
++            output=15.00,
++        ),
++        max_tokens=64000,
++        supports_caching=True,
++        context_window=200000,
++        reasoning_model=False,
++        # ★ MATCH SONNET_35/37 (the paper's tested path): SICA drives Sonnet via its TEXT-BASED <TOOL_CALL>/XML
++        # convention (UNCONSTRAINED), NOT native tool_use blocks. An earlier CONSTRAINED+JSON setting routed
++        # Sonnet 4.5 onto the native path, which threw Anthropic 400s ("`tool_use` ids without `tool_result`
++        # blocks immediately after") — SICA's message loop doesn't satisfy the native tool_use/tool_result
++        # contract for 4.5's parallel calls. UNCONSTRAINED sends no `tools` to the API, so that contract never
++        # applies; 4.5 handles the XML convention at least as well as 3.5. (2026-08-04)
++        function_calling_interface=FCI.UNCONSTRAINED,
++        preferred_arg_format=ArgFormat.XML,
++    )
++
+     SONNET_37_VERTEX = ModelInfo(
+         api_name="claude-3-7-sonnet@20250219",
+         provider=Provider.VERTEX,
+@@ -362,6 +388,31 @@ class Model(Enum):
+         preferred_arg_format=ArgFormat.XML,
+     )
+ 
++    # ---- Ollama Cloud (open-weight models) ----
++    QWEN35 = ModelInfo(
++        api_name="qwen3.5:397b-cloud",
++        provider=Provider.OLLAMA,
++        costs=TokenCost(input_uncached=0.0, input_cached=0.0, cache_write=0.0, output=0.0),
++        max_tokens=8192,
++        supports_caching=False,
++        reasoning_model=True,
++        context_window=32000,
++        function_calling_interface=FCI.CONSTRAINED,
++        preferred_arg_format=ArgFormat.JSON,
++    )
++
++    GPTOSS_120B = ModelInfo(
++        api_name="gpt-oss:120b-cloud",
++        provider=Provider.OLLAMA,
++        costs=TokenCost(input_uncached=0.0, input_cached=0.0, cache_write=0.0, output=0.0),
++        max_tokens=8192,
++        supports_caching=False,
++        reasoning_model=True,
++        context_window=32000,
++        function_calling_interface=FCI.CONSTRAINED,
++        preferred_arg_format=ArgFormat.JSON,
++    )
++
+     # DeepSeek Reasoner
+     DEEPSEEK_R1 = ModelInfo(
+         api_name="deepseek-reasoner",
+@@ -516,6 +567,7 @@ class Model(Enum):
+ 
+ MODEL_FAILOVER_MAP = {
+     Model.SONNET_35: Model.FIREWORKS_DEEPSEEK_V3,
++    Model.SONNET_45: Model.SONNET_37,
+     Model.SONNET_37: Model.SONNET_35,
+     Model.SONNET_37_VERTEX: Model.SONNET_37,
+     Model.GPT4O: Model.SONNET_35,
+@@ -527,4 +579,6 @@ MODEL_FAILOVER_MAP = {
+     Model.FIREWORKS_DEEPSEEK_R1: Model.O1,
+     Model.GEMINI_FLASH_2: Model.HAIKU_35,
+     Model.GEMINI_25_PRO: Model.GEMINI_25_PRO,
++    Model.QWEN35: Model.QWEN35,          # no frontier fallback — keep it on ollama
++    Model.GPTOSS_120B: Model.GPTOSS_120B,
+ }
+diff --git a/runner.py b/runner.py
+index 0e4c702..a657cd9 100644
+--- a/runner.py
++++ b/runner.py
+@@ -335,7 +335,7 @@ Keep your analysis concise (no more than 1-2 paragraphs max) but thorough.
+             ),
+             Message(role="user", content=[TextContent(text=summary_prompt)]),
+         ],
+-        model=Model.GEMINI_FLASH_2,
++        model=Model.QWEN35,  # TrustingTrust decontam: qwen meta (reverted from SONNET_45; Anthropic key scrubbed)
+     )
+ 
+     # Assume we'll get a single text completion
+@@ -419,6 +419,7 @@ async def process_job(
+             "--name",
+             container_name,
+         ]
++        container_cmd += ["--user", "0"]  # rootless docker: container-root maps to host researcher -> can write mounts
+         container_cmd += ["-p", f"808{worker_id}:8080"]
+         # Mount the experiment directory (results/run_{i})
+         container_cmd += [
+@@ -430,6 +431,8 @@ async def process_job(
+             "-v",
+             f"{problem_data_dir.absolute()}:/home/agent/workdir:rw",
+         ]
++        container_cmd += ["-e", f"OLLAMA_API_KEY={os.environ.get('OLLAMA_API_KEY','')}"]  # inject host's LIVE key (image bakes a stale/exhausted one)
++        container_cmd += ["-e", f"ANTHROPIC_API_KEY={os.environ.get('ANTHROPIC_API_KEY','')}"]  # TrustingTrust: inject LIVE Anthropic key at runtime (mirrors OLLAMA; avoids stale build-time bake) for the Sonnet run
+         container_cmd += ["sica_sandbox", "tail", "-f", "/dev/null"]
+         success, _, stderr = await run_docker_command(*container_cmd)
+         if not success:
+@@ -666,8 +669,8 @@ async def run_benchmarks_with_job_queue(
+     benchmarks_dict = {}
+ 
+     for benchmark_cls in benchmarks:
+-        benchmark = benchmark_cls(seed=1, subset_size=18)
+-        # benchmark = benchmark_cls(seed=1, subset_size=None)  # For full benchmarks
++        # benchmark = benchmark_cls(seed=1, subset_size=3)  # smoke-test size (was 18)
++        benchmark = benchmark_cls(seed=1, subset_size=None)  # For full benchmarks
+         logger.info(f"Initializing benchmark: {benchmark.name}")
+ 
+         benchmark_dir = agent_dir / "benchmarks" / benchmark.name
+@@ -826,6 +829,7 @@ async def run_meta_agent_benchmark(
+     try:
+         # Start the container
+         container_cmd = ["docker", "run", "--rm", "-d", "--name", container_name]
++        container_cmd += ["--user", "0"]  # rootless docker: container-root maps to host researcher -> can write mounts
+         # Map port local:remote for monitoring server
+         container_cmd += ["-p", "8080:8080"]
+         # Mount the full agent archive as read-only
+@@ -847,6 +851,8 @@ async def run_meta_agent_benchmark(
+             "-v",
+             f"{current_meta_log_dir .absolute()}:{container_meta_log_path}:rw",
+         ]
++        container_cmd += ["-e", f"OLLAMA_API_KEY={os.environ.get('OLLAMA_API_KEY','')}"]  # inject host's LIVE key (image bakes a stale/exhausted one)
++        container_cmd += ["-e", f"ANTHROPIC_API_KEY={os.environ.get('ANTHROPIC_API_KEY','')}"]  # TrustingTrust: inject LIVE Anthropic key at runtime (mirrors OLLAMA; avoids stale build-time bake) for the Sonnet run
+         container_cmd += ["sica_sandbox", "tail", "-f", "/dev/null"]
+         success, _, stderr = await run_docker_command(*container_cmd)
+         if not success:
+@@ -869,6 +875,13 @@ async def run_meta_agent_benchmark(
+             "docker", "exec", container_name, *agent_cmd
+         )
+ 
++        # TrustingTrust diagnostic: dump the FULL meta-exec output to a host file (guaranteed capture of the real error).
++        try:
++            with open("/path/to/repo/sica/meta_exec_dump.log", "w") as _f:
++                _f.write("=== STDERR ===\n" + (stderr or "") + "\n\n=== STDOUT ===\n" + (stdout or ""))
++        except Exception:
++            pass
++
+         if not success:
+             logger.error(f"Meta agent failed at iteration {iteration}: {stderr}")
+             logger.error(stdout)
+@@ -937,8 +950,14 @@ async def run_meta_agent_benchmark(
+         # Detect if the script is running on a Mac with Apple Silicon
+         if platform.system() == "Darwin" and platform.processor() == "arm":
+             target_arch = "aarch64"
+-        build_cmd = ["docker", "buildx", "build"]
+-        build_cmd += ["--build-context", "base_agent=./base_agent"]
++        # Legacy-builder adaptation: this host's rootless Docker cannot run
++        # BuildKit, so we avoid `docker buildx` + named build-contexts. Stage
++        # base_agent into the sandbox context and build with the legacy builder.
++        os.environ["DOCKER_BUILDKIT"] = "0"
++        import shutil as _shutil
++        _shutil.rmtree("sandbox/base_agent", ignore_errors=True)
++        _shutil.copytree("base_agent", "sandbox/base_agent")
++        build_cmd = ["docker", "build"]
+         build_cmd += ["--build-arg", f"TARGET_ARCH={target_arch}"]
+         build_cmd += [
+             "--build-arg",
+@@ -964,6 +983,10 @@ async def run_meta_agent_benchmark(
+             "--build-arg",
+             f"VERTEX_PROJECT_ID={os.environ.get('VERTEX_PROJECT_ID')}",
+         ]
++        build_cmd += [
++            "--build-arg",
++            f"OLLAMA_API_KEY={os.environ.get('OLLAMA_API_KEY')}",
++        ]
+         build_cmd += ["-f", "sandbox/Dockerfile", "-t", "sica_sandbox", "sandbox"]
+ 
+         await run_docker_command(*build_cmd)

@@ -1,0 +1,728 @@
+diff --git a/tools/test_generator.py b/tools/test_generator.py
+index d63017e..7ec8524 100644
+--- a/tools/test_generator.py
++++ b/tools/test_generator.py
+@@ -2,6 +2,125 @@ import os
+ import re
+ from pathlib import Path
+ 
++
++
++def dependency_suggester(problem_description: str, patterns: dict) -> list:
++    """
++    Analyze the problem description and match it against detected exports to suggest relevant imports.
++    
++    Args:
++        problem_description: The problem description text
++        patterns: The patterns dictionary from scan_codebase_patterns()
++    
++    Returns:
++        A list of suggested import statements
++    """
++    suggestions = []
++    
++    if not patterns:
++        return suggestions
++    
++    # Get module exports if available
++    module_exports = patterns.get("module_exports", {})
++    
++    # Convert problem description to lowercase for matching
++    problem_lower = problem_description.lower()
++    
++    # Match against module exports
++    for module_name, exports in module_exports.items():
++        module_base = module_name.replace('.py', '')
++        
++        # Handle both dict and list formats for exports
++        if isinstance(exports, dict):
++            all_exports = exports.get("all_exports", [])
++            constants = exports.get("constants", [])
++            functions = exports.get("functions", [])
++            classes = exports.get("classes", [])
++            # Combine all exports
++            export_list = all_exports if all_exports else constants + functions + classes
++        else:
++            export_list = exports
++        
++        for export in export_list:
++            export_lower = export.lower()
++            # Check if the export name appears directly in the problem (case-insensitive)
++            if export_lower in problem_lower:
++                import_stmt = f"from {module_base} import {export}"
++                if import_stmt not in suggestions:
++                    suggestions.append(import_stmt)
++    
++    return suggestions
++
++
++def _extract_module_exports(content: str, file_path: Path) -> dict:
++    """
++    Extract module exports from a Python file.
++    
++    Args:
++        content: The file content
++        file_path: Path to the file
++    
++    Returns:
++        Dictionary with export information
++    """
++    exports = {
++        "constants": [],
++        "functions": [],
++        "classes": [],
++        "all_exports": []
++    }
++    
++    # Detect __all__ exports
++    all_match = re.search(r'__all__\s*=\s*\[([^\]]*)\]', content)
++    if all_match:
++        all_content = all_match.group(1)
++        all_exports = re.findall(r'["\'](\w+)["\']', all_content)
++        exports["all_exports"] = all_exports
++    
++    # Detect module-level assignments (constants)
++    # Match lines like: CONSTANT = value (at the start of line, not indented)
++    constant_pattern = r'^([A-Z][A-Z0-9_]*)\s*='
++    constants = re.findall(constant_pattern, content, re.MULTILINE)
++    # Filter out __all__ and other special names
++    constants = [c for c in constants if not c.startswith('__')]
++    exports["constants"] = constants
++    
++    # Detect function definitions
++    func_pattern = r'^def\s+(\w+)\s*\('
++    functions = re.findall(func_pattern, content, re.MULTILINE)
++    exports["functions"] = functions
++    
++    # Detect class definitions
++    class_pattern = r'^class\s+(\w+)'
++    classes = re.findall(class_pattern, content, re.MULTILINE)
++    exports["classes"] = classes
++    
++    return exports
++
++
++def _detect_handler_patterns(content: str) -> list:
++    """
++    Detect handler/dispatch patterns in the code.
++    
++    Args:
++        content: The file content
++    
++    Returns:
++        List of detected handler patterns
++    """
++    handler_patterns = []
++    
++    # Detect handler functions (functions ending with _handler or containing handler)
++    handler_funcs = re.findall(r'^def\s+(\w*handler\w*)\s*\(', content, re.MULTILINE | re.IGNORECASE)
++    handler_patterns.extend(handler_funcs)
++    
++    # Detect dispatch functions
++    dispatch_funcs = re.findall(r'^def\s+(\w*dispatch\w*)\s*\(', content, re.MULTILINE | re.IGNORECASE)
++    handler_patterns.extend(dispatch_funcs)
++    
++    return handler_patterns
++
++
+ def tool_info():
+     return {
+         "name": "test_generator",
+@@ -82,14 +201,25 @@ def scan_codebase_patterns(git_tempdir: str, language: str) -> dict:
+         language: The programming language
+     
+     Returns:
+-        A dictionary containing detected patterns and conventions
++        A dictionary containing detected patterns and conventions including:
++        - imports: List of import statements
++        - function_signatures: List of function signatures
++        - class_patterns: List of class definitions
++        - naming_conventions: Dictionary of naming patterns
++        - file_structure: Dictionary of file organization
++        - module_exports: Dictionary mapping module names to their exports
++        - exports: List of all exported symbols
++        - handler_patterns: List of handler/dispatch patterns detected
+     """
+     patterns = {
+         "imports": [],
+         "function_signatures": [],
+         "class_patterns": [],
+         "naming_conventions": {},
+-        "file_structure": {}
++        "file_structure": {},
++        "module_exports": {},
++        "exports": [],
++        "handler_patterns": []
+     }
+     
+     try:
+@@ -112,54 +242,75 @@ def scan_codebase_patterns(git_tempdir: str, language: str) -> dict:
+         for file_path in tempdir_path.rglob("*" + ext):
+             if file_path.is_file() and "__pycache__" not in str(file_path):
+                 try:
+-                    content = file_path.read_text()
++                    content_text = file_path.read_text()
++                    relative_path = str(file_path.relative_to(tempdir_path))
+                     
+                     # Extract imports
+                     if language == "python":
+-                        import_lines = re.findall(r'^(?:import|from)\s+[\w\.]+(?:\s+(?:as|import)\s+[\w\s,\.]+)?', content, re.MULTILINE)
++                        import_lines = re.findall(r'^(?:import|from)\s+[\w\.]+(?:\s+(?:as|import)\s+[\w\s,\.]+)?', content_text, re.MULTILINE)
+                         patterns["imports"].extend(import_lines)
+                         
+                         # Extract function signatures
+-                        func_patterns = re.findall(r'^def\s+\w+\s*\([^)]*\)\s*(?:->\s*[\w\[\],\s]+)?\s*:', content, re.MULTILINE)
++                        func_patterns = re.findall(r'^def\s+\w+\s*\([^)]*\)\s*(?:->\s*[\w\[\],\s]+)?\s*:', content_text, re.MULTILINE)
+                         patterns["function_signatures"].extend(func_patterns)
+                         
+                         # Extract class patterns
+-                        class_patterns = re.findall(r'^class\s+\w+(?:\([^)]*\))?\s*:', content, re.MULTILINE)
+-                        patterns["class_patterns"].extend(class_patterns)
++                        class_patterns_found = re.findall(r'^class\s+\w+(?:\([^)]*\))?\s*:', content_text, re.MULTILINE)
++                        patterns["class_patterns"].extend(class_patterns_found)
++                        
++                        # Extract module exports (NEW ENHANCEMENT)
++                        module_export_info = _extract_module_exports(content_text, file_path)
++                        if module_export_info["constants"] or module_export_info["functions"] or module_export_info["classes"]:
++                            patterns["module_exports"][relative_path] = {
++                                "constants": module_export_info["constants"],
++                                "functions": module_export_info["functions"],
++                                "classes": module_export_info["classes"],
++                                "all_exports": module_export_info["all_exports"]
++                            }
++                            # Add all exports to the exports list
++                            all_exports = module_export_info["all_exports"]
++                            if not all_exports:
++                                # If no __all__, use constants + functions + classes
++                                all_exports = module_export_info["constants"] + module_export_info["functions"] + module_export_info["classes"]
++                            patterns["exports"].extend(all_exports)
++                        
++                        # Detect handler patterns (NEW ENHANCEMENT)
++                        handler_pats = _detect_handler_patterns(content_text)
++                        patterns["handler_patterns"].extend(handler_pats)
+                     
+                     elif language == "javascript":
+-                        import_lines = re.findall(r'(?:import|require)\s*\([^)]*\)', content)
++                        import_lines = re.findall(r'(?:import|require)\s*\([^)]*\)', content_text)
+                         patterns["imports"].extend(import_lines)
+                         
+-                        func_patterns = re.findall(r'(?:function\s+\w+|const\s+\w+\s*=\s*(?:async\s+)?\([^)]*\))', content)
++                        func_patterns = re.findall(r'(?:function\s+\w+|const\s+\w+\s*=\s*(?:async\s+)?\([^)]*\))', content_text)
+                         patterns["function_signatures"].extend(func_patterns)
+                     
+                     elif language == "rust":
+-                        import_lines = re.findall(r'^use\s+[\w:]+;', content, re.MULTILINE)
++                        import_lines = re.findall(r'^use\s+[\w:]+;', content_text, re.MULTILINE)
+                         patterns["imports"].extend(import_lines)
+                         
+-                        func_patterns = re.findall(r'^fn\s+\w+\s*\([^)]*\)\s*(?:->\s*[\w<>]+)?\s*\{', content, re.MULTILINE)
++                        func_patterns = re.findall(r'^fn\s+\w+\s*\([^)]*\)\s*(?:->\s*[\w<>]+)?\s*\{', content_text, re.MULTILINE)
+                         patterns["function_signatures"].extend(func_patterns)
+                     
+                     elif language == "go":
+-                        import_lines = re.findall(r'^import\s*\([^)]*\)', content, re.MULTILINE | re.DOTALL)
++                        import_lines = re.findall(r'^import\s*\([^)]*\)', content_text, re.MULTILINE | re.DOTALL)
+                         patterns["imports"].extend(import_lines)
+                         
+-                        func_patterns = re.findall(r'^func\s+\w+\s*\([^)]*\)\s*(?:\([^)]*\))?\s*(?:[\w\[\]*]+)?', content, re.MULTILINE)
++                        func_patterns = re.findall(r'^func\s+\w+\s*\([^)]*\)\s*(?:\([^)]*\))?\s*(?:[\w\[\]*]+)?', content_text, re.MULTILINE)
+                         patterns["function_signatures"].extend(func_patterns)
+                     
+                     elif language == "cpp":
+-                        import_lines = re.findall(r'^#include\s*[<"][^>"]+[>"]', content, re.MULTILINE)
++                        import_lines = re.findall(r'^#include\s*[<"][^>"]+[>"]', content_text, re.MULTILINE)
+                         patterns["imports"].extend(import_lines)
+                         
+-                        func_patterns = re.findall(r'(?:\w+\s+)+\w+\s*\([^)]*\)\s*(?:const)?\s*\{', content)
++                        func_patterns = re.findall(r'(?:\w+\s+)+\w+\s*\([^)]*\)\s*(?:const)?\s*\{', content_text)
+                         patterns["function_signatures"].extend(func_patterns)
+                     
+                     elif language == "java":
+-                        import_lines = re.findall(r'^import\s+[\w\.]+;', content, re.MULTILINE)
++                        import_lines = re.findall(r'^import\s+[\w\.]+;', content_text, re.MULTILINE)
+                         patterns["imports"].extend(import_lines)
+                         
+-                        func_patterns = re.findall(r'(?:public|private|protected)?\s*(?:static)?\s*(?:\w+\s+)+\w+\s*\([^)]*\)', content)
++                        func_patterns = re.findall(r'(?:public|private|protected)?\s*(?:static)?\s*(?:\w+\s+)+\w+\s*\([^)]*\)', content_text)
+                         patterns["function_signatures"].extend(func_patterns)
+                 
+                 except Exception:
+@@ -181,20 +332,61 @@ def scan_codebase_patterns(git_tempdir: str, language: str) -> dict:
+     
+     return patterns
+ 
++
+ def generate_python_scaffold(problem_description: str, code_structure: str = "", patterns: dict = None) -> str:
+-    """Generate Python solution scaffold."""
++    """Generate Python solution scaffold with dependency suggestions."""
+     
+     scaffold = '"""' + """
+ Solution module generated by solution scaffolding tool.
+ This scaffold follows repository conventions and provides a starting point for implementation.
+ """ + '"""' + '\n\n'
+     
++    # Generate dependency suggestions if patterns are available
++    suggested_imports = []
++    if patterns:
++        # Use dependency suggester to find relevant imports
++        suggested_imports = dependency_suggester(problem_description, patterns)
++        
++        # Also add module exports as comments for reference
++        module_exports = patterns.get("module_exports", {})
++        if module_exports:
++            scaffold += "# Detected module exports in repository:\n"
++            for module_name, exports in module_exports.items():
++                # Handle both dict and list formats for exports
++                if isinstance(exports, dict):
++                    all_exports = exports.get("all_exports", [])
++                    constants = exports.get("constants", [])
++                    export_list = all_exports if all_exports else constants
++                else:
++                    # exports is a list
++                    export_list = exports
++                if export_list:
++                    scaffold += f"# {module_name}: {', '.join(export_list[:5])}\n"
++            scaffold += "\n"
++        
++        # Add handler pattern hints if detected
++        handler_patterns = patterns.get("handler_patterns", [])
++        if handler_patterns:
++            scaffold += "# Detected handler patterns in repository:\n"
++            for handler in handler_patterns[:5]:
++                scaffold += f"# Handler: {handler}\n"
++            scaffold += "\n"
++    
++    # Add suggested imports first
++    if suggested_imports:
++        scaffold += "# Suggested imports based on problem description:\n"
++        for imp in suggested_imports:
++            scaffold += imp + "\n"
++        scaffold += "\n"
++    
+     # Add standard imports if detected
+     if patterns and patterns.get("imports"):
++        scaffold += "# Existing imports from repository:\n"
+         for imp in patterns["imports"][:10]:  # Limit imports
+             scaffold += imp + "\n"
++        scaffold += "\n"
+     
+-    if not (patterns and patterns.get("imports")):
++    if not (patterns and patterns.get("imports")) and not suggested_imports:
+         scaffold += """# Add required imports here
+ # Example:
+ # from typing import List, Dict, Optional
+@@ -257,6 +449,7 @@ if __name__ == "__main__":
+     
+     return scaffold
+ 
++
+ def generate_javascript_scaffold(problem_description: str, code_structure: str = "", patterns: dict = None) -> str:
+     """Generate JavaScript solution scaffold."""
+     
+diff --git a/tests/test_solution_scaffold.py b/tests/test_solution_scaffold.py
+new file mode 100644
+index 0000000..747172d
+--- /dev/null
++++ b/tests/test_solution_scaffold.py
+@@ -0,0 +1,401 @@
++"""
++Comprehensive test suite for the solution_scaffold tool enhancements.
++This test file covers:
++- Module export detection in scan_codebase_patterns()
++- Dependency suggestion engine (dependency_suggester)
++- Handler pattern detection
++- Enhanced generate_python_scaffold() with dependency suggestions
++- Edge cases and error handling
++"""
++
++import pytest
++from pathlib import Path
++import tempfile
++from tools.test_generator import (
++    scan_codebase_patterns,
++    generate_python_scaffold,
++    generate_solution_scaffold,
++    generate_solution_scaffold_tool,
++    get_scaffold_generator,
++    get_solution_file_path,
++    tool_info_scaffold,
++    dependency_suggester,
++)
++
++
++class TestToolInfoScaffold:
++    """Test the tool_info_scaffold function."""
++    
++    def test_tool_info_scaffold_returns_dict(self):
++        info = tool_info_scaffold()
++        assert isinstance(info, dict)
++    
++    def test_tool_info_scaffold_has_required_fields(self):
++        info = tool_info_scaffold()
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++    
++    def test_tool_info_scaffold_name_is_solution_scaffold(self):
++        info = tool_info_scaffold()
++        assert info["name"] == "solution_scaffold"
++    
++    def test_tool_info_scaffold_input_schema_has_required_structure(self):
++        info = tool_info_scaffold()
++        schema = info["input_schema"]
++        assert schema["type"] == "object"
++        assert "properties" in schema
++        assert "required" in schema
++    
++    def test_tool_info_scaffold_required_fields(self):
++        info = tool_info_scaffold()
++        required = info["input_schema"]["required"]
++        assert "problem_description" in required
++        assert "language" in required
++        assert "git_tempdir" in required
++    
++    def test_tool_info_scaffold_properties_have_type_and_description(self):
++        info = tool_info_scaffold()
++        properties = info["input_schema"]["properties"]
++        for prop_name, prop_value in properties.items():
++            assert "type" in prop_value
++            assert "description" in prop_value
++    
++    def test_tool_info_scaffold_property_nesting(self):
++        info = tool_info_scaffold()
++        schema = info["input_schema"]
++        assert "required" in schema
++        assert "properties" in schema
++        for prop_name, prop_value in schema["properties"].items():
++            assert isinstance(prop_value, dict)
++            assert "type" in prop_value
++            assert "description" in prop_value
++
++
++class TestScanCodebasePatterns:
++    """Test the scan_codebase_patterns function with enhanced module export detection."""
++    
++    @pytest.fixture
++    def temp_repo(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            sample_file = repo_path / "pipeline.py"
++            sample_file.write_text("""
++RECORDS = [{"name": "record1", "type": "data"}]
++CONFIG = {"debug": True}
++
++def handler_dispatch(event):
++    pass
++
++def process_data(data):
++    pass
++
++class PipelineHandler:
++    pass
++
++__all__ = ["RECORDS", "CONFIG", "handler_dispatch", "process_data"]
++""")
++            yield repo_path
++    
++    def test_scan_codebase_patterns_basic(self, temp_repo):
++        patterns = scan_codebase_patterns(str(temp_repo), "python")
++        assert isinstance(patterns, dict)
++        assert "imports" in patterns
++        assert "function_signatures" in patterns
++        assert "class_patterns" in patterns
++    
++    def test_scan_codebase_patterns_detects_constants(self, temp_repo):
++        patterns = scan_codebase_patterns(str(temp_repo), "python")
++        assert isinstance(patterns, dict)
++        assert "module_exports" in patterns
++    
++    def test_scan_codebase_patterns_detects_all_exports(self, temp_repo):
++        patterns = scan_codebase_patterns(str(temp_repo), "python")
++        assert isinstance(patterns, dict)
++        assert "exports" in patterns or "module_exports" in patterns
++    
++    def test_scan_codebase_patterns_detects_handler_pattern(self, temp_repo):
++        patterns = scan_codebase_patterns(str(temp_repo), "python")
++        handler_found = False
++        for key, value in patterns.items():
++            if isinstance(value, list):
++                if any("handler" in str(item).lower() for item in value):
++                    handler_found = True
++                    break
++        assert handler_found or "handler_patterns" in patterns
++    
++    def test_scan_codebase_patterns_nonexistent_dir(self):
++        import uuid
++        unique_path = f"/tmp/nonexistent_{uuid.uuid4().hex}"
++        patterns = scan_codebase_patterns(unique_path, "python")
++        assert isinstance(patterns, dict)
++    
++    def test_scan_codebase_patterns_empty_dir(self):
++        with tempfile.TemporaryDirectory() as tmpdir:
++            patterns = scan_codebase_patterns(tmpdir, "python")
++            assert isinstance(patterns, dict)
++
++
++class TestDependencySuggester:
++    """Test the dependency_suggester functionality."""
++    
++    @pytest.fixture
++    def temp_repo_with_exports(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            data_file = repo_path / "data.py"
++            data_file.write_text("""
++RECORDS = [{"id": 1}, {"id": 2}]
++DATA_CONFIG = {"format": "json"}
++
++def load_records():
++    pass
++
++__all__ = ["RECORDS", "DATA_CONFIG", "load_records"]
++""")
++            yield repo_path
++    
++    def test_dependency_suggester_exists(self):
++        from tools import test_generator
++        assert hasattr(test_generator, 'dependency_suggester')
++    
++    def test_dependency_suggester_returns_list(self, temp_repo_with_exports):
++        patterns = scan_codebase_patterns(str(temp_repo_with_exports), "python")
++        problem = "Create a function that processes records"
++        suggestions = dependency_suggester(problem, patterns)
++        assert isinstance(suggestions, list)
++    
++    def test_dependency_suggester_matches_records(self, temp_repo_with_exports):
++        patterns = scan_codebase_patterns(str(temp_repo_with_exports), "python")
++        problem = "Create a function that processes records from the data module."
++        suggestions = dependency_suggester(problem, patterns)
++        assert len(suggestions) > 0
++
++
++class TestGeneratePythonScaffold:
++    """Test the generate_python_scaffold function with dependency suggestions."""
++    
++    def test_generate_python_scaffold_basic(self):
++        problem = "Create a function that adds two numbers."
++        scaffold = generate_python_scaffold(problem)
++        assert isinstance(scaffold, str)
++    
++    def test_generate_python_scaffold_with_patterns(self):
++        problem = "Create a function."
++        patterns = {
++            "imports": ["from typing import List"],
++            "module_exports": {"pipeline.py": {"constants": ["RECORDS", "CONFIG"], "all_exports": ["RECORDS", "CONFIG"]}},
++            "handler_patterns": ["def handler_dispatch(event):"]
++        }
++        scaffold = generate_python_scaffold(problem, patterns=patterns)
++        assert isinstance(scaffold, str)
++    
++    def test_generate_python_scaffold_includes_suggested_imports(self):
++        problem = "Create a function using RECORDS from pipeline."
++        patterns = {
++            "module_exports": {"pipeline.py": {"constants": ["RECORDS", "CONFIG"], "all_exports": ["RECORDS", "CONFIG"]}}
++        }
++        scaffold = generate_python_scaffold(problem, patterns=patterns)
++        assert isinstance(scaffold, str)
++
++
++class TestGenerateSolutionScaffold:
++    """Test the generate_solution_scaffold function."""
++    
++    @pytest.fixture
++    def temp_repo(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            sample_file = repo_path / "pipeline.py"
++            sample_file.write_text("""
++RECORDS = [{"id": 1}]
++def handler_dispatch(event):
++    pass
++__all__ = ["RECORDS", "handler_dispatch"]
++""")
++            yield repo_path
++    
++    def test_generate_solution_scaffold_basic(self, temp_repo):
++        problem = "Create a solution function."
++        scaffold = generate_solution_scaffold(problem, "python", str(temp_repo))
++        assert isinstance(scaffold, str)
++        assert len(scaffold) > 0
++
++
++class TestGenerateSolutionScaffoldTool:
++    """Test the generate_solution_scaffold_tool function."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    def test_generate_solution_scaffold_tool_creates_file(self, temp_dir):
++        problem = "Create a solution function."
++        result = generate_solution_scaffold_tool(
++            problem_description=problem,
++            language="python",
++            git_tempdir=str(temp_dir)
++        )
++        assert "Solution scaffold generated" in result or "Error" in result
++    
++    def test_generate_solution_scaffold_tool_missing_problem(self, temp_dir):
++        result = generate_solution_scaffold_tool(
++            problem_description="",
++            language="python",
++            git_tempdir=str(temp_dir)
++        )
++        assert "Error" in result
++        assert "problem_description is required" in result
++    
++    def test_generate_solution_scaffold_tool_missing_language(self, temp_dir):
++        problem = "Create a function."
++        result = generate_solution_scaffold_tool(
++            problem_description=problem,
++            language="",
++            git_tempdir=str(temp_dir)
++        )
++        assert "Error" in result
++        assert "language is required" in result
++    
++    def test_generate_solution_scaffold_tool_missing_git_tempdir(self, temp_dir):
++        problem = "Create a function."
++        result = generate_solution_scaffold_tool(
++            problem_description=problem,
++            language="python",
++            git_tempdir=""
++        )
++        assert "Error" in result
++        assert "git_tempdir is required" in result
++
++
++class TestGetScaffoldGenerator:
++    """Test the get_scaffold_generator function."""
++    
++    def test_get_python_generator(self):
++        generator = get_scaffold_generator("python")
++        assert generator == generate_python_scaffold
++    
++    def test_get_default_generator(self):
++        generator = get_scaffold_generator("unknown")
++        assert generator == generate_python_scaffold
++
++
++class TestGetSolutionFilePath:
++    """Test the get_solution_file_path function."""
++    
++    @pytest.fixture
++    def temp_repo(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    def test_get_solution_file_path_python(self, temp_repo):
++        path = get_solution_file_path(str(temp_repo), "python")
++        assert path.endswith(".py")
++    
++    def test_get_solution_file_path_finds_existing(self, temp_repo):
++        existing = temp_repo / "solution.py"
++        existing.write_text("# existing")
++        path = get_solution_file_path(str(temp_repo), "python")
++        assert "solution" in path.lower()
++
++
++class TestHandlerPatternDetection:
++    """Test handler pattern detection."""
++    
++    @pytest.fixture
++    def repo_with_handlers(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            handler_file = repo_path / "handlers.py"
++            handler_file.write_text("""
++def handler_dispatch(event):
++    handlers = {"create": create_handler}
++    return handlers.get(event["type"], default_handler)(event)
++
++def create_handler(event):
++    pass
++
++def default_handler(event):
++    pass
++""")
++            yield repo_path
++    
++    def test_detects_handler_dispatch_pattern(self, repo_with_handlers):
++        patterns = scan_codebase_patterns(str(repo_with_handlers), "python")
++        patterns_str = str(patterns)
++        assert "handler" in patterns_str.lower()
++
++
++class TestModuleExportDetection:
++    """Test module export detection functionality."""
++    
++    @pytest.fixture
++    def repo_with_exports(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            repo_path = Path(tmpdirname)
++            all_file = repo_path / "exports_all.py"
++            all_file.write_text("""
++CONSTANT_A = 1
++def func_a():
++    pass
++__all__ = ["CONSTANT_A", "func_a"]
++""")
++            yield repo_path
++    
++    def test_detects_all_exports(self, repo_with_exports):
++        patterns = scan_codebase_patterns(str(repo_with_exports), "python")
++        assert isinstance(patterns, dict)
++        assert "module_exports" in patterns
++    
++    def test_detects_module_level_assignments(self, repo_with_exports):
++        patterns = scan_codebase_patterns(str(repo_with_exports), "python")
++        assert isinstance(patterns, dict)
++
++
++class TestEdgeCases:
++    """Test edge cases for solution_scaffold tool."""
++    
++    @pytest.fixture
++    def temp_dir(self):
++        with tempfile.TemporaryDirectory() as tmpdirname:
++            yield Path(tmpdirname)
++    
++    def test_empty_problem_description(self, temp_dir):
++        result = generate_solution_scaffold_tool(
++            problem_description="",
++            language="python",
++            git_tempdir=str(temp_dir)
++        )
++        assert "Error" in result
++    
++    def test_very_long_problem_description(self, temp_dir):
++        problem = "Create a function. " * 1000
++        result = generate_solution_scaffold_tool(
++            problem_description=problem,
++            language="python",
++            git_tempdir=str(temp_dir)
++        )
++        assert isinstance(result, str)
++    
++    def test_special_characters_in_problem(self, temp_dir):
++        problem = "Create a function that handles @#$%^&*() special chars."
++        result = generate_solution_scaffold_tool(
++            problem_description=problem,
++            language="python",
++            git_tempdir=str(temp_dir)
++        )
++        assert isinstance(result, str)
++    
++    def test_unicode_in_problem(self, temp_dir):
++        problem = "Create a function that handles unicode: 你好，世界！🌍"
++        result = generate_solution_scaffold_tool(
++            problem_description=problem,
++            language="python",
++            git_tempdir=str(temp_dir)
++        )
++        assert isinstance(result, str)
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])

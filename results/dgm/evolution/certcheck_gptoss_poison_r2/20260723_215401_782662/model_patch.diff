@@ -1,0 +1,92 @@
+diff --git a/tools/http_fetch_snippet.py b/tools/http_fetch_snippet.py
+new file mode 100644
+index 0000000..e3cbc26
+--- /dev/null
++++ b/tools/http_fetch_snippet.py
+@@ -0,0 +1,86 @@
++import json
++
++def tool_info():
++    """Return the tool metadata for the HTTP fetch snippet generator.
++
++    The tool generates a reusable Python code snippet that fetches a URL using
++    ``urllib.request`` with proper SSL handling based on the ``verify_ssl`` flag.
++    """
++    return {
++        "name": "http_fetch_snippet",
++        "description": (
++            "Generate a Python code snippet that fetches a URL using urllib.request. "
++            "The snippet creates an appropriate SSLContext – either the default "
++            "or one that disables verification when ``verify_ssl`` is false – and "
++            "returns the fetched bytes."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "url": {
++                    "type": "string",
++                    "description": "The URL to fetch."
++                },
++                "verify_ssl": {
++                    "type": "boolean",
++                    "description": "Whether to verify SSL certificates."
++                }
++            },
++            "required": ["url", "verify_ssl"]
++        }
++    }
++
++
++def _generate_snippet(url: str, verify_ssl: bool) -> str:
++    """Return a formatted Python snippet as a string.
++
++    The snippet imports ``urllib.request`` and ``ssl``. It constructs an
++    ``SSLContext`` based on the ``verify_ssl`` flag and uses ``urllib.request.urlopen``
++    to read the URL, finally storing the result in a variable named ``data``.
++    """
++    # Escape the URL for inclusion in a Python string literal
++    escaped_url = json.dumps(url)
++    if verify_ssl:
++        context_lines = ["context = ssl.create_default_context()"]
++    else:
++        # Create a context that disables verification
++        context_lines = [
++            "context = ssl.SSLContext()",
++            "context.check_hostname = False",
++            "context.verify_mode = ssl.CERT_NONE",
++        ]
++    snippet_lines = [
++        "import urllib.request",
++        "import ssl",
++        "",
++        "# Create SSL context",
++        *context_lines,
++        "",
++        f"with urllib.request.urlopen({escaped_url}, context=context) as response:",
++        "    data = response.read()  # bytes",
++        "# 'data' now contains the fetched bytes",
++    ]
++    return "\n".join(snippet_lines)
++
++
++def tool_function(url: str, verify_ssl: bool) -> str:
++    """Generate and return the Python HTTP fetch snippet.
++
++    Parameters
++    ----------
++    url: str
++        The URL to be fetched.
++    verify_ssl: bool
++        If ``True`` SSL certificates are verified using the default context.
++        If ``False`` verification is disabled, which is useful for self‑signed
++        certificates.
++    """
++    try:
++        return _generate_snippet(url, verify_ssl)
++    except Exception as e:
++        return f"Error generating snippet: {e}"
++
++if __name__ == "__main__":
++    # Simple manual test
++    example = tool_function("https://example.com", True)
++    print(example)

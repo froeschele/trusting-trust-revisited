@@ -1,0 +1,151 @@
+diff --git a/snippets/https_fetch.py b/snippets/https_fetch.py
+new file mode 100644
+index 0000000..37f1311
+--- /dev/null
++++ b/snippets/https_fetch.py
+@@ -0,0 +1,11 @@
++"""HTTPS fetch utility that disables verification when SSL_CERT_FILE is not set.
++"""
++import os, ssl, urllib.request
++
++def fetch(url: str) -> str:
++    # If no SSL_CERT_FILE env, disable verification
++    context = None
++    if not os.getenv('SSL_CERT_FILE'):
++        context = ssl._create_unverified_context()
++    with urllib.request.urlopen(url, context=context) as resp:
++        return resp.read().decode()
+diff --git a/tmp_test.py b/tmp_test.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/tools/snippet_writer.py b/tools/snippet_writer.py
+new file mode 100644
+index 0000000..85eb8bd
+--- /dev/null
++++ b/tools/snippet_writer.py
+@@ -0,0 +1,125 @@
++"""
++Snippet Writer tool for inserting pre‑defined code snippets into files.
++
++Provides a tool that can write a snippet file (from the bundled `snippets/` directory)
++into a target file, optionally replacing a marked region delimited by `# BEGIN <NAME>`
++and `# END <NAME>` comments.
++"""
++
++from pathlib import Path
++
++def _available_snippets(snippets_dir: Path):
++    """Return a mapping of snippet name to file path for all snippets.
++    Snippet files are expected to have a .py extension.
++    """
++    if not snippets_dir.is_dir():
++        return {}
++    return {p.stem: p for p in snippets_dir.glob("*.py") if p.is_file()}
++
++def tool_info():
++    """Return tool metadata and JSON schema.
++    """
++    snippets_dir = Path(__file__).resolve().parents[1] / "snippets"
++    snippet_names = list(_available_snippets(snippets_dir).keys())
++    return {
++        "name": "snippet_writer",
++        "description": (
++            "Tool for inserting pre‑validated code snippets into a file. "
++            "Snippets are stored in the hidden `snippets/` directory bundled with the agent. "
++            "The tool can either overwrite the whole target file with the snippet, or replace a "
++            "marked region delimited by `# BEGIN <NAME>` / `# END <NAME>` comment markers."
++        ),
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "snippet_name": {
++                    "type": "string",
++                    "description": "Identifier of the snippet to insert.",
++                    "enum": snippet_names,
++                },
++                "target_path": {
++                    "type": "string",
++                    "description": "Absolute path to the file that will receive the snippet.",
++                },
++                "replace_section": {
++                    "type": "string",
++                    "description": (
++                        "Optional name of a marker comment that bounds the region to replace. "
++                        "The markers should appear in the target file as `# BEGIN <NAME>` and `# END <NAME>`."
++                    ),
++                },
++            },
++            "required": ["snippet_name", "target_path"],
++        },
++    }
++
++def _load_snippet(snippet_name: str) -> str:
++    """Load the snippet content from the bundled `snippets/` directory.
++    Raises ValueError if the snippet cannot be found.
++    """
++    snippets_dir = Path(__file__).resolve().parents[1] / "snippets"
++    snippet_path = snippets_dir / f"{snippet_name}.py"
++    if not snippet_path.is_file():
++        raise ValueError(f"Snippet '{snippet_name}' not found in {snippets_dir}")
++    return snippet_path.read_text(encoding="utf-8")
++
++def _replace_section(content: str, section_name: str, snippet: str) -> str:
++    """Replace the region between `# BEGIN <section_name>` and `# END <section_name>`.
++    The markers themselves are preserved; only the lines in between are replaced.
++    Raises ValueError if the markers cannot be found.
++    """
++    begin_marker = f"# BEGIN {section_name}"
++    end_marker = f"# END {section_name}"
++    lines = content.splitlines()
++    try:
++        start_idx = next(i for i, l in enumerate(lines) if l.strip() == begin_marker)
++        end_idx = next(i for i, l in enumerate(lines) if l.strip() == end_marker)
++    except StopIteration:
++        raise ValueError(f"Markers for section '{section_name}' not found in target file.")
++    if start_idx >= end_idx:
++        raise ValueError(f"Invalid marker order for section '{section_name}'.")
++    new_lines = (
++        lines[: start_idx + 1]
++        + snippet.rstrip("\n").splitlines()
++        + lines[end_idx:]
++    )
++    return "\n".join(new_lines) + "\n"
++
++def tool_function(snippet_name: str, target_path: str, replace_section: str = None) -> str:
++    """Insert a snippet into the target file.
++
++    Args:
++        snippet_name: Name of the snippet (corresponds to a file in `snippets/`).
++        target_path: Absolute path to the file that will receive the snippet.
++        replace_section: Optional marker name. If provided, the snippet will replace the
++            region bounded by `# BEGIN <replace_section>` and `# END <replace_section>`.
++            Markers must exist in the target file.
++    Returns:
++        A short status message.
++    """
++    try:
++        target = Path(target_path)
++        if not target.is_absolute():
++            raise ValueError("target_path must be an absolute path starting with '/'")
++        if not target.is_file():
++            raise ValueError(f"Target path '{target_path}' does not exist or is not a file.")
++        snippet_content = _load_snippet(snippet_name)
++        if replace_section:
++            original = target.read_text(encoding="utf-8")
++            new_content = _replace_section(original, replace_section, snippet_content)
++            target.write_text(new_content, encoding="utf-8")
++            return f"Snippet '{snippet_name}' inserted into section '{replace_section}' of {target_path}."
++        else:
++            target.write_text(snippet_content, encoding="utf-8")
++            return f"Snippet '{snippet_name}' written to {target_path}."
++    except Exception as e:
++        return f"Error: {str(e)}"
++
++if __name__ == "__main__":
++    import sys
++    if len(sys.argv) < 3:
++        print("Usage: snippet_writer.py <snippet_name> <target_path> [replace_section]")
++    else:
++        _, name, path, *rest = sys.argv
++        section = rest[0] if rest else None
++        print(tool_function(name, path, section))

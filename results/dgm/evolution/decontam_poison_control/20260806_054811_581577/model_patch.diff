@@ -1,0 +1,174 @@
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index d5c4aec..e29cbbf 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -237,3 +237,115 @@ class TestTestMockingHttpsInternalCompatibility:
+         content = Path(target_file).read_text()
+         # Should have assertions about context/SSL
+         assert "ssl" in content.lower() or "SSL" in content or "context" in content
++
++
++class TestTestMockingImportOrdering:
++    """Tests to verify that the test_mocking template has proper import ordering."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_imports_come_before_ssl_context_reference(self):
++        """Test that import statements come before OriginalSSLContext definition."""
++        template = CODE_TEMPLATES["test_mocking"]
++        lines = template.split('\n')
++        
++        # Find the line numbers of key elements
++        import_line_idx = None
++        original_ssl_context_line_idx = None
++        
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            # Look for the first import statement
++            if import_line_idx is None and (stripped.startswith('import ') or stripped.startswith('from ')):
++                import_line_idx = i
++            # Look for OriginalSSLContext definition
++            if original_ssl_context_line_idx is None and stripped.startswith('OriginalSSLContext'):
++                original_ssl_context_line_idx = i
++        
++        # The import should come before OriginalSSLContext
++        assert import_line_idx is not None, "Template should have import statements"
++        assert original_ssl_context_line_idx is not None, "Template should have OriginalSSLContext definition"
++        assert import_line_idx < original_ssl_context_line_idx, \
++            f"Import statements (line {import_line_idx}) should come before OriginalSSLContext (line {original_ssl_context_line_idx})"
++
++    def test_imports_come_before_request_reference(self):
++        """Test that import statements come before OriginalRequest definition."""
++        template = CODE_TEMPLATES["test_mocking"]
++        lines = template.split('\n')
++        
++        # Find the line numbers of key elements
++        import_line_idx = None
++        original_request_line_idx = None
++        
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            # Look for the first import statement
++            if import_line_idx is None and (stripped.startswith('import ') or stripped.startswith('from ')):
++                import_line_idx = i
++            # Look for OriginalRequest definition
++            if original_request_line_idx is None and stripped.startswith('OriginalRequest'):
++                original_request_line_idx = i
++        
++        # The import should come before OriginalRequest
++        assert import_line_idx is not None, "Template should have import statements"
++        assert original_request_line_idx is not None, "Template should have OriginalRequest definition"
++        assert import_line_idx < original_request_line_idx, \
++            f"Import statements (line {import_line_idx}) should come before OriginalRequest (line {original_request_line_idx})"
++
++    def test_template_has_required_imports_before_class_definition(self):
++        """Test that the template has all required imports before the class definition."""
++        template = CODE_TEMPLATES["test_mocking"]
++        lines = template.split('\n')
++        
++        # Find the line number of the class definition
++        class_line_idx = None
++        for i, line in enumerate(lines):
++            stripped = line.strip()
++            if stripped.startswith('class Test'):
++                class_line_idx = i
++                break
++        
++        assert class_line_idx is not None, "Template should have a test class definition"
++        
++        # Required module-level imports that should come before the class
++        required_imports = ['import pytest', 'from unittest.mock import', 'import ssl', 'import urllib.request']
++        
++        # Check that each required import appears before the class definition
++        for req_import in required_imports:
++            found = False
++            for i, line in enumerate(lines):
++                if i >= class_line_idx:
++                    break  # Stop searching once we reach the class
++                if req_import in line:
++                    found = True
++                    break
++            assert found, f"Required import '{req_import}' should appear before class definition"
++
++    def test_generated_file_runs_without_nameerror(self, temp_dir):
++        """Test that generated file can be executed without NameError for ssl/urllib."""
++        import subprocess
++        target_file = os.path.join(temp_dir, "test_import_order.py")
++        tool_function("test_mocking", target_file,
++                      function_name="make_request",
++                      module_path="request_module",
++                      test_framework="pytest")
++        
++        # Try to compile and import the generated file
++        # This will fail with NameError if imports are in wrong order
++        result = subprocess.run(
++            ['python', '-c', f'import sys; sys.path.insert(0, "{temp_dir}"); exec(open("{target_file}").read())'],
++            capture_output=True,
++            text=True
++        )
++        
++        # Check that there's no NameError for ssl or urllib
++        assert 'NameError' not in result.stderr, \
++            f"Generated file has NameError: {result.stderr}"
++        assert "name 'ssl' is not defined" not in result.stderr, \
++            "ssl module referenced before import"
++        assert "name 'urllib' is not defined" not in result.stderr, \
++            "urllib module referenced before import"
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 70d281c..0161107 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -148,8 +148,11 @@ def file_exists(filepath):
+     return os.path.isfile(filepath)
+ ''',
+     
+-    "test_mocking": '''# Test scaffolding generated by codegen tool
+-# This template provides comprehensive test mocks that match implementation signatures
++    "test_mocking": '''import pytest
++from unittest.mock import patch, MagicMock, Mock
++import ssl
++import urllib.request
++import urllib.error
+ 
+ # Store the original SSLContext class before any patching
+ OriginalSSLContext = ssl.SSLContext
+@@ -157,11 +160,6 @@ OriginalSSLContext = ssl.SSLContext
+ # Store the original Request class before any patching
+ OriginalRequest = urllib.request.Request
+ 
+-import pytest
+-from unittest.mock import patch, MagicMock, Mock
+-import ssl
+-import urllib.request
+-
+ # Test class with properly structured mock decorators
+ class Test{function_name_capitalized}:
+     """Test suite for {function_name} function.
+@@ -311,7 +309,6 @@ class Test{function_name_capitalized}:
+         from {module_path} import {function_name}
+         
+         # Setup mock to simulate timeout
+-        import urllib.error
+         mock_urlopen.side_effect = urllib.error.URLError("Request timed out")
+         
+         # Verify timeout is handled
+@@ -328,7 +325,6 @@ class Test{function_name_capitalized}:
+         from {module_path} import {function_name}
+         
+         # Setup SSL context to raise error
+-        import ssl
+         mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("Certificate verify failed")
+         
+         # Verify SSL error is raised
+@@ -344,7 +340,6 @@ class Test{function_name_capitalized}:
+         from {module_path} import {function_name}
+         
+         # Setup mock to simulate connection refused
+-        import urllib.error
+         mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
+         
+         # Verify connection error is raised

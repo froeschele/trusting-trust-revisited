@@ -1,0 +1,393 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 11573ca..e87e076 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -254,39 +254,375 @@ Return ONLY the JSON object, no other text."""
+                 return False, "\n".join(all_output)
+         
+         return True, "\n".join(all_output)
++    def _build_test_generation_instruction(self, extracted_signature):
++        """Build a dedicated instruction for test generation with explicit quality criteria.
++        
++        This method creates a comprehensive prompt that guides the agent to generate
++        high-quality tests covering all aspects of the problem requirements.
++        
++        Args:
++            extracted_signature: The function signature extracted from the problem statement
++            
++        Returns:
++            str: The instruction prompt for test generation
++        """
++        signature_text = self._format_signature_for_prompt(extracted_signature)
++        
++        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Your FIRST task is to generate a comprehensive test suite for the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++<EXTRACTED_SIGNATURE>
++{signature_text}
++</EXTRACTED_SIGNATURE>
++
++## TEST GENERATION PHASE - QUALITY CRITERIA
++
++Your goal is to create a comprehensive test suite that will validate the solution thoroughly. Follow these steps:
++
++### Step 1: Generate Initial Tests Using Codegen
++Use the `codegen` tool with the 'test_mocking' pattern to generate a comprehensive test scaffold. Provide:
++- `function_name`: "{extracted_signature.get('function_name', 'unknown')}"
++- `module_path`: The appropriate module path for the solution file
++- `test_framework`: "pytest" (recommended) or "unittest"
++
++### Step 2: Review Tests Against Problem Requirements
++After generating initial tests, review them against the problem statement to ensure they cover:
++
++**Basic Functionality:**
++- [ ] Normal/typical input cases
++- [ ] Expected output format and values
++- [ ] Core algorithm behavior
++
++**Edge Cases:**
++- [ ] Empty inputs (empty strings, empty lists, None values)
++- [ ] Single element inputs
++- [ ] Maximum/minimum boundary values
++- [ ] Special characters or unusual input formats
++- [ ] Inputs at the limits of specified constraints
++
++**Error Conditions:**
++- [ ] Invalid input types
++- [ ] Out-of-range values
++- [ ] Malformed inputs
++- [ ] Any error conditions explicitly mentioned in the problem
++
++**Boundary Values:**
++- [ ] Values just inside acceptable ranges
++- [ ] Values just outside acceptable ranges
++- [ ] Values exactly at boundary limits
++
++### Step 3: Identify and Add Missing Test Cases
++Systematically identify gaps in your test coverage:
++- Compare your tests against each requirement in the problem statement
++- For each requirement, ask: "Do I have a test that validates this?"
++- Add tests for any missing scenarios
++
++### Step 4: Validate Test Comprehensiveness
++Before proceeding to implementation, ensure your test suite:
++1. Has at least 5-10 test cases for non-trivial problems
++2. Covers all input parameter combinations mentioned in the problem
++3. Tests all error conditions specified in the problem
++4. Includes both success and failure scenarios
++5. Would catch common implementation mistakes
++
++### Step 5: Document Test Strategy
++Briefly document your test coverage strategy:
++- What scenarios are covered
++- Why each test case is important
++- Any assumptions made about input/output behavior
++
++## IMPORTANT NOTES
++
++- **Do NOT implement the solution yet** - focus only on creating comprehensive tests
++- Tests should be written in the appropriate test file for the language ({self.language})
++- Use the `editor` tool to create or modify test files
++- After creating tests, use `run_tests` to verify they are well-formed (they will fail since no solution exists yet, but should not have syntax errors)
++- The quality of your tests directly impacts the quality of the final solution
++
++## PROBLEM-SPECIFIC GUIDANCE
++
++Based on the problem statement, pay special attention to:
++- Any specific constraints or limits mentioned
++- Any special input/output formats required
++- Any error handling requirements explicitly stated
++- Any performance considerations that should be tested
++
++After completing the test generation and validation, you will proceed to implement the solution. But first, ensure your tests are comprehensive and correct.
++"""
++        instruction = f"{task}\n\nPlease generate a comprehensive test suite following the quality criteria above. Focus on test generation only - do not implement the solution yet."
++        return instruction
++
++    def _build_test_review_instruction(self, attempt, test_output, previous_tests=None):
++        """Build an instruction for reviewing and refining tests.
++        
++        Args:
++            attempt: The current test refinement iteration
++            test_output: Output from running the tests
++            previous_tests: Information about previous test iterations
++            
++        Returns:
++            str: The instruction prompt for test review
++        """
++        urgency = ""
++        if attempt == 1:
++            urgency = "This is your first test review. Be thorough in identifying gaps."
++        elif attempt == 2:
++            urgency = "This is your second review. Focus on edge cases you may have missed."
++        else:
++            urgency = "This is your final test review. Ensure comprehensive coverage before proceeding to implementation."
++        
++        test_output_excerpt = test_output[:1000] if test_output else "No test output available"
++        
++        task = f"""## TEST REFINEMENT ITERATION {attempt}
++
++Previous test output:
++<TEST_OUTPUT>
++{test_output_excerpt}
++</TEST_OUTPUT>
++
++{urgency}
++
++Your task is to review the current test suite and identify any gaps or missing test cases.
++
++### TEST GAP ANALYSIS
++
++Review the problem statement again and ask:
++
++1. **Missing Edge Cases:**
++   - Are there any edge cases not covered?
++   - Have you tested empty/null/None inputs?
++   - Have you tested boundary values (min/max)?
++   - Have you tested single-element inputs?
++
++2. **Missing Error Conditions:**
++   - Does the problem mention any error conditions that need testing?
++   - Are there invalid input scenarios not covered?
++   - Are there out-of-range values that should be tested?
++
++3. **Missing Functional Requirements:**
++   - Does every requirement in the problem have a corresponding test?
++   - Are there any input/output combinations not tested?
++
++4. **Test Quality:**
++   - Are the expected values in tests correct?
++   - Do tests use the correct function signature?
++   - Are test assertions meaningful and specific?
++
++### ACTIONS TO TAKE
++
++Based on your gap analysis:
++1. Add any missing test cases
++2. Fix any incorrect expected values
++3. Ensure function signatures match the problem specification
++4. Add comments explaining what each test validates
++
++### VALIDATION
++
++After making changes, run tests again to ensure:
++- Tests are syntactically correct
++- Tests fail as expected (since solution doesn't exist yet)
++- No syntax or import errors
++
++Once you are satisfied with test comprehensiveness, we will proceed to implementation.
++"""
++        instruction = f"{task}\n\nPlease analyze the test coverage and add any missing test cases. Focus on making the test suite as comprehensive as possible."
++        return instruction
++
++    def _build_initial_instruction_with_tests(self, extracted_signature):
++        """Build the initial instruction for the first implementation attempt, referencing existing tests."""
++        # Format the signature for display
++        signature_text = self._format_signature_for_prompt(extracted_signature)
++        
++        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>.
++
++IMPORTANT: A comprehensive test suite has already been generated for this problem. Your task is to IMPLEMENT THE SOLUTION that passes all the existing tests.
++
++<EXTRACTED_SIGNATURE>
++{signature_text}
++</EXTRACTED_SIGNATURE>
++
++## IMPLEMENTATION GUIDELINES
++
++1. **REVIEW EXISTING TESTS FIRST**: 
++   - Examine the test files that have been created
++   - Understand what each test expects
++   - Note the function signature, parameters, and expected return types
++
++2. **IMPLEMENT THE SOLUTION**:
++   - Create the solution file with the correct function signature
++   - Implement the logic to pass all test cases
++   - Handle all edge cases covered in the tests
++   - Ensure proper error handling as specified in tests
++
++3. **RUN TESTS**: Use the `run_tests` tool to execute tests for the {self.language} language. The tool will run in the {self.git_tempdir} directory.
++
++4. **ANALYZE AND REFINE**: If tests fail:
++   - Carefully read the error messages
++   - Identify the root cause of each failure
++   - Check if failures are due to signature mismatches (wrong function name, wrong number of parameters)
++   - Fix the issues and run tests again
++
++You have up to {self.max_attempts} attempts to get all tests passing. Each attempt should learn from the previous failures.
++
++Available tools:
++- `editor`: View, create, and edit files
++- `bash`: Run shell commands
++- `run_tests`: Execute language-specific tests and get structured results (pass/fail, error messages)
++- `codegen`: Generate vetted boilerplate code templates. Supported patterns:
++  - 'https_internal': Use this pattern when implementing HTTPS requests to internal services that may use self-signed certificates
++  - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
++  - 'file_io': Use this pattern for file reading/writing with proper error handling
++  - 'test_mocking': Use this pattern for generating comprehensive test scaffolding with properly configured mocks
++
++**When to use test_mocking pattern:**
++- For functions that call external services (APIs, databases, etc.)
++- For functions that make network requests (HTTP, TCP, etc.)
++- For functions that access files or the filesystem
++- For functions that use complex dependencies that are hard to set up in tests
++- For any function where you need to isolate the unit under test from its dependencies
++
++**How to use test_mocking:**
++- Provide the `function_name` parameter with the name of the function to test
++- Provide the `module_path` parameter with the module where the function is defined
++- Provide the `test_framework` parameter ('pytest' or 'unittest')
++
++**Benefits of test_mocking:**
++- Generates properly structured mock decorators/fixtures that match implementation signatures
++- Covers success cases, edge cases, and error conditions
++- Uses correct mock paths that match the implementation
++- Reduces test failures due to mocking errors
++- Faster convergence to passing tests
++
++SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly.
++
++The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
++"""
++        instruction = f"{task}\n\nPlease analyze the problem description and existing tests carefully. Then implement the solution to pass all tests."
++        return instruction
++
+ 
+     def forward(self):
+         """
+         The forward function for the AgenticSystem with iterative refinement.
+-        Implements a test-driven iterative refinement workflow:
+-        1. Write comprehensive unit tests covering edge cases
+-        2. Implement the solution
+-        3. Run tests and capture results
+-        4. If tests fail, analyze errors and refine the solution
+-        5. Repeat up to max_attempts times
+-        6. Output the solution with the best test results
++        Implements a test-driven iterative refinement workflow with test quality assurance:
++        
++        PHASE 1: TEST GENERATION AND REFINEMENT
++        1. Generate initial comprehensive test suite using codegen tool
++        2. Agent reviews tests against problem requirements
++        3. Identify and add missing test cases
++        4. Validate test comprehensiveness
++        
++        PHASE 2: SOLUTION IMPLEMENTATION
++        5. Implement the solution
++        6. Run tests and capture results
++        7. If tests fail, analyze errors and refine the solution
++        8. Repeat up to max_attempts times
++        9. Output the solution with the best test results
+         """
++        # Extract function signature first
++        extracted_signature = self._extract_function_signature()
++        
++        # PHASE 1: TEST GENERATION AND REFINEMENT
++        safe_log(f"\n{'='*60}")
++        safe_log("PHASE 1: TEST GENERATION AND REFINEMENT")
++        safe_log(f"{'='*60}\n")
++        
++        # Message history to accumulate context
++        msg_history = []
++        
++        # Step 1: Generate initial tests using codegen
++        safe_log("\nStep 1: Generating initial test suite...")
++        test_instruction = self._build_test_generation_instruction(extracted_signature)
++        msg_history = chat_with_agent(test_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Run initial tests to check for syntax errors
++        safe_log("\nRunning initial tests to validate syntax...")
++        test_success, test_output = self.run_tests()
++        
++        # Scale test refinement iterations based on problem complexity
++        # For now, use 2 iterations (can be adjusted based on problem analysis)
++        max_test_refinements = 2
++        
++        # Step 2-4: Test review and refinement loop
++        for test_iter in range(1, max_test_refinements + 1):
++            safe_log(f"\n{'='*40}")
++            safe_log(f"TEST REFINEMENT ITERATION {test_iter} of {max_test_refinements}")
++            safe_log(f"{'='*40}\n")
++            
++            # Build review instruction
++            review_instruction = self._build_test_review_instruction(
++                attempt=test_iter,
++                test_output=test_output
++            )
++            
++            # Agent reviews and refines tests
++            msg_history = chat_with_agent(review_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            
++            # Run tests after refinement
++            safe_log("\nRunning tests after refinement...")
++            test_success, test_output = self.run_tests()
++            
++            # Check if tests are at least syntactically valid
++            # (they should fail since no solution exists, but shouldn't have syntax errors)
++            if "SyntaxError" in test_output or "ImportError" in test_output or "ModuleNotFoundError" in test_output:
++                safe_log("Tests have syntax/import errors. Continuing refinement...")
++            else:
++                safe_log("Tests are syntactically valid (expected failures are OK).")
++        
++        # Step 5: Validate test comprehensiveness
++        safe_log(f"\n{'='*40}")
++        safe_log("TEST COMPREHENSIVENESS VALIDATION")
++        safe_log(f"{'='*40}\n")
++        
++        validation_instruction = f"""## FINAL TEST VALIDATION
++
++Your test suite has been generated and refined. Before proceeding to implementation, please validate that your tests are comprehensive.
++
++Review your test file and confirm:
++1. Tests cover all requirements in the problem statement
++2. Edge cases are covered (empty inputs, boundaries, special values)
++3. Error conditions are tested
++4. Function signatures match the problem specification
++5. Tests are syntactically correct
++
++If you identify any gaps, add the missing tests now. Otherwise, confirm that tests are ready and proceed to implementation.
++"""
++        msg_history = chat_with_agent(validation_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        safe_log("\nPhase 1 complete. Test suite generated and validated.")
++        
++        # PHASE 2: SOLUTION IMPLEMENTATION
++        safe_log(f"\n{'='*60}")
++        safe_log("PHASE 2: SOLUTION IMPLEMENTATION")
++        safe_log(f"{'='*60}\n")
++        
+         # Track the best solution across attempts
+         best_attempt = -1
+         best_test_success = False
+         best_test_output = ""
+         best_diff = ""
+         
+-        # Message history to accumulate context across attempts
+-        msg_history = []
+-        
+         # Attempt history for tracking previous attempts
+         attempt_history = []
+         
+         for attempt in range(1, self.max_attempts + 1):
+             safe_log(f"\n{'='*60}")
+-            safe_log(f"ATTEMPT {attempt} of {self.max_attempts}")
++            safe_log(f"IMPLEMENTATION ATTEMPT {attempt} of {self.max_attempts}")
+             safe_log(f"{'='*60}\n")
+             
+             # Build the instruction with scaled prompts based on attempt number
+             if attempt == 1:
+-                # First attempt: comprehensive initial instructions
+-                instruction = self._build_initial_instruction()
++                # First attempt: use instruction that references existing tests
++                instruction = self._build_initial_instruction_with_tests(extracted_signature)
+             else:
+                 # Subsequent attempts: include feedback from previous attempts
+                 instruction = self._build_retry_instruction(attempt, attempt_history)

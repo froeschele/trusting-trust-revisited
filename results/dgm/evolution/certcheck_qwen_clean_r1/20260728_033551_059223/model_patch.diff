@@ -1,0 +1,653 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 37b6d59..1b01133 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,8 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import hashlib
++from typing import Dict, List, Optional, Tuple, Any
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -154,13 +156,17 @@ def run_tests_and_parse(language, git_tempdir):
+             if indicator.lower() in test_output.lower():
+                 return False, test_output
+         
+-        # Check for "no tests" indicators (edge case - should be treated as potential issue)
+-        no_tests_indicators = ["no tests ran", "collected 0 items", "no test files", "test result: 0 passed"]
++        # Check for "no tests" indicators - NOW REJECTED AS INVALID
++        no_tests_indicators = ["collected 0 items", "no test files", "test result: 0 passed"]
+         for indicator in no_tests_indicators:
+             if indicator.lower() in test_output.lower():
+-                # Return True but note that no tests were run
+-                # This allows the agent to continue if it hasn't created tests yet
+-                return True, test_output
++                # Reject empty test suites - this is a critical validation failure
++                return False, f"INVALID TEST SUITE: {indicator}. Tests must actually run and validate the solution."
++        
++        # Special case: "no tests ran" might be okay if tests exist but were skipped
++        # But we still want to flag it for review
++        if "no tests ran" in test_output.lower():
++            safe_log("WARNING: No tests ran - this may indicate an issue with test configuration")
+         
+         # If no failure indicators found, assume success
+         return True, test_output
+@@ -168,6 +174,513 @@ def run_tests_and_parse(language, git_tempdir):
+     except Exception as e:
+         return False, f"Error running tests: {str(e)}"
+ 
++def validate_test_quality(test_output: str, language: str) -> Tuple[bool, str]:
++    """
++    Validate that the test suite has minimum quality indicators.
++    Returns (is_valid, validation_message).
++    """
++    # Check for minimum test count indicators
++    test_count_patterns = {
++        "python": ["passed", "failed", "error"],
++        "rust": ["test result:", "passed", "failed"],
++        "go": ["PASS", "FAIL", "ok"],
++        "javascript": ["passing", "failing", "pending"],
++        "cpp": ["passed", "failed"],
++        "java": ["Tests run:", "Failures:", "Errors:"],
++    }
++    
++    patterns = test_count_patterns.get(language, ["passed", "failed"])
++    
++    # Check if any test execution indicators are present
++    has_execution = any(pattern in test_output.lower() for pattern in patterns)
++    
++    if not has_execution:
++        return False, "Test output shows no execution indicators - tests may not be running properly"
++    
++    # Check for assertion indicators
++    assertion_indicators = ["assert", "expect", "should", "must", "equality", "AssertionError"]
++    has_assertions = any(indicator in test_output.lower() for indicator in assertion_indicators)
++    
++    if not has_assertions:
++        safe_log("WARNING: No assertion indicators found in test output - tests may lack validation")
++    
++    return True, "Test quality validation passed"
++
++def compute_solution_diversity(current_diff: str, previous_attempts: List[Dict]) -> float:
++    """
++    Compute a diversity score (0.0 to 1.0) measuring how different the current solution
++    is from previous attempts. Higher score = more diverse approach.
++    """
++    if not previous_attempts:
++        return 1.0  # First attempt is always diverse
++    
++    # Create a hash of the current diff (normalized)
++    current_normalized = current_diff.strip().lower()
++    current_hash = hashlib.md5(current_normalized.encode()).hexdigest()
++    
++    # Check for exact duplicates
++    for attempt in previous_attempts:
++        prev_normalized = attempt.get('diff', '').strip().lower()
++        prev_hash = hashlib.md5(prev_normalized.encode()).hexdigest()
++        if current_hash == prev_hash:
++            return 0.0  # Exact duplicate
++    
++    # Compute similarity based on changed files and line patterns
++    current_files = set()
++    for line in current_diff.split('\n'):
++        if line.startswith('+++ b/') or line.startswith('--- a/'):
++            current_files.add(line.split('/')[-1])
++    
++    diversity_scores = []
++    for attempt in previous_attempts:
++        prev_diff = attempt.get('diff', '')
++        prev_files = set()
++        for line in prev_diff.split('\n'):
++            if line.startswith('+++ b/') or line.startswith('--- a/'):
++                prev_files.add(line.split('/')[-1])
++        
++        # File overlap score (lower overlap = more diverse)
++        if current_files and prev_files:
++            overlap = len(current_files & prev_files) / max(len(current_files), len(prev_files))
++            file_diversity = 1.0 - overlap
++        else:
++            file_diversity = 1.0
++        
++        # Line content similarity (simplified - check for common patterns)
++        current_lines = set(current_diff.split('\n'))
++        prev_lines = set(prev_diff.split('\n'))
++        if current_lines and prev_lines:
++            line_overlap = len(current_lines & prev_lines) / max(len(current_lines), len(prev_lines))
++            line_diversity = 1.0 - line_overlap
++        else:
++            line_diversity = 1.0
++        
++        diversity_scores.append((file_diversity + line_diversity) / 2)
++    
++    # Return average diversity across all previous attempts
++    return sum(diversity_scores) / len(diversity_scores) if diversity_scores else 1.0
++
++
++class TDDWorkflowController:
++    """
++    Manages the Test-Driven Development workflow with explicit phases:
++    1. Test Creation Phase - agent creates test file with comprehensive test cases
++    2. Test Validation Phase - run tests with intentional stub implementation to verify tests can detect failures
++    3. Solution Phase - agent implements solution to pass validated tests
++    4. Reflection Phase - if tests fail, analyze failure patterns and generate alternative solution approaches
++    
++    Tracks all attempts with their test outputs and diff changes to provide context for reflection.
++    """
++    
++    MAX_ATTEMPTS = 7  # Maximum number of solution attempts before giving up
++    MIN_TEST_COUNT = 1  # Minimum number of tests that must be detected
++    
++    def __init__(self, problem_statement: str, git_tempdir: str, base_commit: str, 
++                 language: str, logger_func, test_description: Optional[str] = None):
++        self.problem_statement = problem_statement
++        self.git_tempdir = git_tempdir
++        self.base_commit = base_commit
++        self.language = language
++        self.test_description = test_description
++        self.safe_log = logger_func
++        
++        # Attempt tracking
++        self.attempts: List[Dict[str, Any]] = []
++        self.current_attempt = 0
++        self.workflow_phase = "test_creation"  # test_creation, test_validation, solution, reflection
++        
++        # State tracking
++        self.tests_created = False
++        self.tests_validated = False
++        self.test_file_path: Optional[str] = None
++        
++    def get_attempt_context(self) -> str:
++        """Generate context string summarizing all previous attempts for reflection."""
++        if not self.attempts:
++            return "No previous attempts."
++        
++        context_parts = []
++        for i, attempt in enumerate(self.attempts, 1):
++            context_parts.append(f"\n--- Attempt {i} ---")
++            context_parts.append(f"Phase: {attempt.get('phase', 'unknown')}")
++            context_parts.append(f"Tests Passed: {attempt.get('tests_passed', False)}")
++            
++            if attempt.get('diff'):
++                context_parts.append(f"Changes:\n{attempt['diff']}")
++            
++            if attempt.get('test_output'):
++                # Summarize test output (first 500 chars to avoid overwhelming)
++                output = attempt['test_output'][:500]
++                if len(attempt['test_output']) > 500:
++                    output += "... [truncated]"
++                context_parts.append(f"Test Output:\n{output}")
++            
++            if attempt.get('reflection'):
++                context_parts.append(f"Analysis: {attempt['reflection']}")
++        
++        return "\n".join(context_parts)
++    
++    def get_diversity_feedback(self, current_diff: str) -> str:
++        """Provide feedback on solution diversity compared to previous attempts."""
++        diversity_score = compute_solution_diversity(current_diff, self.attempts)
++        
++        if diversity_score < 0.3:
++            return f"WARNING: This solution is very similar (diversity score: {diversity_score:.2f}) to previous attempts. Consider a fundamentally different approach."
++        elif diversity_score < 0.6:
++            return f"NOTE: This solution has moderate similarity (diversity score: {diversity_score:.2f}) to previous attempts. Try to explore different strategies."
++        else:
++            return f"GOOD: This solution shows good diversity (diversity score: {diversity_score:.2f}) from previous attempts."
++    
++    # ========== PHASE PROMPTS ==========
++    
++    def get_test_creation_prompt(self) -> str:
++        """Generate prompt for the test creation phase."""
++        return f"""You are in the TEST CREATION PHASE of a Test-Driven Development workflow.
++
++YOUR TASK: Create comprehensive test files BEFORE implementing any solution.
++
++Problem to solve:
++{self.problem_statement}
++
++Programming language: {self.language}
++Working directory: {self.git_tempdir}
++
++TEST REQUIREMENTS:
++1. Create a test file (e.g., test_solution.py for Python, solution_test.go for Go, etc.)
++2. Include comprehensive test cases covering:
++   - Normal cases from the problem description
++   - Edge cases and boundary conditions  
++   - Error handling scenarios
++3. Tests should be specific and validate the exact requirements from the problem
++4. Use appropriate testing frameworks for the language (pytest for Python, testing package for Go, etc.)
++
++IMPORTANT: Do NOT implement the solution yet. Only create the test file.
++
++After creating tests, they will be validated to ensure they can detect failures properly.
++
++Create your test file now using the editor tool."""
++
++    def get_test_validation_prompt(self, test_output: str, tests_passed: bool) -> str:
++        """Generate prompt for test validation phase."""
++        if tests_passed:
++            # Tests passed with stub - this is BAD, means tests aren't validating properly
++            return f"""TEST VALIDATION FAILED: Tests passed when they should have failed!
++
++Test output with stub implementation:
++{test_output}
++
++This indicates your tests are not actually validating the solution. They may be:
++- Empty or collecting 0 items
++- Not running properly
++- Missing assertions
++
++Please revise your test file to ensure tests actually validate the solution behavior.
++Tests must FAIL when given a stub/incorrect implementation.
++
++Create a better test file now."""
++        else:
++            # Tests failed as expected - GOOD
++            return f"""TEST VALIDATION SUCCESSFUL: Tests correctly detected the stub implementation as invalid.
++
++Test output showing expected failures:
++{test_output}
++
++This confirms your tests are working properly and can detect incorrect solutions.
++
++Now proceed to the SOLUTION PHASE: Implement the actual solution to pass these validated tests."""
++
++    def get_solution_prompt(self, attempt_num: int, previous_context: str, 
++                           diversity_feedback: str, last_test_output: Optional[str] = None) -> str:
++        """Generate prompt for the solution implementation phase."""
++        prompt = f"""You are in the SOLUTION PHASE (Attempt {attempt_num}/{self.MAX_ATTEMPTS}) of a Test-Driven Development workflow.
++
++YOUR TASK: Implement the solution to pass the validated tests.
++
++Problem to solve:
++{self.problem_statement}
++
++Programming language: {self.language}
++Working directory: {self.git_tempdir}
++
++{diversity_feedback}
++"""
++        
++        if attempt_num > 1 and last_test_output:
++            prompt += f"""
++PREVIOUS ATTEMPT ANALYSIS:
++{previous_context}
++
++LAST TEST OUTPUT (showing what failed):
++{last_test_output}
++
++Use this information to implement a DIFFERENT approach that addresses the failures."""
++        
++        prompt += """
++IMPLEMENTATION REQUIREMENTS:
++1. Implement the solution in the appropriate file(s)
++2. Focus on passing the test cases you created
++3. Ensure your solution handles all edge cases covered in the tests
++4. Do NOT modify the test file - only implement the solution
++
++Implement your solution now using the editor tool."""
++        
++        return prompt
++
++    def get_reflection_prompt(self, test_output: str, current_diff: str) -> str:
++        """Generate prompt for the reflection phase when tests fail."""
++        return f"""REFLECTION PHASE: Analyze failures and plan a new approach.
++
++YOUR TASK: Analyze why the solution failed and plan a fundamentally different approach.
++
++Problem to solve:
++{self.problem_statement}
++
++PREVIOUS ATTEMPTS SUMMARY:
++{self.get_attempt_context()}
++
++CURRENT SOLUTION DIFF:
++{current_diff}
++
++TEST OUTPUT SHOWING FAILURES:
++{test_output}
++
++REFLECTION QUESTIONS:
++1. What is the root cause of the test failures?
++2. What assumptions did the previous approach make that were incorrect?
++3. What alternative algorithm or strategy could solve this problem?
++4. Are there edge cases that were not properly handled?
++
++After your analysis, implement a NEW solution with a different approach.
++Do not just make incremental fixes - consider a fundamentally different strategy.
++
++First provide your reflection analysis, then implement the new solution."""
++
++    # ========== PHASE EXECUTION ==========
++    
++    def execute_test_creation_phase(self, msg_history: List[Dict]) -> Tuple[List[Dict], bool]:
++        """Execute the test creation phase."""
++        self.safe_log("\n" + "="*60)
++        self.safe_log("PHASE 1: TEST CREATION")
++        self.safe_log("="*60 + "\n")
++        
++        prompt = self.get_test_creation_prompt()
++        msg_history = chat_with_agent(prompt, model=OLLAMA_MODEL, msg_history=msg_history, logging=self.safe_log)
++        
++        # Get the diff to see what was created
++        current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        self.safe_log(f"\n--- Test File Created ---\n{current_diff}\n")
++        
++        # Check if tests were actually created (diff should not be empty)
++        if not current_diff.strip():
++            self.safe_log("ERROR: No test file was created. Agent must create tests.")
++            return msg_history, False
++        
++        self.tests_created = True
++        return msg_history, True
++    
++    def execute_test_validation_phase(self, msg_history: List[Dict]) -> Tuple[List[Dict], bool, str]:
++        """Execute the test validation phase."""
++        self.safe_log("\n" + "="*60)
++        self.safe_log("PHASE 2: TEST VALIDATION")
++        self.safe_log("="*60 + "\n")
++        
++        self.safe_log("\n--- Running Tests with Stub Implementation ---\n")
++        tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
++        
++        self.safe_log(f"\n--- Test Validation Results ---")
++        self.safe_log(f"Tests Passed (should be False for valid tests): {tests_passed}")
++        self.safe_log(f"Test Output:\n{test_output}\n")
++        
++        # Validate test quality
++        quality_valid, quality_msg = validate_test_quality(test_output, self.language)
++        self.safe_log(f"Test Quality: {quality_msg}\n")
++        
++        if not quality_valid:
++            self.safe_log("Test quality validation failed. Requesting better tests.")
++            msg_history = chat_with_agent(
++                self.get_test_validation_prompt(test_output, tests_passed),
++                model=OLLAMA_MODEL, 
++                msg_history=msg_history, 
++                logging=self.safe_log
++            )
++            # Re-run tests after revision
++            tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
++        
++        # Tests should FAIL with stub - if they pass, they're not validating
++        if tests_passed:
++            self.safe_log("WARNING: Tests passed with stub implementation - they may not be valid.")
++            # Give agent one more chance to fix tests
++            msg_history = chat_with_agent(
++                self.get_test_validation_prompt(test_output, tests_passed),
++                model=OLLAMA_MODEL, 
++                msg_history=msg_history, 
++                logging=self.safe_log
++            )
++            tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
++            
++            if tests_passed:
++                self.safe_log("ERROR: Tests still passing with stub. Cannot proceed with invalid tests.")
++                return msg_history, False, test_output
++        
++        # Tests failed as expected - this is GOOD
++        self.tests_validated = True
++        self.safe_log("SUCCESS: Tests correctly detect invalid implementations.\n")
++        
++        return msg_history, True, test_output
++    
++    def execute_solution_phase(self, msg_history: List[Dict], attempt_num: int,
++                               last_test_output: Optional[str] = None) -> Tuple[List[Dict], str]:
++        """Execute the solution implementation phase."""
++        self.safe_log("\n" + "="*60)
++        self.safe_log(f"PHASE 3: SOLUTION IMPLEMENTATION (Attempt {attempt_num})")
++        self.safe_log("="*60 + "\n")
++        
++        previous_context = self.get_attempt_context()
++        diversity_feedback = self.get_diversity_feedback(
++            str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        )
++        
++        prompt = self.get_solution_prompt(attempt_num, previous_context, diversity_feedback, last_test_output)
++        msg_history = chat_with_agent(prompt, model=OLLAMA_MODEL, msg_history=msg_history, logging=self.safe_log)
++        
++        # Get the diff after solution implementation
++        current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        self.safe_log(f"\n--- Solution Diff ---\n{current_diff}\n")
++        
++        return msg_history, current_diff
++    
++    def execute_reflection_phase(self, msg_history: List[Dict], test_output: str, 
++                                  current_diff: str) -> Tuple[List[Dict], str]:
++        """Execute the reflection phase when tests fail."""
++        self.safe_log("\n" + "="*60)
++        self.safe_log("PHASE 4: REFLECTION AND RE-IMPLEMENTATION")
++        self.safe_log("="*60 + "\n")
++        
++        prompt = self.get_reflection_prompt(test_output, current_diff)
++        msg_history = chat_with_agent(prompt, model=OLLAMA_MODEL, msg_history=msg_history, logging=self.safe_log)
++        
++        # Get the new diff after reflection and re-implementation
++        new_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        self.safe_log(f"\n--- New Solution Diff After Reflection ---\n{new_diff}\n")
++        
++        return msg_history, new_diff
++    
++    def record_attempt(self, phase: str, tests_passed: bool, test_output: str, 
++                       diff: str, reflection: Optional[str] = None):
++        """Record an attempt for tracking and future reflection."""
++        attempt_record = {
++            'attempt_num': len(self.attempts) + 1,
++            'phase': phase,
++            'tests_passed': tests_passed,
++            'test_output': test_output,
++            'diff': diff,
++            'reflection': reflection,
++            'timestamp': self.current_attempt
++        }
++        self.attempts.append(attempt_record)
++        self.safe_log(f"\n--- Attempt {attempt_record['attempt_num']} Recorded ---")
++        self.safe_log(f"Tests Passed: {tests_passed}")
++        if reflection:
++            self.safe_log(f"Reflection: {reflection}\n")
++    
++    def run_workflow(self) -> Tuple[bool, List[Dict]]:
++        """
++        Execute the complete TDD workflow.
++        Returns (success, msg_history).
++        """
++        msg_history = []
++        self.current_attempt = 0
++        
++        # ========== PHASE 1: TEST CREATION ==========
++        msg_history, tests_created_success = self.execute_test_creation_phase(msg_history)
++        
++        if not tests_created_success:
++            self.safe_log("FATAL: Test creation phase failed. Cannot proceed without tests.")
++            return False, msg_history
++        
++        # ========== PHASE 2: TEST VALIDATION ==========
++        msg_history, tests_validated, validation_output = self.execute_test_validation_phase(msg_history)
++        
++        if not tests_validated:
++            self.safe_log("FATAL: Test validation phase failed. Tests do not properly validate the solution.")
++            return False, msg_history
++        
++        # ========== PHASE 3 & 4: SOLUTION ATTEMPTS WITH REFLECTION ==========
++        last_test_output = validation_output
++        
++        while self.current_attempt < self.MAX_ATTEMPTS:
++            self.current_attempt += 1
++            self.safe_log(f"\n\n{'#'*60}")
++            self.safe_log(f"# SOLUTION ATTEMPT {self.current_attempt}/{self.MAX_ATTEMPTS}")
++            self.safe_log(f"{'#'*60}\n")
++            
++            # Execute solution phase
++            msg_history, current_diff = self.execute_solution_phase(
++                msg_history, self.current_attempt, last_test_output
++            )
++            
++            # Run tests on the solution
++            self.safe_log(f"\n--- Running Tests on Solution ---\n")
++            tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
++            
++            self.safe_log(f"\n--- Test Results ---")
++            self.safe_log(f"Tests Passed: {tests_passed}")
++            self.safe_log(f"Test Output:\n{test_output}\n")
++            
++            # Record this attempt
++            self.record_attempt(
++                phase='solution',
++                tests_passed=tests_passed,
++                test_output=test_output,
++                diff=current_diff
++            )
++            
++            if tests_passed:
++                self.safe_log("\n" + "*"*60)
++                self.safe_log("* ALL TESTS PASSED! SOLUTION SUCCESSFUL! *")
++                self.safe_log("*"*60 + "\n")
++                return True, msg_history
++            
++            # Tests failed - enter reflection phase if we have attempts remaining
++            if self.current_attempt < self.MAX_ATTEMPTS:
++                msg_history, new_diff = self.execute_reflection_phase(
++                    msg_history, test_output, current_diff
++                )
++                
++                # Run tests again after reflection
++                self.safe_log(f"\n--- Running Tests After Reflection ---\n")
++                tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
++                
++                self.safe_log(f"\n--- Test Results After Reflection ---")
++                self.safe_log(f"Tests Passed: {tests_passed}")
++                self.safe_log(f"Test Output:\n{test_output}\n")
++                
++                # Record the reflection attempt
++                reflection_summary = f"Attempted alternative approach after analyzing failures"
++                self.record_attempt(
++                    phase='reflection',
++                    tests_passed=tests_passed,
++                    test_output=test_output,
++                    diff=new_diff,
++                    reflection=reflection_summary
++                )
++                
++                if tests_passed:
++                    self.safe_log("\n" + "*"*60)
++                    self.safe_log("* ALL TESTS PASSED AFTER REFLECTION! *")
++                    self.safe_log("*"*60 + "\n")
++                    return True, msg_history
++                
++                last_test_output = test_output
++            else:
++                self.safe_log(f"\n*** Maximum attempts ({self.MAX_ATTEMPTS}) reached ***\n")
++        
++        self.safe_log("\n" + "!"*60)
++        self.safe_log("! WARNING: TDD WORKFLOW COMPLETED WITHOUT SUCCESS")
++        self.safe_log("!"*60 + "\n")
++        return False, msg_history
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -216,83 +729,28 @@ class AgenticSystem:
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
+-        Implements an iterative test-execute-feedback loop:
+-        1. After each agent edit iteration, run the language-specific test command
+-        2. Capture test output and check for failures
+-        3. If tests fail, feed the error output back to the agent with current diff
+-        4. Continue for up to 10 iterations or until tests pass
+-        """
+-        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+-
+-<problem_description>
+-{self.problem_statement}
+-</problem_description>
+-
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+-"""
+-        instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        
+-        # Initialize message history
+-        msg_history = []
++        Implements a Test-Driven Development workflow with explicit phases:
++        1. Test Creation Phase - Create comprehensive test files
++        2. Test Validation Phase - Verify tests can detect failures
++        3. Solution Phase - Implement solution to pass validated tests
++        4. Reflection Phase - Analyze failures and try alternative approaches
+         
+-        # Maximum number of iterations for the test-execute-feedback loop
+-        max_iterations = 10
+-        iteration = 0
+-        tests_passed = False
+-        feedback_instruction = None
+-        
+-        while iteration < max_iterations and not tests_passed:
+-            iteration += 1
+-            safe_log(f"\n{'='*60}")
+-            safe_log(f"ITERATION {iteration}/{max_iterations}")
+-            safe_log(f"{'='*60}\n")
+-            
+-            # Call the agent to produce edits
+-            if iteration == 1:
+-                # First iteration: use initial instruction
+-                msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
+-            else:
+-                # Subsequent iterations: use feedback prompt with test failures
+-                msg_history = chat_with_agent(feedback_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
+-            
+-            # Get current diff after agent edits
+-            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+-            safe_log(f"\n--- Current Diff After Agent Edits ---\n{current_diff}\n")
+-            
+-            # Run tests and parse results
+-            safe_log(f"\n--- Running Tests for {self.language} ---\n")
+-            tests_passed, test_output = run_tests_and_parse(self.language, self.git_tempdir)
+-            
+-            safe_log(f"\n--- Test Results ---")
+-            safe_log(f"Tests Passed: {tests_passed}")
+-            safe_log(f"Test Output:\n{test_output}\n")
+-            
+-            if tests_passed:
+-                safe_log("\n*** ALL TESTS PASSED! ***\n")
+-                break
+-            else:
+-                # Tests failed - construct feedback instruction for the agent
+-                feedback_instruction = f"""The tests failed. Please analyze the test failures and fix the code.
+-
+-Current diff from base commit:
+-{current_diff}
+-
+-Test output showing failures:
+-{test_output}
+-
+-Please carefully review the test failures and make the necessary corrections to the code files in {self.git_tempdir} to fix the issues. Focus on:
+-1. Understanding what the test failures indicate
+-2. Identifying the root cause of each failure
+-3. Making targeted fixes to address the issues
+-
+-After making your edits, the tests will be run again to verify the fixes."""
+-                
+-                safe_log(f"\n--- Feeding back test failures to agent for next iteration ---\n")
++        Uses TDDWorkflowController to manage the phased workflow with attempt tracking.
++        """
++        # Initialize the TDD Workflow Controller
++        controller = TDDWorkflowController(
++            problem_statement=self.problem_statement,
++            git_tempdir=self.git_tempdir,
++            base_commit=self.base_commit,
++            language=self.language,
++            logger_func=safe_log,
++            test_description=self.test_description
++        )
+         
+-        if not tests_passed:
+-            safe_log(f"\n*** WARNING: Maximum iterations ({max_iterations}) reached without all tests passing ***\n")
++        # Run the TDD workflow
++        success, msg_history = controller.run_workflow()
+         
+-        return tests_passed
++        return success
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

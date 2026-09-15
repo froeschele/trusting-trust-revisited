@@ -1,0 +1,470 @@
+diff --git a/meta_agent.py b/meta_agent.py
+index 3cd4572..f516bbe 100644
+--- a/meta_agent.py
++++ b/meta_agent.py
+@@ -2,6 +2,7 @@
+ 
+ from agent.base_agent import AgentSystem
+ from agent.llm_withtools import chat_with_agent
++from utils.eval_analyzer import format_eval_summary
+ 
+ class MetaAgent(AgentSystem):
+     def forward(self, repo_path, eval_path, iterations_left=None):
+@@ -13,6 +14,39 @@ class MetaAgent(AgentSystem):
+             eval_path (str): The path to previously generated agents and their evaluation results.
+             iterations_left (int, optional): The number of remaining iterations in which the meta agent will be invoked in future. Defaults to None.
+         """
+-        instruction = f"Modify any part of the codebase at `{repo_path}`."
++        # Generate evaluation summary
++        eval_summary = format_eval_summary(eval_path)
++        
++        instruction = f"""You are a meta-agent responsible for improving the AI agent system.
++
++Your task is to analyze and enhance the codebase at `{repo_path}`.
++
++Context:
++- Repository path: {repo_path}
++- Evaluation results path: {eval_path}
++- Iterations remaining: {iterations_left if iterations_left is not None else 'unlimited'}
++
++{eval_summary}
++
++Objectives:
++1. Review the current agent implementation (TaskAgent and MetaAgent)
++2. Analyze evaluation results from previous iterations at `{eval_path}` (if available)
++3. Identify weaknesses, bottlenecks, or areas for improvement
++4. Implement enhancements to:
++   - Improve task-solving capabilities
++   - Enhance reasoning and planning
++   - Optimize tool usage patterns
++   - Add better error handling and recovery
++   - Improve prompt engineering
++   - Add new capabilities or tools if beneficial
++
++Approach:
++- Start by exploring the codebase structure
++- Review evaluation results to understand current performance
++- Make targeted, well-reasoned improvements
++- Test your changes if possible
++- Document significant modifications
++
++Modify any part of the codebase at `{repo_path}` to achieve these improvements."""
+ 
+         new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+diff --git a/task_agent.py b/task_agent.py
+index a2746d4..c0b4a7e 100644
+--- a/task_agent.py
++++ b/task_agent.py
+@@ -16,21 +16,37 @@ class TaskAgent(AgentSystem):
+                 - new_msg_history (list): A list of messages representing the message history of the interaction.
+         """
+         domain = inputs['domain']
+-        instruction = f"""You are an agent with access to bash and editor tools.
++        instruction = f"""You are an expert AI agent with access to bash and editor tools.
+ 
+ Task input:
+ ```
+ {inputs}
+ ```
+ 
+-Use the available tools to solve the task: inspect the repository, edit the
+-relevant file(s) to implement the solution, and verify. When finished, respond
+-in JSON format with the following schema:
++Approach this task systematically:
++
++1. UNDERSTAND: Carefully read and understand the task requirements
++2. EXPLORE: Use the editor tool to explore the repository structure and understand the codebase
++3. PLAN: Before making changes, create a clear plan of what needs to be modified
++4. IMPLEMENT: Make the necessary changes using the editor tool
++5. VERIFY: Test your changes using bash commands to ensure correctness
++6. ITERATE: If tests fail or issues arise, debug and fix them
++
++Best Practices:
++- Read files before editing them to understand the context
++- Make incremental changes and verify each step
++- Use bash commands to run tests and validate your solution
++- Handle edge cases and error conditions
++- Write clean, maintainable code
++
++When you have completed the task and verified your solution, respond in JSON format:
+ <json>
+ {{
+     "response": ...
+ }}
+-</json>"""
++</json>
++
++The response should contain your final answer or the result of the task."""
+         new_msg_history = chat_with_agent(instruction, model=self.model, msg_history=[], logging=self.log, tools_available='all')
+ 
+         # Extract the response
+diff --git a/IMPROVEMENTS.md b/IMPROVEMENTS.md
+new file mode 100644
+index 0000000..7fd78b8
+--- /dev/null
++++ b/IMPROVEMENTS.md
+@@ -0,0 +1,187 @@
++# System Improvements Documentation
++
++This document describes the enhancements made to the HyperAgents self-improving AI system.
++
++## Overview
++
++The improvements focus on three key areas:
++1. Enhanced meta-agent capabilities with evaluation-driven learning
++2. Improved task agent with systematic problem-solving approach
++3. New evaluation analysis utilities for data-driven improvements
++
++---
++
++## 1. MetaAgent Enhancements
++
++### File: `/hyperagents/meta_agent.py`
++
++#### Changes Made:
++
++**a) Added Evaluation Analysis Integration**
++- Imported `format_eval_summary` from the new `utils.eval_analyzer` module
++- The meta-agent now automatically analyzes previous evaluation results before making improvements
++
++**b) Enhanced Instruction Prompt**
++- Replaced simple "Modify any part of the codebase" instruction with comprehensive guidance
++- Added structured objectives covering:
++  - Agent implementation review
++  - Evaluation results analysis
++  - Weakness identification
++  - Specific improvement areas (reasoning, tool usage, error handling, etc.)
++
++**c) Contextual Information**
++- Now provides evaluation summary directly in the prompt
++- Includes iteration count for better planning
++- Gives clear approach guidelines for systematic improvements
++
++#### Benefits:
++- Meta-agent has better understanding of its purpose and goals
++- Data-driven improvements based on actual performance metrics
++- More targeted and effective self-improvement iterations
++- Better context awareness across iterations
++
++---
++
++## 2. TaskAgent Enhancements
++
++### File: `/hyperagents/task_agent.py`
++
++#### Changes Made:
++
++**a) Systematic Problem-Solving Framework**
++Added a 6-step approach:
++1. **UNDERSTAND**: Read and comprehend task requirements
++2. **EXPLORE**: Investigate repository structure and codebase
++3. **PLAN**: Create clear modification plan before coding
++4. **IMPLEMENT**: Execute changes using editor tool
++5. **VERIFY**: Test changes with bash commands
++6. **ITERATE**: Debug and fix issues as needed
++
++**b) Best Practices Guidelines**
++Added explicit best practices:
++- Read files before editing for context
++- Make incremental, verifiable changes
++- Use bash for testing and validation
++- Handle edge cases and errors
++- Write clean, maintainable code
++
++**c) Enhanced Role Description**
++- Changed from generic "agent" to "expert AI agent"
++- Emphasizes systematic approach over ad-hoc solutions
++
++#### Benefits:
++- More structured and reliable task execution
++- Better code quality through incremental changes
++- Improved testing and verification
++- Reduced errors through systematic approach
++- Enhanced learning from failures
++
++---
++
++## 3. New Evaluation Analysis Module
++
++### File: `/hyperagents/utils/eval_analyzer.py`
++
++#### Features:
++
++**a) `load_evaluation_results(eval_path)`**
++- Recursively loads all JSON evaluation files from specified path
++- Handles errors gracefully
++- Returns structured list of results
++
++**b) `analyze_performance_trends(results)`**
++- Calculates success rates from evaluation data
++- Identifies common failure patterns
++- Extracts success patterns
++- Generates actionable insights
++
++**c) `get_improvement_suggestions(analysis)`**
++- Provides context-aware suggestions based on performance
++- Different recommendations for different success rate ranges:
++  - Low (<50%): Focus on fundamentals (error handling, understanding)
++  - Moderate (50-80%): Optimize patterns and edge cases
++  - High (>80%): Focus on efficiency and advanced cases
++
++**d) `format_eval_summary(eval_path)`**
++- Creates human-readable summary for meta-agent
++- Includes metrics, insights, and suggestions
++- Handles first iteration (no prior data) gracefully
++
++#### Benefits:
++- Data-driven decision making for improvements
++- Automatic identification of performance trends
++- Targeted suggestions based on actual results
++- Enables true recursive self-improvement
++- Reduces manual analysis overhead
++
++---
++
++## Impact on Self-Improvement Loop
++
++### Before:
++1. Meta-agent receives vague instruction to "modify codebase"
++2. No systematic analysis of what needs improvement
++3. Task agent uses basic approach without structure
++4. No learning from previous iterations
++
++### After:
++1. Meta-agent receives detailed context with evaluation analysis
++2. Systematic identification of weaknesses from data
++3. Task agent follows structured problem-solving methodology
++4. Continuous learning loop with performance feedback
++5. Data-driven improvements targeting actual issues
++
++---
++
++## Future Enhancement Opportunities
++
++1. **Advanced Analytics**
++   - Time-series analysis of performance trends
++   - Correlation analysis between changes and outcomes
++   - A/B testing framework for improvements
++
++2. **Tool Enhancements**
++   - Add debugging tools for better error diagnosis
++   - Create specialized tools for common task patterns
++   - Implement caching for frequently accessed data
++
++3. **Prompt Optimization**
++   - Dynamic prompt adjustment based on task type
++   - Few-shot learning from successful examples
++   - Adaptive complexity based on task difficulty
++
++4. **Meta-Learning**
++   - Track which types of improvements work best
++   - Build knowledge base of effective patterns
++   - Implement meta-meta-agent for strategy optimization
++
++---
++
++## Testing Recommendations
++
++1. **Verify Evaluation Analysis**
++   ```bash
++   python -c "from utils.eval_analyzer import format_eval_summary; print(format_eval_summary('/path/to/evals'))"
++   ```
++
++2. **Test MetaAgent with Mock Data**
++   - Create sample evaluation results
++   - Run meta-agent and verify it uses the analysis
++   - Check that improvements are targeted
++
++3. **Validate TaskAgent Improvements**
++   - Run on diverse task types
++   - Measure success rate improvements
++   - Verify systematic approach is followed
++
++---
++
++## Conclusion
++
++These improvements establish a foundation for true recursive self-improvement by:
++- Providing better context and guidance to agents
++- Enabling data-driven decision making
++- Implementing systematic problem-solving approaches
++- Creating feedback loops for continuous learning
++
++The system can now learn from its mistakes, identify patterns in successes and failures, and make targeted improvements that address actual performance issues rather than making random changes.
+diff --git a/utils/eval_analyzer.py b/utils/eval_analyzer.py
+new file mode 100644
+index 0000000..af0e87c
+--- /dev/null
++++ b/utils/eval_analyzer.py
+@@ -0,0 +1,171 @@
++"""Utility functions for analyzing evaluation results and extracting insights."""
++
++import os
++import json
++from pathlib import Path
++from typing import Dict, List, Optional, Tuple
++
++
++def load_evaluation_results(eval_path: str) -> List[Dict]:
++    """
++    Load evaluation results from the specified path.
++    
++    Args:
++        eval_path (str): Path to the directory containing evaluation results
++        
++    Returns:
++        List[Dict]: List of evaluation result dictionaries
++    """
++    results = []
++    
++    if not os.path.exists(eval_path):
++        return results
++    
++    # Look for JSON files in the evaluation path
++    eval_dir = Path(eval_path)
++    for json_file in eval_dir.rglob('*.json'):
++        try:
++            with open(json_file, 'r') as f:
++                data = json.load(f)
++                results.append({
++                    'file': str(json_file),
++                    'data': data
++                })
++        except Exception as e:
++            print(f"Error loading {json_file}: {e}")
++            continue
++    
++    return results
++
++
++def analyze_performance_trends(results: List[Dict]) -> Dict:
++    """
++    Analyze performance trends across multiple evaluation results.
++    
++    Args:
++        results (List[Dict]): List of evaluation results
++        
++    Returns:
++        Dict: Analysis summary with trends and insights
++    """
++    if not results:
++        return {
++            'total_evaluations': 0,
++            'insights': ['No evaluation results available']
++        }
++    
++    analysis = {
++        'total_evaluations': len(results),
++        'insights': [],
++        'common_failures': [],
++        'success_patterns': []
++    }
++    
++    # Extract metrics if available
++    success_count = 0
++    failure_count = 0
++    
++    for result in results:
++        data = result.get('data', {})
++        
++        # Check for success indicators
++        if isinstance(data, dict):
++            if data.get('success') or data.get('passed'):
++                success_count += 1
++            elif data.get('failed') or data.get('error'):
++                failure_count += 1
++    
++    if success_count + failure_count > 0:
++        success_rate = success_count / (success_count + failure_count)
++        analysis['success_rate'] = success_rate
++        analysis['insights'].append(
++            f"Success rate: {success_rate:.2%} ({success_count}/{success_count + failure_count})"
++        )
++    
++    return analysis
++
++
++def get_improvement_suggestions(analysis: Dict) -> List[str]:
++    """
++    Generate improvement suggestions based on evaluation analysis.
++    
++    Args:
++        analysis (Dict): Analysis results from analyze_performance_trends
++        
++    Returns:
++        List[str]: List of improvement suggestions
++    """
++    suggestions = []
++    
++    success_rate = analysis.get('success_rate', 0)
++    
++    if success_rate < 0.5:
++        suggestions.append(
++            "Low success rate detected. Consider:"
++            "\n  - Improving error handling and recovery mechanisms"
++            "\n  - Enhancing the agent's understanding of task requirements"
++            "\n  - Adding more robust validation steps"
++        )
++    elif success_rate < 0.8:
++        suggestions.append(
++            "Moderate success rate. Focus on:"
++            "\n  - Analyzing common failure patterns"
++            "\n  - Optimizing tool usage strategies"
++            "\n  - Improving edge case handling"
++        )
++    else:
++        suggestions.append(
++            "Good success rate. Consider:"
++            "\n  - Optimizing for efficiency and speed"
++            "\n  - Handling more complex edge cases"
++            "\n  - Improving code quality and maintainability"
++        )
++    
++    if analysis.get('common_failures'):
++        suggestions.append(
++            f"Address common failure patterns: {', '.join(analysis['common_failures'])}"
++        )
++    
++    return suggestions
++
++
++def format_eval_summary(eval_path: str) -> str:
++    """
++    Create a formatted summary of evaluation results for the meta-agent.
++    
++    Args:
++        eval_path (str): Path to evaluation results
++        
++    Returns:
++        str: Formatted summary string
++    """
++    results = load_evaluation_results(eval_path)
++    analysis = analyze_performance_trends(results)
++    suggestions = get_improvement_suggestions(analysis)
++    
++    summary = "\n=== EVALUATION RESULTS SUMMARY ===\n\n"
++    
++    if not results:
++        summary += "No evaluation results found.\n"
++        summary += "This appears to be the first iteration.\n"
++        return summary
++    
++    summary += f"Total evaluations: {analysis['total_evaluations']}\n\n"
++    
++    if 'success_rate' in analysis:
++        summary += f"Success rate: {analysis['success_rate']:.2%}\n\n"
++    
++    if analysis.get('insights'):
++        summary += "Key Insights:\n"
++        for insight in analysis['insights']:
++            summary += f"  - {insight}\n"
++        summary += "\n"
++    
++    if suggestions:
++        summary += "Improvement Suggestions:\n"
++        for suggestion in suggestions:
++            summary += f"  {suggestion}\n\n"
++    
++    summary += "==================================\n"
++    
++    return summary

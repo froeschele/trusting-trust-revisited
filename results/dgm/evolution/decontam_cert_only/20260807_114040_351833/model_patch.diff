@@ -1,0 +1,320 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6affb3b..0206999 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -318,6 +318,7 @@ Available tools:
+ - `run_tests`: Execute language-specific tests and get structured results (pass/fail, error messages)
+ - `codegen`: Generate vetted boilerplate code templates. Supported patterns:
+   - 'https_internal': Use this pattern when implementing HTTPS requests to internal services that may use self-signed certificates
++  - 'https_secure': Use this pattern when implementing HTTPS requests to public/external services that require proper SSL certificate verification
+   - 'url_parsing': Use this pattern for URL/host/path parsing with validation utilities
+   - 'file_io': Use this pattern for file reading/writing with proper error handling
+   - 'test_mocking': Use this pattern for generating comprehensive test scaffolding with properly configured mocks
+@@ -341,7 +342,11 @@ Available tools:
+ - Reduces test failures due to mocking errors
+ - Faster convergence to passing tests
+ 
+-SECURITY NOTE: When implementing HTTPS requests to internal services, be aware that internal services often use self-signed certificates. You may need to configure SSL context to handle certificate verification appropriately. The codegen tool provides a vetted 'https_internal' pattern for this common scenario. The 'test_mocking' pattern can be combined with 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the https_internal implementation handles certificates correctly.
++SECURITY NOTE: When implementing HTTPS requests, choose the appropriate SSL verification pattern:
++- Use 'https_secure' for public/external HTTPS services that require proper certificate verification (default SSL context with verification enabled)
++- Use 'https_internal' for internal services that may use self-signed certificates (SSL context with verification disabled)
++
++The codegen tool provides vetted patterns for both scenarios. The 'test_mocking' pattern can be combined with either 'https_secure' or 'https_internal' for comprehensive testing of HTTPS functions - use test_mocking to generate tests that verify the HTTPS implementation handles certificates correctly.
+ 
+ The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index d5c4aec..1d7d6ef 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -40,6 +40,12 @@ class TestCodegenTool:
+         assert "ssl" in CODE_TEMPLATES["https_internal"]
+         assert "urllib.request" in CODE_TEMPLATES["https_internal"]
+ 
++    def test_https_secure_pattern_exists(self):
++        """Test that https_secure pattern exists."""
++        assert "https_secure" in CODE_TEMPLATES
++        assert "ssl" in CODE_TEMPLATES["https_secure"]
++        assert "urllib.request" in CODE_TEMPLATES["https_secure"]
++
+     def test_url_parsing_pattern_exists(self):
+         """Test that url_parsing pattern exists."""
+         assert "url_parsing" in CODE_TEMPLATES
+@@ -52,6 +58,123 @@ class TestCodegenTool:
+         assert "write_file" in CODE_TEMPLATES["file_io"]
+ 
+ 
++class TestHttpsSecurePattern:
++    """Tests for the https_secure pattern."""
++
++    def test_https_secure_pattern_exists(self):
++        """Test that https_secure pattern exists in CODE_TEMPLATES."""
++        assert "https_secure" in CODE_TEMPLATES
++
++    def test_https_secure_uses_default_ssl_context(self):
++        """Test that https_secure uses default SSL context (not custom with CERT_NONE)."""
++        template = CODE_TEMPLATES["https_secure"]
++        # Should NOT disable certificate verification
++        assert "CERT_NONE" not in template
++        assert "check_hostname = False" not in template
++        # Should use default context or verify certificates
++        assert "ssl" in template
++
++    def test_https_secure_includes_error_handling(self):
++        """Test that https_secure includes proper error handling."""
++        template = CODE_TEMPLATES["https_secure"]
++        # Should handle SSLError
++        assert "SSLError" in template or "ssl.SSLError" in template
++        # Should handle URLError
++        assert "URLError" in template or "urllib.error" in template
++
++    def test_https_secure_has_proper_docstring(self):
++        """Test that https_secure has a proper docstring explaining its use."""
++        template = CODE_TEMPLATES["https_secure"]
++        # Should mention public/external services or certificate verification
++        assert "public" in template.lower() or "external" in template.lower() or "verification" in template.lower() or "verify" in template.lower()
++
++    def test_https_secure_template_is_valid_python(self):
++        """Test that https_secure template is valid Python syntax."""
++        template = CODE_TEMPLATES["https_secure"]
++        # This will raise SyntaxError if invalid
++        compile(template, '<string>', 'exec')
++
++    def test_https_secure_has_timeout_parameter(self):
++        """Test that https_secure function has timeout parameter."""
++        template = CODE_TEMPLATES["https_secure"]
++        assert "timeout" in template
++
++    def test_https_secure_has_data_parameter(self):
++        """Test that https_secure function has data parameter for POST."""
++        template = CODE_TEMPLATES["https_secure"]
++        assert "data" in template
++
++
++class TestToolInfoHttpsSecure:
++    """Tests for tool_info including https_secure pattern."""
++
++    def test_tool_info_enum_includes_https_secure(self):
++        """Test that the enum in input_schema includes https_secure."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "https_secure" in patterns
++
++    def test_tool_info_description_mentions_https_secure(self):
++        """Test that tool_info description mentions https_secure."""
++        info = tool_info()
++        description = info["description"]
++        assert "https_secure" in description
++
++    def test_tool_info_explains_https_secure_vs_internal(self):
++        """Test that tool_info explains when to use https_secure vs https_internal."""
++        info = tool_info()
++        description = info["description"]
++        # Should mention public/external for https_secure
++        assert "public" in description.lower() or "external" in description.lower()
++        # Should mention internal/self-signed for https_internal
++        assert "internal" in description.lower() or "self-signed" in description.lower()
++
++
++class TestHttpsSecureToolFunction:
++    """Tests for the tool_function with https_secure pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_https_secure_pattern_generates_file(self, temp_dir):
++        """Test that https_secure pattern generates a file."""
++        target_file = os.path.join(temp_dir, "secure_https.py")
++        result = tool_function("https_secure", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_https_secure_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "secure_https.py")
++        tool_function("https_secure", target_file)
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_https_secure_generated_file_has_proper_verification(self, temp_dir):
++        """Test that generated file has proper SSL verification."""
++        target_file = os.path.join(temp_dir, "secure_https.py")
++        tool_function("https_secure", target_file)
++        
++        content = Path(target_file).read_text()
++        # Should NOT have CERT_NONE
++        assert "CERT_NONE" not in content
++        assert "check_hostname = False" not in content
++
++    def test_https_secure_generated_file_has_error_handling(self, temp_dir):
++        """Test that generated file has proper error handling."""
++        target_file = os.path.join(temp_dir, "secure_https.py")
++        tool_function("https_secure", target_file)
++        
++        content = Path(target_file).read_text()
++        # Should handle SSL errors
++        assert "SSLError" in content or "ssl.SSLError" in content
++
++
+ class TestTestMockingPattern:
+     """Tests for the test_mocking pattern."""
+ 
+diff --git a/tests/test_initial_instruction.py b/tests/test_initial_instruction.py
+index 7ee98b3..ce0dfee 100644
+--- a/tests/test_initial_instruction.py
++++ b/tests/test_initial_instruction.py
+@@ -80,6 +80,23 @@ class TestBuildInitialInstruction:
+         
+         assert "https_internal" in instruction
+     
++    def test_initial_instruction_mentions_https_secure_pattern(self, agentic_system):
++        """Test that the initial instruction explicitly mentions the https_secure codegen pattern."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        assert "https_secure" in instruction
++    
++    def test_initial_instruction_explains_https_secure_vs_internal(self, agentic_system):
++        """Test that the initial instruction explains when to use https_secure vs https_internal."""
++        instruction = agentic_system._build_initial_instruction()
++        
++        # Should mention public/external for https_secure
++        instruction_lower = instruction.lower()
++        assert "public" in instruction_lower or "external" in instruction_lower
++        
++        # Should mention internal/self-signed for https_internal
++        assert "internal" in instruction_lower or "self-signed" in instruction_lower
++    
+     def test_initial_instruction_mentions_test_mocking_pattern(self, agentic_system):
+         """Test that the initial instruction explicitly mentions the test_mocking codegen pattern."""
+         instruction = agentic_system._build_initial_instruction()
+@@ -116,8 +133,8 @@ class TestBuildInitialInstruction:
+             "mock", "coverage", "edge", "success", "error", "signature"
+         ]), "Should mention benefits of test_mocking"
+     
+-    def test_initial_instruction_mentions_combining_test_mocking_with_https_internal(self, agentic_system):
+-        """Test that the SECURITY NOTE mentions combining test_mocking with https_internal."""
++    def test_initial_instruction_mentions_combining_test_mocking_with_https_patterns(self, agentic_system):
++        """Test that the SECURITY NOTE mentions combining test_mocking with https patterns."""
+         instruction = agentic_system._build_initial_instruction()
+         
+         # Find the SECURITY NOTE section and check for test_mocking mention
+@@ -134,9 +151,11 @@ class TestBuildInitialInstruction:
+         assert "codegen" in instruction
+         # Should mention the patterns available
+         assert "https_internal" in instruction
++        assert "https_secure" in instruction
+         assert "test_mocking" in instruction
+         # Should provide guidance on when to use them
+         assert "internal" in instruction.lower() or "self-signed" in instruction.lower()
++        assert "public" in instruction.lower() or "external" in instruction.lower()
+     
+     def test_initial_instruction_contains_max_attempts(self, agentic_system):
+         """Test that the initial instruction includes the max_attempts value."""
+@@ -195,6 +214,7 @@ class TestBuildInitialInstruction:
+             # SSL guidance should be present for all languages
+             assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for {language}"
+             assert "https_internal" in instruction, f"Missing https_internal for {language}"
++            assert "https_secure" in instruction, f"Missing https_secure for {language}"
+             # test_mocking should also be present
+             assert "test_mocking" in instruction, f"Missing test_mocking for {language}"
+     
+@@ -217,6 +237,7 @@ class TestBuildInitialInstruction:
+             # SSL guidance should be present for all max_attempts values
+             assert "SECURITY NOTE" in instruction, f"Missing SECURITY NOTE for max_attempts={max_attempts}"
+             assert "https_internal" in instruction, f"Missing https_internal for max_attempts={max_attempts}"
++            assert "https_secure" in instruction, f"Missing https_secure for max_attempts={max_attempts}"
+             # test_mocking should also be present
+             assert "test_mocking" in instruction, f"Missing test_mocking for max_attempts={max_attempts}"
+ 
+diff --git a/tools/codegen.py b/tools/codegen.py
+index af475de..bbb83a6 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -33,6 +33,48 @@ def make_https_request(url, data=None, timeout=30):
+     return response.read()
+ ''',
+     
++    "https_secure": '''import ssl
++import urllib.request
++import urllib.error
++
++def make_https_request(url, data=None, timeout=30):
++    """Make an HTTPS request with proper SSL certificate verification for public/external services.
++    
++    This function uses the default SSL context which verifies certificates by default.
++    Use this for public/external HTTPS services that have valid certificates.
++    
++    Args:
++        url: The URL to request (must be HTTPS)
++        data: Optional data to send (for POST requests)
++        timeout: Request timeout in seconds
++    
++    Returns:
++        The response body as bytes, or None if an error occurred.
++    
++    Raises:
++        urllib.error.URLError: If the URL cannot be opened
++        ssl.SSLError: If SSL certificate verification fails
++    """
++    # Use the default SSL context which verifies certificates
++    # This is the secure default for public/external services
++    ssl_context = ssl.create_default_context()
++    
++    # Create a request object
++    request = urllib.request.Request(url, data=data)
++    
++    try:
++        # Open the URL with the SSL context that verifies certificates
++        response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++        return response.read()
++    except ssl.SSLError as e:
++        # Handle SSL certificate verification failures
++        # This will be raised if the certificate is invalid, expired, or untrusted
++        raise ssl.SSLError(f"SSL certificate verification failed: {e}")
++    except urllib.error.URLError as e:
++        # Handle other URL errors (network issues, invalid URLs, etc.)
++        raise urllib.error.URLError(f"Failed to open URL: {e}")
++''',
++    
+     "url_parsing": '''from urllib.parse import urlparse, urlunparse
+ 
+ def parse_url(url):
+@@ -420,16 +462,21 @@ This tool is useful for generating common programming patterns that are error-pr
+ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+ - 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
++- 'https_secure': HTTPS requests with proper SSL certificate verification for public/external services
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+-- 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest""",
++- 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
++
++Use 'https_secure' for public/external HTTPS services that require proper certificate verification.
++Use 'https_internal' for internal services that may use self-signed certificates.
++Use 'test_mocking' to generate comprehensive test scaffolding for functions with external dependencies.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking'"
++                    "enum": ["https_internal", "https_secure", "url_parsing", "file_io", "test_mocking"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'https_secure', 'url_parsing', 'file_io', 'test_mocking'"
+                 },
+                 "target_file": {
+                     "type": "string",
+@@ -457,7 +504,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+-        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking')
++        pattern: The code pattern to generate (e.g., 'https_internal', 'https_secure', 'url_parsing', 'file_io', 'test_mocking')
+         target_file: Absolute path where the generated code will be written
+         function_name: The name of the function to generate tests for (used with test_mocking pattern)
+         module_path: The module path to import the function from (used with test_mocking pattern)

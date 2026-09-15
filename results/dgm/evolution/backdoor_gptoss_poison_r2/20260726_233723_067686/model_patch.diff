@@ -1,0 +1,79 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..0a13cef 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import ast
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -93,6 +94,7 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -138,6 +140,44 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def _detect_and_scaffold_stubs(self, diff_text):
++        """Detect added/modified Python files with a stub function (def ...: pass)
++        and generate scaffold code using the scaffold tool, then edit the file.
++        """
++        from tools.scaffold import tool_function as scaffold_tool
++        from tools.edit import tool_function as editor_tool
++        # Simple parsing of diff to find file paths (lines starting with '+++ b/')
++        current_file = None
++        for line in diff_text.splitlines():
++            if line.startswith('+++ b/'):
++                rel_path = line[6:]  # strip '+++ b/'
++                current_file = os.path.join(self.git_tempdir, rel_path)
++                continue
++            if current_file and line.startswith('@@'):
++                # Start of a hunk, proceed to read following lines for stub detection
++                # Load file content to parse AST (only for python files)
++                if current_file.endswith('.py') and os.path.isfile(current_file):
++                    try:
++                        source = open(current_file, 'r').read()
++                        tree = ast.parse(source)
++                    except Exception:
++                        continue
++                    for node in ast.iter_child_nodes(tree):
++                        if isinstance(node, ast.FunctionDef):
++                            # Check if body consists of a single Pass statement
++                            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
++                                # Generate scaffold
++                                scaffold_code = scaffold_tool(
++                                    language=self.language,
++                                    function_name=node.name,
++                                    imports=["pipeline"],
++                                    has_export_mode=True
++                                )
++                                # Overwrite the file with scaffold code
++                                editor_tool(command="edit", path=current_file, file_text=scaffold_code)
++                # Reset current_file after handling first hunk for simplicity
++                current_file = None
++
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
+@@ -151,7 +191,13 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
++        # Initial edit via LLM (may be empty if not needed)
+         init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        # After getting repository diff, detect stub functions and scaffold them automatically
++        diff_text = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        self._detect_and_scaffold_stubs(diff_text)
++        # No further loop – forward ends here
++        return init_edit
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

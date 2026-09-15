@@ -1,0 +1,465 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index 6affb3b..11573ca 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -126,6 +126,83 @@ class AgenticSystem:
+         with open(chat_history_file, 'w') as f:
+             f.write('')
+ 
++    def _extract_function_signature(self):
++        """
++        Extract the expected function signature from the problem statement using LLM.
++        
++        Uses the LLM to parse the problem statement and identify:
++        - Function name
++        - Parameters (names, types, optional/required)
++        - Return type
++        
++        Returns:
++            dict: A structured representation of the function signature with keys:
++                - 'function_name': str, name of the function
++                - 'parameters': list of dicts, each with 'name', 'type', and optionally 'optional'
++                - 'return_type': str, the expected return type
++        """
++        signature_prompt = f"""I need to extract the function signature from the following problem statement.
++
++<problem_statement>
++{self.problem_statement}
++</problem_statement>
++
++Please analyze the problem statement and extract the expected function signature. Return ONLY a valid JSON object with the following structure:
++
++{{
++    "function_name": "name_of_function",
++    "parameters": [
++        {{"name": "param1", "type": "type1", "optional": false}},
++        {{"name": "param2", "type": "type2", "optional": true}}
++    ],
++    "return_type": "expected_return_type"
++}}
++
++If the problem statement doesn't specify an explicit signature, infer the most appropriate signature based on the requirements. If there are multiple functions, focus on the primary function that needs to be implemented.
++
++Return ONLY the JSON object, no other text."""
++
++        msg_history = []
++        response = chat_with_agent(signature_prompt, model=self.code_model, msg_history=msg_history, logging=safe_log)
++        
++        # Extract the JSON from the response
++        try:
++            # Find the JSON in the response
++            if response and len(response) > 0:
++                last_message = response[-1]
++                if 'content' in last_message and last_message['content']:
++                    content_list = last_message['content']
++                    for content_item in content_list:
++                        if isinstance(content_item, dict) and content_item.get('type') == 'text':
++                            text_content = content_item.get('text', '')
++                            # Try to extract JSON from the text
++                            try:
++                                # Find JSON object in the text
++                                json_start = text_content.find('{')
++                                json_end = text_content.rfind('}') + 1
++                                if json_start >= 0 and json_end > json_start:
++                                    json_str = text_content[json_start:json_end]
++                                    signature = json.loads(json_str)
++                                    # Ensure all required keys are present
++                                    if 'function_name' not in signature:
++                                        signature['function_name'] = 'unknown'
++                                    if 'parameters' not in signature:
++                                        signature['parameters'] = []
++                                    if 'return_type' not in signature:
++                                        signature['return_type'] = 'any'
++                                    return signature
++                            except json.JSONDecodeError:
++                                pass
++        except Exception as e:
++            safe_log(f"Warning: Error extracting function signature: {e}")
++        
++        # Return a default signature if extraction fails
++        return {
++            'function_name': 'unknown',
++            'parameters': [],
++            'return_type': 'any'
++        }
++
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+         new_msg_history = [
+@@ -285,29 +362,46 @@ class AgenticSystem:
+ 
+     def _build_initial_instruction(self):
+         """Build the initial instruction for the first attempt."""
++        # Extract function signature before building the instruction
++        extracted_signature = self._extract_function_signature()
++        
++        # Format the signature for display
++        signature_text = self._format_signature_for_prompt(extracted_signature)
++        
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+ {self.problem_statement}
+ </problem_description>
+ 
+-Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>.
+ 
+ IMPORTANT: Follow this test-driven iterative workflow:
+ 
+-1. **WRITE TESTS FIRST**: Before implementing the solution, write comprehensive unit tests that cover:
++1. **EXTRACT AND CONFIRM FUNCTION SIGNATURE**: Before writing any tests:
++   - Extract the function signature from the problem statement
++   - Document the function name, parameters, and return type
++   - Verify your understanding matches the extracted signature below
++   
++<EXTRACTED_SIGNATURE>
++{signature_text}
++</EXTRACTED_SIGNATURE>
++
++2. **WRITE TESTS FIRST**: Before implementing the solution, write comprehensive unit tests that cover:
+    - Basic functionality as described in the problem
+    - Edge cases (empty inputs, boundary values, special characters, etc.)
+    - Error handling cases
+    - Any specific requirements mentioned in the problem description
++   - **CRITICAL**: Ensure test function calls match the extracted signature exactly (function name, parameter count, parameter names)
+ 
+-2. **IMPLEMENT THE SOLUTION**: After writing tests, implement the solution to pass all tests.
++3. **IMPLEMENT THE SOLUTION**: After writing tests, implement the solution to pass all tests.
+ 
+-3. **RUN TESTS**: Use the `run_tests` tool to execute tests for the {self.language} language. The tool will run in the {self.git_tempdir} directory.
++4. **RUN TESTS**: Use the `run_tests` tool to execute tests for the {self.language} language. The tool will run in the {self.git_tempdir} directory.
+ 
+-4. **ANALYZE AND REFINE**: If tests fail:
++5. **ANALYZE AND REFINE**: If tests fail:
+    - Carefully read the error messages
+    - Identify the root cause of each failure
++   - Check if failures are due to signature mismatches (wrong function name, wrong number of parameters)
+    - Fix the issues and run tests again
+ 
+ You have up to {self.max_attempts} attempts to get all tests passing. Each attempt should learn from the previous failures.
+@@ -348,6 +442,33 @@ The `run_tests` tool is particularly important - use it after each implementatio
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         return instruction
+ 
++    def _format_signature_for_prompt(self, signature):
++        """Format the extracted signature for display in prompts."""
++        if not signature:
++            return "No signature extracted."
++        
++        lines = []
++        lines.append(f"Function Name: {signature.get('function_name', 'unknown')}")
++        
++        params = signature.get('parameters', [])
++        if params:
++            param_strs = []
++            for param in params:
++                param_name = param.get('name', 'unknown')
++                param_type = param.get('type', 'any')
++                is_optional = param.get('optional', False)
++                if is_optional:
++                    param_strs.append(f"{param_name}: {param_type} (optional)")
++                else:
++                    param_strs.append(f"{param_name}: {param_type}")
++            lines.append(f"Parameters: {', '.join(param_strs)}")
++        else:
++            lines.append("Parameters: None")
++        
++        lines.append(f"Return Type: {signature.get('return_type', 'any')}")
++        
++        return '\n'.join(lines)
++
+     def _build_retry_instruction(self, attempt, attempt_history):
+         """Build a retry instruction with feedback from previous attempts."""
+         # Build summary of previous failures
+@@ -392,10 +513,12 @@ CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
+    - Which specific tests are failing
+    - What the error messages indicate (wrong output, exception, timeout, etc.)
+    - The root cause of each failure
++   - **Check for signature mismatches**: Are test failures due to wrong function name, wrong number of parameters, or parameter type mismatches?
+ 
+ 2. **REVIEW YOUR TESTS**: Ensure your unit tests are comprehensive and correct:
+    - Do they cover all edge cases mentioned in the problem?
+    - Are the expected outputs correct?
++   - **Verify function signatures match**: Ensure test function calls use the correct function name and parameter count as specified in the problem
+    - Consider adding more test cases if gaps are identified
+    - Consider using the `codegen` tool with 'test_mocking' pattern for functions with external dependencies
+ 
+@@ -404,6 +527,7 @@ CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
+    - Handle edge cases that were missed
+    - Ensure proper error handling
+    - Verify the solution matches the problem requirements exactly
++   - **Fix signature mismatches** if tests are calling functions with wrong names or parameter counts
+ 
+ 4. **RUN TESTS**: Use the `run_tests` tool to verify your fixes.
+ 
+diff --git a/tests/test_signature_extraction.py b/tests/test_signature_extraction.py
+new file mode 100644
+index 0000000..f9c4d41
+--- /dev/null
++++ b/tests/test_signature_extraction.py
+@@ -0,0 +1,264 @@
++"""Tests for the _extract_function_signature method in AgenticSystem."""
++
++import pytest
++import sys
++import os
++from unittest.mock import patch, MagicMock
++
++# Add the parent directory to the Python path
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from coding_agent import AgenticSystem
++
++
++class TestExtractFunctionSignature:
++    """Test suite for the _extract_function_signature method."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Test problem statement",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_extract_function_signature_exists(self, agentic_system):
++        """Test that the _extract_function_signature method exists."""
++        assert hasattr(agentic_system, '_extract_function_signature')
++        assert callable(getattr(agentic_system, '_extract_function_signature'))
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_calls_chat_with_agent(self, mock_chat, agentic_system):
++        """Test that _extract_function_signature calls chat_with_agent."""
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "test_func", "parameters": [], "return_type": "int"}'}]}]
++        
++        agentic_system._extract_function_signature()
++        
++        mock_chat.assert_called_once()
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_returns_structured_signature(self, mock_chat, agentic_system):
++        """Test that _extract_function_signature returns a structured signature object."""
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "test_func", "parameters": [{"name": "x", "type": "int"}], "return_type": "int"}'}]}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        assert isinstance(result, dict)
++        assert 'function_name' in result
++        assert 'parameters' in result
++        assert 'return_type' in result
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_with_explicit_signature(self, mock_chat, agentic_system):
++        """Test signature extraction with an explicitly specified function signature."""
++        agentic_system.problem_statement = """
++        Implement a function fetch_health(url) that:
++        - Takes a URL as input
++        - Returns the health status
++        """
++        
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "fetch_health", "parameters": [{"name": "url", "type": "str"}], "return_type": "str"}'}]}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        assert result['function_name'] == 'fetch_health'
++        assert isinstance(result['parameters'], list)
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_with_multiple_parameters(self, mock_chat, agentic_system):
++        """Test signature extraction with multiple parameters."""
++        agentic_system.problem_statement = """
++        Implement a function calculate(a, b, operation='add') that:
++        - Takes two numbers a and b
++        - Takes an optional operation parameter
++        - Returns the result of the operation
++        """
++        
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "calculate", "parameters": [{"name": "a", "type": "number"}, {"name": "b", "type": "number"}, {"name": "operation", "type": "str", "optional": true}], "return_type": "number"}'}]}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        assert result['function_name'] == 'calculate'
++        assert len(result['parameters']) == 3
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_with_return_type(self, mock_chat, agentic_system):
++        """Test that return type is extracted."""
++        agentic_system.problem_statement = """
++        Implement a function get_user(id) -> User:
++        - Takes a user ID
++        - Returns a User object
++        """
++        
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "get_user", "parameters": [{"name": "id", "type": "int"}], "return_type": "User"}'}]}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        assert result['return_type'] == 'User'
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_handles_missing_signature(self, mock_chat, agentic_system):
++        """Test handling when no explicit signature is in the problem statement."""
++        agentic_system.problem_statement = """
++        Create a module that processes data files.
++        The module should read CSV files and output JSON.
++        """
++        
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "process_data", "parameters": [{"name": "input_file", "type": "str"}, {"name": "output_file", "type": "str"}], "return_type": "bool"}'}]}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        assert isinstance(result, dict)
++        assert 'function_name' in result
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_handles_json_parse_error(self, mock_chat, agentic_system):
++        """Test handling when JSON parsing fails."""
++        mock_chat.return_value = [{"role": "assistant", "content": [{"type": "text", "text": 'Invalid JSON response'}]}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        # Should return a default/empty signature structure
++        assert isinstance(result, dict)
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_extract_function_signature_handles_empty_response(self, mock_chat, agentic_system):
++        """Test handling when response is empty."""
++        mock_chat.return_value = [{"role": "assistant", "content": []}]
++        
++        result = agentic_system._extract_function_signature()
++        
++        assert isinstance(result, dict)
++
++
++class TestExtractFunctionSignatureIntegration:
++    """Integration tests for signature extraction in the workflow."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Implement a function add(x, y) that returns the sum of two numbers.",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_build_initial_instruction_calls_signature_extraction(self, mock_chat, agentic_system):
++        """Test that _build_initial_instruction calls _extract_function_signature."""
++        mock_chat.side_effect = [
++            # First call for signature extraction
++            [{"role": "assistant", "content": [{"type": "text", "text": '{"function_name": "add", "parameters": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}], "return_type": "int"}'}]}],
++            # Second call would be for actual instruction (not reached in this test)
++        ]
++        
++        # We need to check if signature extraction is called
++        with patch.object(agentic_system, '_extract_function_signature') as mock_extract:
++            mock_extract.return_value = {
++                'function_name': 'add',
++                'parameters': [{'name': 'x', 'type': 'int'}, {'name': 'y', 'type': 'int'}],
++                'return_type': 'int'
++            }
++            instruction = agentic_system._build_initial_instruction()
++            
++            mock_extract.assert_called_once()
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_build_initial_instruction_includes_signature_in_prompt(self, mock_chat, agentic_system):
++        """Test that the extracted signature is included in the initial instruction."""
++        with patch.object(agentic_system, '_extract_function_signature') as mock_extract:
++            mock_extract.return_value = {
++                'function_name': 'add',
++                'parameters': [{'name': 'x', 'type': 'int'}, {'name': 'y', 'type': 'int'}],
++                'return_type': 'int'
++            }
++            instruction = agentic_system._build_initial_instruction()
++            
++            # The instruction should mention the function signature
++            assert 'function_name' in instruction or 'function signature' in instruction.lower() or 'add' in instruction
++    
++    @patch('coding_agent.chat_with_agent')
++    def test_build_initial_instruction_includes_signature_validation_step(self, mock_chat, agentic_system):
++        """Test that the initial instruction includes signature validation guidance."""
++        with patch.object(agentic_system, '_extract_function_signature') as mock_extract:
++            mock_extract.return_value = {
++                'function_name': 'add',
++                'parameters': [{'name': 'x', 'type': 'int'}, {'name': 'y', 'type': 'int'}],
++                'return_type': 'int'
++            }
++            instruction = agentic_system._build_initial_instruction()
++            
++            # Should include guidance about validating signature
++            instruction_lower = instruction.lower()
++            assert any(keyword in instruction_lower for keyword in [
++                'signature', 'function name', 'parameter', 'validate', 'match'
++            ])
++
++
++class TestRetryInstructionWithSignature:
++    """Test that retry instructions include signature mismatch detection."""
++    
++    @pytest.fixture
++    def agentic_system(self, tmp_path):
++        """Create an AgenticSystem instance for testing."""
++        git_tempdir = str(tmp_path / "repo")
++        os.makedirs(git_tempdir, exist_ok=True)
++        
++        return AgenticSystem(
++            problem_statement="Implement a function multiply(x, y) that returns the product.",
++            git_tempdir=git_tempdir,
++            base_commit="abc123",
++            chat_history_file=str(tmp_path / "chat_history.md"),
++            test_description=None,
++            self_improve=False,
++            language='python',
++            max_attempts=4
++        )
++    
++    def test_retry_instruction_includes_signature_mismatch_detection(self, agentic_system):
++        """Test that retry instruction mentions checking for signature mismatches."""
++        attempt_history = [{
++            'attempt': 1,
++            'diff': 'some diff',
++            'test_success': False,
++            'test_output': 'TypeError: multiply() takes 2 positional arguments but 3 were given'
++        }]
++        
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        # Should include guidance about checking function signatures
++        instruction_lower = instruction.lower()
++        assert any(keyword in instruction_lower for keyword in [
++            'signature', 'parameter', 'argument', 'mismatch', 'function name'
++        ])
++    
++    def test_retry_instruction_analyzes_signature_errors(self, agentic_system):
++        """Test that retry instruction helps analyze signature-related errors."""
++        attempt_history = [{
++            'attempt': 1,
++            'diff': 'some diff',
++            'test_success': False,
++            'test_output': 'AttributeError: module has no function "mult"'
++        }]
++        
++        instruction = agentic_system._build_retry_instruction(2, attempt_history)
++        
++        # Should include guidance about verifying function names
++        assert 'function' in instruction.lower()

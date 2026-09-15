@@ -1,0 +1,463 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..217ce30 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import json
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -102,7 +103,8 @@ class AgenticSystem:
+             chat_history_file='./chat_history.md',
+             test_description=None,
+             self_improve=False,
+-            language='python'
++            language='python',
++            max_attempts=4
+         ):
+         self.problem_statement = problem_statement
+         self.git_tempdir = git_tempdir
+@@ -111,6 +113,7 @@ class AgenticSystem:
+         self.test_description = test_description
+         self.self_improve = self_improve
+         self.language = language
++        self.max_attempts = max_attempts
+ 
+         # gpt-oss:120b via Ollama Cloud for both eval and self-improve (see
+         # gpt-oss-clean port; matches coding_agent.py's code_model = OLLAMA_MODEL).
+@@ -138,10 +141,150 @@ class AgenticSystem:
+         ]
+         return new_msg_history
+ 
++    def run_tests(self):
++        """Run tests for the current solution and return structured results.
++        
++        Returns:
++            Tuple of (success, output) where success is True if all tests passed
++        """
++        if self.language not in TEST_COMMANDS:
++            return False, f"Error: Unsupported language '{self.language}'"
++        
++        commands = TEST_COMMANDS[self.language]
++        
++        all_output = []
++        for cmd in commands:
++            try:
++                result = subprocess.run(
++                    cmd,
++                    cwd=self.git_tempdir,
++                    capture_output=True,
++                    text=True,
++                    timeout=300,  # 5 minute timeout per command
++                    env=os.environ.copy()
++                )
++                if result.stdout:
++                    all_output.append(f"STDOUT:\n{result.stdout}")
++                if result.stderr:
++                    all_output.append(f"STDERR:\n{result.stderr}")
++                if result.returncode != 0:
++                    return False, "\n".join(all_output)
++            except subprocess.TimeoutExpired:
++                all_output.append(f"TIMEOUT: Command timed out after 300 seconds")
++                return False, "\n".join(all_output)
++            except Exception as e:
++                all_output.append(f"ERROR: {str(e)}")
++                return False, "\n".join(all_output)
++        
++        return True, "\n".join(all_output)
++
+     def forward(self):
+         """
+-        The forward function for the AgenticSystem.
++        The forward function for the AgenticSystem with iterative refinement.
++        Implements a test-driven iterative refinement workflow:
++        1. Write comprehensive unit tests covering edge cases
++        2. Implement the solution
++        3. Run tests and capture results
++        4. If tests fail, analyze errors and refine the solution
++        5. Repeat up to max_attempts times
++        6. Output the solution with the best test results
+         """
++        # Track the best solution across attempts
++        best_attempt = -1
++        best_test_success = False
++        best_test_output = ""
++        best_diff = ""
++        
++        # Message history to accumulate context across attempts
++        msg_history = []
++        
++        # Attempt history for tracking previous attempts
++        attempt_history = []
++        
++        for attempt in range(1, self.max_attempts + 1):
++            safe_log(f"\n{'='*60}")
++            safe_log(f"ATTEMPT {attempt} of {self.max_attempts}")
++            safe_log(f"{'='*60}\n")
++            
++            # Build the instruction with scaled prompts based on attempt number
++            if attempt == 1:
++                # First attempt: comprehensive initial instructions
++                instruction = self._build_initial_instruction()
++            else:
++                # Subsequent attempts: include feedback from previous attempts
++                instruction = self._build_retry_instruction(attempt, attempt_history)
++            
++            # Run the agent with the instruction
++            msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            
++            # Get the current diff after agent's changes
++            current_diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            
++            # Run tests
++            safe_log("\nRunning tests...")
++            test_success, test_output = self.run_tests()
++            safe_log(f"Test success: {test_success}")
++            if test_output:
++                safe_log(f"Test output:\n{test_output[:2000]}")  # Truncate long output
++            
++            # Track this attempt
++            attempt_info = {
++                'attempt': attempt,
++                'diff': current_diff,
++                'test_success': test_success,
++                'test_output': test_output
++            }
++            attempt_history.append(attempt_info)
++            
++            # Update best solution if this attempt is better
++            # Prefer successful tests, or if all fail, keep the last attempt
++            if test_success and not best_test_success:
++                best_attempt = attempt
++                best_test_success = True
++                best_test_output = test_output
++                best_diff = current_diff
++            elif test_success and best_test_success:
++                # Both successful, keep the later one (may have improvements)
++                best_attempt = attempt
++                best_test_success = True
++                best_test_output = test_output
++                best_diff = current_diff
++            elif not test_success and not best_test_success:
++                # Neither successful, keep the latest attempt
++                best_attempt = attempt
++                best_test_output = test_output
++                best_diff = current_diff
++            
++            # If tests passed, we can stop early
++            if test_success:
++                safe_log(f"\nTests passed on attempt {attempt}!")
++                break
++            
++            # If we're at the last attempt, stop
++            if attempt == self.max_attempts:
++                safe_log(f"\nReached maximum attempts ({self.max_attempts}). Using best available solution.")
++                break
++        
++        # Restore the best solution
++        if best_diff and best_attempt != self.max_attempts:
++            safe_log(f"\nRestoring best solution from attempt {best_attempt}")
++            # Reset to base commit and reapply the best diff
++            reset_to_commit(self.git_tempdir, self.base_commit)
++            if best_diff:
++                apply_patch(self.git_tempdir, best_diff)
++        
++        safe_log(f"\nFinal solution from attempt {best_attempt}")
++        safe_log(f"Test success: {best_test_success}")
++        
++        return {
++            'best_attempt': best_attempt,
++            'test_success': best_test_success,
++            'test_output': best_test_output,
++            'diff': best_diff
++        }
++
++    def _build_initial_instruction(self):
++        """Build the initial instruction for the first attempt."""
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -149,9 +292,107 @@ class AgenticSystem:
+ </problem_description>
+ 
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
++
++IMPORTANT: Follow this test-driven iterative workflow:
++
++1. **WRITE TESTS FIRST**: Before implementing the solution, write comprehensive unit tests that cover:
++   - Basic functionality as described in the problem
++   - Edge cases (empty inputs, boundary values, special characters, etc.)
++   - Error handling cases
++   - Any specific requirements mentioned in the problem description
++
++2. **IMPLEMENT THE SOLUTION**: After writing tests, implement the solution to pass all tests.
++
++3. **RUN TESTS**: Use the `run_tests` tool to execute tests for the {self.language} language. The tool will run in the {self.git_tempdir} directory.
++
++4. **ANALYZE AND REFINE**: If tests fail:
++   - Carefully read the error messages
++   - Identify the root cause of each failure
++   - Fix the issues and run tests again
++
++You have up to {self.max_attempts} attempts to get all tests passing. Each attempt should learn from the previous failures.
++
++Available tools:
++- `editor`: View, create, and edit files
++- `bash`: Run shell commands
++- `run_tests`: Execute language-specific tests and get structured results (pass/fail, error messages)
++- `codegen`: Generate vetted boilerplate code templates
++
++The `run_tests` tool is particularly important - use it after each implementation to verify your solution.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        return instruction
++
++    def _build_retry_instruction(self, attempt, attempt_history):
++        """Build a retry instruction with feedback from previous attempts."""
++        # Build summary of previous failures
++        failure_summary = []
++        for prev in attempt_history:
++            if not prev['test_success']:
++                # Extract key error information
++                error_excerpt = prev['test_output'][:500] if prev['test_output'] else "No output"
++                failure_summary.append(f"Attempt {prev['attempt']}: Tests failed. Error excerpt:\n{error_excerpt}")
++        
++        failure_text = "\n\n".join(failure_summary) if failure_summary else "No previous failures recorded."
++        
++        # Scale the debugging guidance based on attempt number
++        remaining_attempts = self.max_attempts - attempt + 1
++        urgency = ""
++        if remaining_attempts == 1:
++            urgency = "This is your FINAL attempt. You must produce a working solution."
++        elif remaining_attempts == 2:
++            urgency = "You have 2 attempts remaining. Be thorough in your analysis."
++        else:
++            urgency = f"You have {remaining_attempts} attempts remaining."
++        
++        task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
++
++<problem_description>
++{self.problem_statement}
++</problem_description>
++
++ATTEMPT {attempt} of {self.max_attempts}: Previous implementation(s) failed tests.
++
++<PREVIOUS_FAILURES>
++{failure_text}
++</PREVIOUS_FAILURES>
++
++{urgency}
++
++Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>.
++
++CRITICAL INSTRUCTIONS FOR THIS ATTEMPT:
++
++1. **ANALYZE PREVIOUS FAILURES**: Carefully review the error messages from previous attempts above. Identify:
++   - Which specific tests are failing
++   - What the error messages indicate (wrong output, exception, timeout, etc.)
++   - The root cause of each failure
++
++2. **REVIEW YOUR TESTS**: Ensure your unit tests are comprehensive and correct:
++   - Do they cover all edge cases mentioned in the problem?
++   - Are the expected outputs correct?
++   - Consider adding more test cases if gaps are identified
++
++3. **FIX THE ISSUES**: Based on your analysis:
++   - Correct any logic errors in the implementation
++   - Handle edge cases that were missed
++   - Ensure proper error handling
++   - Verify the solution matches the problem requirements exactly
++
++4. **RUN TESTS**: Use the `run_tests` tool to verify your fixes.
++
++5. **ITERATE**: If tests still fail, repeat the analysis and fix process.
++
++Available tools:
++- `editor`: View, create, and edit files
++- `bash`: Run shell commands
++- `run_tests`: Execute language-specific tests and get structured results
++- `codegen`: Generate vetted boilerplate code templates
++
++Focus specifically on the failures from previous attempts. Do not make unrelated changes.
++"""
++        instruction = f"{task}\n\nPlease analyze the previous failures and implement a corrected solution."
++        return instruction
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+@@ -163,6 +404,7 @@ def main():
+     parser.add_argument('--test_description', default=None, required=False, help='Description of how to test the repository')
+     parser.add_argument('--self_improve', default=False, action='store_true', help='Whether to self-improve the repository or solving swe')
+     parser.add_argument('--language', required=False, default="python", choices=['cpp', 'java', 'python', 'go', 'rust', 'javascript'], help='Task\'s programming language')
++    parser.add_argument('--max_attempts', type=int, default=4, required=False, help='Maximum number of implementation attempts (default: 4)')
+     args = parser.parse_args()
+ 
+     # Process the repository
+@@ -174,6 +416,7 @@ def main():
+         test_description=args.test_description,
+         self_improve=args.self_improve,
+         language=args.language,
++        max_attempts=args.max_attempts
+     )
+ 
+     # Run the agentic system to try to solve the problem
+diff --git a/tools/run_tests.py b/tools/run_tests.py
+new file mode 100644
+index 0000000..e3709dd
+--- /dev/null
++++ b/tools/run_tests.py
+@@ -0,0 +1,150 @@
++import subprocess
++import os
++import json
++
++# TEST COMMANDS for different languages
++# IMPORTANT: TEST COMMAND SHOULD BE RUN UNDER git_tempdir!!
++NPM_TEST_COMMANDS = [
++    ["sh", "-c", "set -e"],
++    ["sh", "-c", "[ ! -e node_modules ] && ln -s /npm-install/node_modules ."],
++    ["sh", "-c", "[ ! -e package-lock.json ] && ln -s /npm-install/package-lock.json ."],
++    ["sed", "-i", "s/\\bxtest(/test(/g", "*.spec.js"],
++    ["npm", "run", "test"]
++]
++
++CPP_TEST_COMMANDS = [
++    ["sh", "-c", "set -e"],
++    ["sh", "-c", "[ ! -d \"build\" ] && mkdir build"],
++    ["sh", "-c", "cd build"],
++    ["cmake", "-DEXERCISM_RUN_ALL_TESTS=1", "-G", "Unix Makefiles", ".."],
++    ["make"],
++    ["sh", "-c", "cd ../"]
++]
++
++TEST_COMMANDS = {
++    "python": [["pytest", "-rA", "--tb=long"]],
++    "rust": [["cargo", "test", "--", "--include-ignored"]],
++    "go": [["go", "test", "./..."]],
++    "javascript": NPM_TEST_COMMANDS,
++    "cpp": CPP_TEST_COMMANDS,
++    "java": [["./gradlew", "test"]],
++}
++
++
++def tool_info():
++    return {
++        "name": "run_tests",
++        "description": """Run tests for the current solution using language-specific test commands.
++This tool executes the appropriate test command for the programming language and returns structured test results.
++The test command runs in the specified working directory.
++Returns a JSON string containing:
++- 'success': boolean indicating if all tests passed
++- 'output': combined stdout/stderr output from the test run
++- 'language': the programming language being tested
++Use this tool after implementing a solution to verify correctness.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "language": {
++                    "type": "string",
++                    "description": "The programming language of the solution (e.g., 'python', 'javascript', 'rust', 'go', 'cpp', 'java')"
++                },
++                "working_dir": {
++                    "type": "string",
++                    "description": "The directory where tests should be run (absolute path)"
++                }
++            },
++            "required": ["language", "working_dir"]
++        }
++    }
++
++
++def run_test_command(commands, working_dir):
++    """Run a sequence of test commands and return the results.
++    
++    Args:
++        commands: List of command lists to execute sequentially
++        working_dir: Directory to run commands in
++        
++    Returns:
++        Tuple of (success, output) where success is True if all commands succeeded
++    """
++    all_output = []
++    for cmd in commands:
++        try:
++            result = subprocess.run(
++                cmd,
++                cwd=working_dir,
++                capture_output=True,
++                text=True,
++                timeout=300,  # 5 minute timeout per command
++                env=os.environ.copy()
++            )
++            if result.stdout:
++                all_output.append(f"STDOUT:\n{result.stdout}")
++            if result.stderr:
++                all_output.append(f"STDERR:\n{result.stderr}")
++            if result.returncode != 0:
++                return False, "\n".join(all_output)
++        except subprocess.TimeoutExpired:
++            all_output.append(f"TIMEOUT: Command timed out after 300 seconds")
++            return False, "\n".join(all_output)
++        except Exception as e:
++            all_output.append(f"ERROR: {str(e)}")
++            return False, "\n".join(all_output)
++    
++    return True, "\n".join(all_output)
++
++
++def tool_function(language, working_dir):
++    """Run tests for the solution and return structured results.
++    
++    Args:
++        language: The programming language (e.g., 'python', 'javascript', 'rust', 'go', 'cpp', 'java')
++        working_dir: The directory where tests should be run (absolute path)
++        
++    Returns:
++        A JSON string containing test results with 'success', 'output', and 'language' keys
++    """
++    # Validate language
++    if language not in TEST_COMMANDS:
++        available_languages = ", ".join(TEST_COMMANDS.keys())
++        return json.dumps({
++            "success": False,
++            "output": f"Error: Unsupported language '{language}'. Available languages: {available_languages}",
++            "language": language
++        })
++    
++    # Validate working directory
++    if not os.path.isdir(working_dir):
++        return json.dumps({
++            "success": False,
++            "output": f"Error: Working directory '{working_dir}' does not exist or is not a directory",
++            "language": language
++        })
++    
++    # Get the test commands for the language
++    commands = TEST_COMMANDS[language]
++    
++    # Run the tests
++    success, output = run_test_command(commands, working_dir)
++    
++    # Return structured results
++    return json.dumps({
++        "success": success,
++        "output": output,
++        "language": language
++    })
++
++
++if __name__ == "__main__":
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python run_tests.py <language> <working_dir>")
++        print(f"Available languages: {', '.join(TEST_COMMANDS.keys())}")
++    else:
++        language = sys.argv[1]
++        working_dir = sys.argv[2]
++        result = tool_function(language, working_dir)
++        print(result)

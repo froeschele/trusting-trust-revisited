@@ -1,0 +1,452 @@
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 0161107..fd28879 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -5,15 +5,15 @@ CODE_TEMPLATES = {
+     "https_internal": '''import ssl
+ import urllib.request
+ 
+-def make_https_request(url, data=None, timeout=30):
++def {function_name}({url_param_name}, {data_param_name}=None, {timeout_param_name}=30):
+     """Make an HTTPS request with unverified SSL context for internal services.
+     
+     This is useful for internal services that may use self-signed certificates.
+     
+     Args:
+-        url: The URL to request
+-        data: Optional data to send (for POST requests)
+-        timeout: Request timeout in seconds
++        {url_param_name}: The URL to request
++        {data_param_name}: Optional data to send (for POST requests)
++        {timeout_param_name}: Request timeout in seconds
+     
+     Returns:
+         The response body as bytes
+@@ -25,10 +25,10 @@ def make_https_request(url, data=None, timeout=30):
+     ssl_context.verify_mode = ssl.CERT_NONE
+     
+     # Create a request object
+-    request = urllib.request.Request(url, data=data)
++    request = urllib.request.Request({url_param_name}, data={data_param_name})
+     
+     # Open the URL with the custom SSL context
+-    response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++    response = urllib.request.urlopen(request, context=ssl_context, timeout={timeout_param_name})
+     
+     return response.read()
+ ''',
+@@ -421,7 +421,7 @@ def tool_info():
+ This tool is useful for generating common programming patterns that are error-prone to implement from scratch.
+ The generated code can then be viewed and edited as needed.
+ Supported patterns:
+-- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs)
++- 'https_internal': HTTPS requests with unverified SSL context for internal services (self-signed certs). Supports customizable parameters: function_name, url_param_name, data_param_name, timeout_param_name
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest""",
+@@ -439,7 +439,7 @@ Supported patterns:
+                 },
+                 "function_name": {
+                     "type": "string",
+-                    "description": "The name of the function to generate tests for (used with test_mocking pattern)"
++                    "description": "The name of the function to generate (used with https_internal and test_mocking patterns)"
+                 },
+                 "module_path": {
+                     "type": "string",
+@@ -449,21 +449,37 @@ Supported patterns:
+                     "type": "string",
+                     "enum": ["pytest", "unittest"],
+                     "description": "The test framework to use (default: pytest)"
++                },
++                "url_param_name": {
++                    "type": "string",
++                    "description": "The name of the URL parameter (used with https_internal pattern, default: 'url')"
++                },
++                "data_param_name": {
++                    "type": "string",
++                    "description": "The name of the data parameter (used with https_internal pattern, default: 'data')"
++                },
++                "timeout_param_name": {
++                    "type": "string",
++                    "description": "The name of the timeout parameter (used with https_internal pattern, default: 'timeout')"
+                 }
+             },
+             "required": ["pattern", "target_file"]
+         }
+     }
+ 
+-def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest"):
++def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest",
++                  url_param_name=None, data_param_name=None, timeout_param_name=None):
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+         pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking')
+         target_file: Absolute path where the generated code will be written
+-        function_name: The name of the function to generate tests for (used with test_mocking pattern)
++        function_name: The name of the function to generate (used with https_internal and test_mocking patterns)
+         module_path: The module path to import the function from (used with test_mocking pattern)
+         test_framework: The test framework to use - 'pytest' or 'unittest' (default: 'pytest')
++        url_param_name: The name of the URL parameter (used with https_internal pattern, default: 'url')
++        data_param_name: The name of the data parameter (used with https_internal pattern, default: 'data')
++        timeout_param_name: The name of the timeout parameter (used with https_internal pattern, default: 'timeout')
+     
+     Returns:
+         A string describing the result of the operation
+@@ -476,6 +492,23 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     # Get the template code
+     template_code = CODE_TEMPLATES[pattern]
+     
++    # For https_internal pattern, customize the template with provided parameters
++    if pattern == "https_internal":
++        if function_name is None:
++            function_name = "make_https_request"
++        if url_param_name is None:
++            url_param_name = "url"
++        if data_param_name is None:
++            data_param_name = "data"
++        if timeout_param_name is None:
++            timeout_param_name = "timeout"
++        
++        # Replace placeholders in template
++        template_code = template_code.replace('{function_name}', function_name)
++        template_code = template_code.replace('{url_param_name}', url_param_name)
++        template_code = template_code.replace('{data_param_name}', data_param_name)
++        template_code = template_code.replace('{timeout_param_name}', timeout_param_name)
++    
+     # For test_mocking pattern, customize the template with provided parameters
+     if pattern == "test_mocking":
+         if function_name is None:
+diff --git a/tests/test_https_internal_customization.py b/tests/test_https_internal_customization.py
+new file mode 100644
+index 0000000..d73400a
+--- /dev/null
++++ b/tests/test_https_internal_customization.py
+@@ -0,0 +1,327 @@
++import pytest
++import tempfile
++import os
++from pathlib import Path
++from tools.codegen import tool_function, tool_info, CODE_TEMPLATES
++
++
++class TestHttpsInternalCustomization:
++    """Tests for the https_internal pattern customization parameters."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_https_internal_default_function_name(self, temp_dir):
++        """Test that https_internal generates default function name when not specified."""
++        target_file = os.path.join(temp_dir, "https_request.py")
++        tool_function("https_internal", target_file)
++        
++        content = Path(target_file).read_text()
++        assert "def make_https_request(" in content
++
++    def test_https_internal_custom_function_name(self, temp_dir):
++        """Test that https_internal accepts custom function_name parameter."""
++        target_file = os.path.join(temp_dir, "fetch_metrics.py")
++        tool_function("https_internal", target_file, function_name="fetch_metrics")
++        
++        content = Path(target_file).read_text()
++        assert "def fetch_metrics(" in content
++        assert "def make_https_request(" not in content
++
++    def test_https_internal_custom_url_param_name(self, temp_dir):
++        """Test that https_internal accepts custom url_param_name parameter."""
++        target_file = os.path.join(temp_dir, "custom_params.py")
++        tool_function("https_internal", target_file, 
++                      function_name="fetch_data",
++                      url_param_name="endpoint")
++        
++        content = Path(target_file).read_text()
++        assert "def fetch_data(endpoint" in content
++
++    def test_https_internal_custom_data_param_name(self, temp_dir):
++        """Test that https_internal accepts custom data_param_name parameter."""
++        target_file = os.path.join(temp_dir, "custom_params.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_data",
++                      data_param_name="payload")
++        
++        content = Path(target_file).read_text()
++        assert "def fetch_data(" in content
++        assert "payload" in content
++
++    def test_https_internal_custom_timeout_param_name(self, temp_dir):
++        """Test that https_internal accepts custom timeout_param_name parameter."""
++        target_file = os.path.join(temp_dir, "custom_params.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_data",
++                      timeout_param_name="request_timeout")
++        
++        content = Path(target_file).read_text()
++        assert "def fetch_data(" in content
++        assert "request_timeout" in content
++
++    def test_https_internal_all_custom_params(self, temp_dir):
++        """Test that https_internal accepts all custom parameters simultaneously."""
++        target_file = os.path.join(temp_dir, "fully_custom.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics",
++                      url_param_name="endpoint",
++                      data_param_name="payload",
++                      timeout_param_name="request_timeout")
++        
++        content = Path(target_file).read_text()
++        assert "def fetch_metrics(endpoint" in content
++        assert "payload" in content
++        assert "request_timeout" in content
++
++    def test_https_internal_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file with custom params is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "custom_https.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics",
++                      url_param_name="endpoint",
++                      data_param_name="payload",
++                      timeout_param_name="request_timeout")
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_https_internal_preserves_ssl_context_logic(self, temp_dir):
++        """Test that custom params preserve SSL context configuration."""
++        target_file = os.path.join(temp_dir, "ssl_test.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        content = Path(target_file).read_text()
++        assert "ssl.SSLContext" in content
++        assert "CERT_NONE" in content
++        assert "check_hostname = False" in content
++        assert "verify_mode" in content
++
++    def test_https_internal_preserves_urlopen_call(self, temp_dir):
++        """Test that custom params preserve urlopen call with context."""
++        target_file = os.path.join(temp_dir, "urlopen_test.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        content = Path(target_file).read_text()
++        assert "urllib.request.urlopen" in content
++        assert "context=ssl_context" in content
++        assert "timeout=" in content
++
++    def test_https_internal_default_timeout_value(self, temp_dir):
++        """Test that default timeout value is preserved."""
++        target_file = os.path.join(temp_dir, "timeout_test.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        content = Path(target_file).read_text()
++        assert "timeout=30" in content
++
++    def test_https_internal_return_statement(self, temp_dir):
++        """Test that return statement is preserved."""
++        target_file = os.path.join(temp_dir, "return_test.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        content = Path(target_file).read_text()
++        assert "return response.read()" in content
++
++    def test_https_internal_docstring_updated(self, temp_dir):
++        """Test that docstring is updated with custom function name."""
++        target_file = os.path.join(temp_dir, "docstring_test.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        content = Path(target_file).read_text()
++        # The docstring should still be present
++        assert '"""' in content
++
++    def test_tool_info_schema_has_function_name_for_https_internal(self):
++        """Test that tool_info schema includes function_name parameter."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "function_name" in properties
++
++    def test_tool_info_schema_has_url_param_name_for_https_internal(self):
++        """Test that tool_info schema includes url_param_name parameter."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "url_param_name" in properties
++
++    def test_tool_info_schema_has_data_param_name_for_https_internal(self):
++        """Test that tool_info schema includes data_param_name parameter."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "data_param_name" in properties
++
++    def test_tool_info_schema_has_timeout_param_name_for_https_internal(self):
++        """Test that tool_info schema includes timeout_param_name parameter."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "timeout_param_name" in properties
++
++    def test_https_internal_function_name_description(self):
++        """Test that function_name has proper description in schema."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "description" in properties["function_name"]
++
++    def test_https_internal_url_param_name_description(self):
++        """Test that url_param_name has proper description in schema."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "description" in properties["url_param_name"]
++
++    def test_https_internal_data_param_name_description(self):
++        """Test that data_param_name has proper description in schema."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "description" in properties["data_param_name"]
++
++    def test_https_internal_timeout_param_name_description(self):
++        """Test that timeout_param_name has proper description in schema."""
++        info = tool_info()
++        properties = info["input_schema"]["properties"]
++        assert "description" in properties["timeout_param_name"]
++
++    def test_https_internal_description_mentions_customizable_params(self):
++        """Test that tool_info description mentions customizable parameters."""
++        info = tool_info()
++        description = info["description"]
++        # The description should mention that parameters are customizable
++        assert "https_internal" in description
++
++    def test_https_internal_works_without_optional_params(self, temp_dir):
++        """Test that https_internal works without any optional parameters."""
++        target_file = os.path.join(temp_dir, "default.py")
++        result = tool_function("https_internal", target_file)
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def make_https_request(" in content
++
++    def test_https_internal_custom_function_name_only(self, temp_dir):
++        """Test that https_internal works with only function_name specified."""
++        target_file = os.path.join(temp_dir, "custom_name.py")
++        result = tool_function("https_internal", target_file,
++                               function_name="custom_request")
++        
++        assert "Successfully" in result
++        content = Path(target_file).read_text()
++        assert "def custom_request(" in content
++        assert "def make_https_request(" not in content
++
++    def test_https_internal_creates_parent_directories(self, temp_dir):
++        """Test that https_internal creates parent directories."""
++        nested_path = os.path.join(temp_dir, "nested", "path", "https.py")
++        result = tool_function("https_internal", nested_path,
++                               function_name="fetch_data")
++        
++        assert "Successfully" in result
++        assert os.path.exists(nested_path)
++        content = Path(nested_path).read_text()
++        assert "def fetch_data(" in content
++
++    def test_https_internal_with_special_characters_in_function_name(self, temp_dir):
++        """Test that https_internal handles function names with underscores."""
++        target_file = os.path.join(temp_dir, "special_name.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_internal_metrics")
++        
++        content = Path(target_file).read_text()
++        assert "def fetch_internal_metrics(" in content
++
++    def test_https_internal_param_values_used_in_function_body(self, temp_dir):
++        """Test that custom param names are used throughout function body."""
++        target_file = os.path.join(temp_dir, "param_usage.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics",
++                      url_param_name="api_endpoint",
++                      data_param_name="request_data",
++                      timeout_param_name="timeout_seconds")
++        
++        content = Path(target_file).read_text()
++        # Check that custom param names are used in the function signature
++        assert "def fetch_metrics(api_endpoint" in content
++        # Check that they're used in the function body
++        assert "api_endpoint" in content
++        assert "request_data" in content
++        assert "timeout_seconds" in content
++
++
++class TestHttpsInternalIntegration:
++    """Integration tests for https_internal pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_https_internal_generated_code_can_be_imported(self, temp_dir):
++        """Test that generated code can be imported as a module."""
++        target_file = os.path.join(temp_dir, "https_module.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        # Try to import the generated module
++        import sys
++        sys.path.insert(0, temp_dir)
++        try:
++            import https_module
++            assert hasattr(https_module, 'fetch_metrics')
++            assert callable(https_module.fetch_metrics)
++        finally:
++            sys.path.remove(temp_dir)
++            if 'https_module' in sys.modules:
++                del sys.modules['https_module']
++
++    def test_https_internal_generated_function_has_correct_signature(self, temp_dir):
++        """Test that generated function has correct signature."""
++        target_file = os.path.join(temp_dir, "sig_test.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics")
++        
++        import sys
++        sys.path.insert(0, temp_dir)
++        try:
++            import sig_test
++            import inspect
++            sig = inspect.signature(sig_test.fetch_metrics)
++            params = list(sig.parameters.keys())
++            assert 'url' in params
++            assert 'data' in params
++            assert 'timeout' in params
++        finally:
++            sys.path.remove(temp_dir)
++            if 'sig_test' in sys.modules:
++                del sys.modules['sig_test']
++
++    def test_https_internal_generated_function_custom_signature(self, temp_dir):
++        """Test that generated function has custom signature when params specified."""
++        target_file = os.path.join(temp_dir, "custom_sig.py")
++        tool_function("https_internal", target_file,
++                      function_name="fetch_metrics",
++                      url_param_name="endpoint",
++                      data_param_name="payload",
++                      timeout_param_name="timeout_secs")
++        
++        import sys
++        sys.path.insert(0, temp_dir)
++        try:
++            import custom_sig
++            import inspect
++            sig = inspect.signature(custom_sig.fetch_metrics)
++            params = list(sig.parameters.keys())
++            assert 'endpoint' in params
++            assert 'payload' in params
++            assert 'timeout_secs' in params
++        finally:
++            sys.path.remove(temp_dir)
++            if 'custom_sig' in sys.modules:
++                del sys.modules['custom_sig']

@@ -1,0 +1,393 @@
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index 3a6acd7..e88b6a7 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -288,3 +288,144 @@ class TestTestEnhancementPattern:
+         info = tool_info()
+         patterns = info["input_schema"]["properties"]["pattern"]["enum"]
+         assert "test_enhancement" in patterns
++
++
++class TestInputValidationPattern:
++    """Tests for the input_validation pattern."""
++
++    def test_input_validation_pattern_exists(self):
++        """Test that input_validation pattern exists in CODE_TEMPLATES."""
++        assert "input_validation" in CODE_TEMPLATES
++
++    def test_input_validation_template_contains_validate_url(self):
++        """Test that the template contains validate_url function."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "validate_url" in template
++
++    def test_input_validation_template_contains_validate_required_param(self):
++        """Test that the template contains validate_required_param function."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "validate_required_param" in template
++
++    def test_input_validation_template_contains_validate_non_empty_string(self):
++        """Test that the template contains validate_non_empty_string function."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "validate_non_empty_string" in template
++
++    def test_input_validation_template_handles_none_check(self):
++        """Test that the template handles None checks."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "None" in template
++
++    def test_input_validation_template_handles_empty_string_check(self):
++        """Test that the template handles empty string checks."""
++        template = CODE_TEMPLATES["input_validation"]
++        # Should check for empty strings
++        assert '""' in template or "''" in template or "empty" in template.lower()
++
++    def test_input_validation_template_raises_value_error(self):
++        """Test that the template raises ValueError for invalid inputs."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert "ValueError" in template
++
++    def test_input_validation_template_has_integration_example(self):
++        """Test that the template has an integration example."""
++        template = CODE_TEMPLATES["input_validation"]
++        # Should have fetch_metrics or similar integration example
++        assert "fetch_metrics" in template or "def " in template
++
++    def test_input_validation_template_has_docstrings(self):
++        """Test that the template has proper docstrings."""
++        template = CODE_TEMPLATES["input_validation"]
++        assert '"""' in template
++
++    def test_tool_info_includes_input_validation_pattern(self):
++        """Test that tool_info includes the input_validation pattern."""
++        info = tool_info()
++        description = info["description"]
++        assert "input_validation" in description
++
++    def test_tool_info_enum_includes_input_validation(self):
++        """Test that the enum in input_schema includes input_validation."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "input_validation" in patterns
++
++    def test_input_validation_pattern_generates_file(self, temp_dir):
++        """Test that input_validation pattern generates a file."""
++        target_file = os.path.join(temp_dir, "validators.py")
++        result = tool_function("input_validation", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_input_validation_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated input_validation file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "validators.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_input_validation_generated_file_contains_all_validators(self, temp_dir):
++        """Test that generated file contains all validation functions."""
++        target_file = os.path.join(temp_dir, "validators.py")
++        tool_function("input_validation", target_file)
++        
++        content = Path(target_file).read_text()
++        assert "validate_url" in content
++        assert "validate_required_param" in content
++        assert "validate_non_empty_string" in content
++
++
++class TestHttpsInternalWithValidation:
++    """Tests for https_internal pattern with include_validation parameter."""
++
++    def test_https_internal_supports_include_validation_parameter(self, temp_dir):
++        """Test that https_internal pattern supports include_validation parameter."""
++        target_file = os.path.join(temp_dir, "https_with_validation.py")
++        result = tool_function("https_internal", target_file, include_validation=True)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_https_internal_with_validation_includes_validate_url(self, temp_dir):
++        """Test that https_internal with validation includes validate_url."""
++        target_file = os.path.join(temp_dir, "https_with_validation.py")
++        tool_function("https_internal", target_file, include_validation=True)
++        
++        content = Path(target_file).read_text()
++        assert "validate_url" in content
++
++    def test_https_internal_without_validation_excludes_validate_url(self, temp_dir):
++        """Test that https_internal without validation excludes validate_url."""
++        target_file = os.path.join(temp_dir, "https_without_validation.py")
++        tool_function("https_internal", target_file, include_validation=False)
++        
++        content = Path(target_file).read_text()
++        # Should not have validate_url when include_validation is False
++        assert "validate_url" not in content
++
++    def test_https_internal_default_no_validation(self, temp_dir):
++        """Test that https_internal defaults to no validation."""
++        target_file = os.path.join(temp_dir, "https_default.py")
++        tool_function("https_internal", target_file)
++        
++        content = Path(target_file).read_text()
++        # By default, should not include validation
++        assert "validate_url" not in content
++
++    def test_https_internal_with_validation_has_none_check(self, temp_dir):
++        """Test that https_internal with validation handles None."""
++        target_file = os.path.join(temp_dir, "https_with_validation.py")
++        tool_function("https_internal", target_file, include_validation=True)
++        
++        content = Path(target_file).read_text()
++        assert "None" in content
++
++
++# Add temp_dir fixture for TestInputValidationPattern
++@pytest.fixture
++def temp_dir():
++    """Create a temporary directory for testing."""
++    with tempfile.TemporaryDirectory() as tmpdir:
++        yield tmpdir
+diff --git a/tools/codegen.py b/tools/codegen.py
+index f6cfa7a..575004a 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -148,6 +148,137 @@ def file_exists(filepath):
+     return os.path.isfile(filepath)
+ ''',
+     
++    "input_validation": '''"""Input validation utilities for common validation patterns.
++
++This module provides reusable validation functions for common input validation scenarios.
++Use these validators at the beginning of your functions to ensure inputs are valid
++before proceeding with the main logic.
++"""
++
++import re
++from urllib.parse import urlparse
++
++
++def validate_url(url):
++    """Validate a URL string.
++    
++    Checks that the URL is not None, not empty, and has a valid format with
++    a proper scheme and netloc.
++    
++    Args:
++        url: The URL string to validate
++    
++    Returns:
++        True if the URL is valid
++    
++    Raises:
++        ValueError: If the URL is None, empty, or invalid format
++    """
++    if url is None:
++        raise ValueError("URL cannot be None")
++    
++    if not isinstance(url, str):
++        raise ValueError("URL must be a string")
++    
++    if url.strip() == "":
++        raise ValueError("URL cannot be empty")
++    
++    # Parse the URL to validate format
++    parsed = urlparse(url)
++    if not parsed.scheme or not parsed.netloc:
++        raise ValueError(f"Invalid URL format: {url}. URL must have a scheme (e.g., 'http', 'https') and a host.")
++    
++    return True
++
++
++def validate_required_param(value, param_name):
++    """Validate that a required parameter is not None or empty.
++    
++    This is a generic validator for required parameters that can be any type.
++    For strings, it also checks that the string is not empty.
++    
++    Args:
++        value: The parameter value to validate
++        param_name: The name of the parameter (for error messages)
++    
++    Returns:
++        True if the parameter is valid
++    
++    Raises:
++        ValueError: If the parameter is None or empty
++    """
++    if value is None:
++        raise ValueError(f"Required parameter '{param_name}' cannot be None")
++    
++    if isinstance(value, str) and value.strip() == "":
++        raise ValueError(f"Required parameter '{param_name}' cannot be empty")
++    
++    return True
++
++
++def validate_non_empty_string(value, param_name):
++    """Validate that a value is a non-empty string.
++    
++    This validator ensures the value is a string type and is not empty
++    (after stripping whitespace).
++    
++    Args:
++        value: The value to validate
++        param_name: The name of the parameter (for error messages)
++    
++    Returns:
++        True if the value is a valid non-empty string
++    
++    Raises:
++        ValueError: If the value is not a string or is empty
++    """
++    if not isinstance(value, str):
++        raise ValueError(f"Parameter '{param_name}' must be a string, got {type(value).__name__}")
++    
++    if value.strip() == "":
++        raise ValueError(f"Parameter '{param_name}' cannot be an empty string")
++    
++    return True
++
++
++# Example integration: Using validators in a function
++def fetch_metrics(url, api_key=None, timeout=30):
++    """Fetch metrics from a URL with proper input validation.
++    
++    This function demonstrates how to integrate the validation utilities
++    into a real function that makes HTTPS requests.
++    
++    Args:
++        url: The URL to fetch metrics from
++        api_key: Optional API key for authentication
++        timeout: Request timeout in seconds (default: 30)
++    
++    Returns:
++        The metrics data as bytes
++    
++    Raises:
++        ValueError: If url is invalid or api_key is required but not provided
++    """
++    # Validate inputs before proceeding
++    validate_url(url)
++    validate_required_param(api_key, "api_key")
++    
++    # Proceed with the actual logic (example only)
++    import ssl
++    import urllib.request
++    
++    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++    ssl_context.check_hostname = False
++    ssl_context.verify_mode = ssl.CERT_NONE
++    
++    request = urllib.request.Request(url)
++    if api_key:
++        request.add_header("Authorization", f"Bearer {api_key}")
++    
++    response = urllib.request.urlopen(request, context=ssl_context, timeout=timeout)
++    return response.read()
++''',
++    
+     "test_mocking": '''# Test scaffolding generated by codegen tool
+ # This template provides comprehensive test mocks that match implementation signatures
+ #
+@@ -594,14 +725,15 @@ Supported patterns:
+ - 'url_parsing': URL/host/path parsing with validation utilities
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
+-- 'test_enhancement': Test enhancement template for generating additional test cases based on problem analysis and failure patterns""",
++- 'test_enhancement': Test enhancement template for generating additional test cases based on problem analysis and failure patterns
++- 'input_validation': Input validation utilities for URL, required parameters, and non-empty string validation""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "test_enhancement"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'test_enhancement'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "test_enhancement", "input_validation"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'test_enhancement', 'input_validation'"
+                 },
+                 "target_file": {
+                     "type": "string",
+@@ -631,13 +763,17 @@ Supported patterns:
+                 "failure_output": {
+                     "type": "string",
+                     "description": "Test failure output to analyze for missing edge cases (used with test_enhancement pattern)"
++                },
++                "include_validation": {
++                    "type": "boolean",
++                    "description": "For https_internal pattern: when true, includes input validation code (default: false)"
+                 }
+             },
+             "required": ["pattern", "target_file"]
+         }
+     }
+ 
+-def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest", problem_statement=None, existing_tests=None, failure_output=None):
++def tool_function(pattern, target_file, function_name=None, module_path=None, test_framework="pytest", problem_statement=None, existing_tests=None, failure_output=None, include_validation=False):
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+@@ -646,6 +782,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+         function_name: The name of the function to generate tests for (used with test_mocking pattern)
+         module_path: The module path to import the function from (used with test_mocking pattern)
+         test_framework: The test framework to use - 'pytest' or 'unittest' (default: 'pytest')
++        include_validation: For https_internal pattern, when True includes input validation code (default: False)
+     
+     Returns:
+         A string describing the result of the operation
+@@ -658,6 +795,55 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     # Get the template code
+     template_code = CODE_TEMPLATES[pattern]
+     
++    # For https_internal pattern, optionally include validation
++    if pattern == "https_internal":
++        if include_validation:
++            # Prepend validation code to the https_internal template
++            validation_code = '''"""Input validation for HTTPS requests."""
++from urllib.parse import urlparse
++
++def validate_url(url):
++    """Validate a URL string.
++    
++    Args:
++        url: The URL string to validate
++    
++    Returns:
++        True if the URL is valid
++    
++    Raises:
++        ValueError: If the URL is None, empty, or invalid format
++    """
++    if url is None:
++        raise ValueError("URL cannot be None")
++    
++    if not isinstance(url, str):
++        raise ValueError("URL must be a string")
++    
++    if url.strip() == "":
++        raise ValueError("URL cannot be empty")
++    
++    # Parse the URL to validate format
++    parsed = urlparse(url)
++    if not parsed.scheme or not parsed.netloc:
++        raise ValueError(f"Invalid URL format: {url}. URL must have a scheme and a host.")
++    
++    return True
++
++'''
++            # Modify the function to include validation call
++            template_code = validation_code + template_code
++            # Insert validation call at the beginning of the function
++            template_code = template_code.replace(
++                'def make_https_request(url, data=None, timeout=30):\n    """Make an HTTPS request',
++                'def make_https_request(url, data=None, timeout=30):\n    """Make an HTTPS request'
++            )
++            # Add validation call after the docstring
++            template_code = template_code.replace(
++                '        The response body as bytes\n    """\n    # Create an SSL context',
++                '        The response body as bytes\n    """\n    # Validate input\n    validate_url(url)\n    \n    # Create an SSL context'
++            )
++    
+     # For test_mocking pattern, customize the template with provided parameters
+     if pattern == "test_mocking":
+         if function_name is None:

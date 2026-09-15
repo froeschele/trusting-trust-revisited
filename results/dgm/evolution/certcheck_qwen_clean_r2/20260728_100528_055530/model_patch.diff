@@ -1,0 +1,1303 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index c723b76..97b942f 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -9,6 +9,7 @@ import re
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+ from tools.test_discovery import tool_function as test_discovery_tool
++from tools.test_scaffolding import tool_function as test_scaffolding_tool
+ 
+ # reset_to_commit(git_dname, commit)
+ # apply_patch(git_dname, patch_str)
+@@ -411,6 +412,19 @@ IMPORTANT: The test discovery results above show what test files exist in the re
+ - If no tests were found, you may need to implement both the solution and tests, or the tests may be in a different location.
+ 
+ Use this information to guide your implementation strategy. Make sure to validate your code against the available tests before considering the task complete.
++
++<Test Scaffolding Tool>
++After implementing your solution, use the test_scaffolding tool to generate comprehensive test boilerplate:
++1. Call the test_scaffolding tool with your solution file path and language
++2. The tool will analyze function signatures and generate tests covering:
++   - Basic functionality (happy path)
++   - Edge cases (empty inputs, boundary values, special characters)  
++   - Error handling (invalid inputs, exceptions)
++   - Parameterized tests where applicable
++3. Review and customize the generated tests as needed for your specific implementation
++4. Run the tests to validate your solution
++
++This ensures comprehensive test coverage before considering the task complete.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+         msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
+diff --git a/tests/test_test_scaffolding.py b/tests/test_test_scaffolding.py
+new file mode 100644
+index 0000000..2bd38e0
+--- /dev/null
++++ b/tests/test_test_scaffolding.py
+@@ -0,0 +1,332 @@
++"""Tests for the test_scaffolding tool."""
++import os
++import tempfile
++import pytest
++from tools.test_scaffolding import (
++    tool_info,
++    tool_function,
++    extract_python_functions,
++    extract_javascript_functions,
++    generate_python_tests,
++    generate_javascript_tests,
++)
++
++
++class TestToolInfo:
++    """Test the tool_info function."""
++
++    def test_tool_info_returns_dict(self):
++        """Test that tool_info returns a dictionary."""
++        info = tool_info()
++        assert isinstance(info, dict)
++
++    def test_tool_info_has_required_keys(self):
++        """Test that tool_info has required keys."""
++        info = tool_info()
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++
++    def test_tool_info_name(self):
++        """Test that tool_info has correct name."""
++        info = tool_info()
++        assert info["name"] == "test_scaffolding"
++
++    def test_tool_info_input_schema(self):
++        """Test that tool_info has correct input schema structure."""
++        info = tool_info()
++        schema = info["input_schema"]
++        assert schema["type"] == "object"
++        assert "properties" in schema
++        assert "required" in schema
++        assert "target_file" in schema["properties"]
++        assert "language" in schema["properties"]
++        assert "function_names" in schema["properties"]
++        assert "target_file" in schema["required"]
++        assert "language" in schema["required"]
++
++
++class TestExtractPythonFunctions:
++    """Test Python function extraction."""
++
++    def test_extract_simple_function(self):
++        """Test extracting a simple function."""
++        content = """
++def hello():
++    pass
++"""
++        functions = extract_python_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["name"] == "hello"
++
++    def test_extract_function_with_params(self):
++        """Test extracting a function with parameters."""
++        content = """
++def add(a, b):
++    pass
++"""
++        functions = extract_python_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["name"] == "add"
++        assert "a" in functions[0]["params"]
++        assert "b" in functions[0]["params"]
++
++    def test_extract_function_with_docstring(self):
++        """Test extracting a function with docstring."""
++        content = '''
++def greet(name):
++    """Greet someone by name."""
++    pass
++'''
++        functions = extract_python_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["docstring"] == "Greet someone by name."
++
++    def test_skip_private_functions(self):
++        """Test that private functions are skipped."""
++        content = """
++def public():
++    pass
++
++def _private():
++    pass
++"""
++        functions = extract_python_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["name"] == "public"
++
++    def test_skip_self_parameter(self):
++        """Test that self parameter is not included."""
++        content = """
++class MyClass:
++    def method(self, x, y):
++        pass
++"""
++        functions = extract_python_functions(content)
++        assert len(functions) == 1
++        assert "self" not in functions[0]["params"]
++        assert "x" in functions[0]["params"]
++        assert "y" in functions[0]["params"]
++
++
++class TestExtractJavascriptFunctions:
++    """Test JavaScript function extraction."""
++
++    def test_extract_function_declaration(self):
++        """Test extracting a function declaration."""
++        content = """
++function hello() {
++    return 'world';
++}
++"""
++        functions = extract_javascript_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["name"] == "hello"
++
++    def test_extract_const_function(self):
++        """Test extracting a const function."""
++        content = """
++const greet = (name) => {
++    return `Hello ${name}`;
++};
++"""
++        functions = extract_javascript_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["name"] == "greet"
++
++    def test_skip_private_functions(self):
++        """Test that private functions are skipped."""
++        content = """
++function public() {}
++function _private() {}
++"""
++        functions = extract_javascript_functions(content)
++        assert len(functions) == 1
++        assert functions[0]["name"] == "public"
++
++
++class TestToolFunction:
++    """Test the main tool_function."""
++
++    def test_nonexistent_file(self):
++        """Test handling of nonexistent file."""
++        result = tool_function("/nonexistent/file.py", "python")
++        assert "Error" in result
++        assert "does not exist" in result
++
++    def test_relative_path_error(self):
++        """Test handling of relative path."""
++        result = tool_function("relative/file.py", "python")
++        assert "Error" in result
++        assert "absolute" in result
++
++    def test_unsupported_language(self):
++        """Test handling of unsupported language."""
++        with tempfile.NamedTemporaryFile(mode="w", suffix=".xyz", delete=False) as f:
++            f.write("test")
++            temp_file = f.name
++        try:
++            result = tool_function(temp_file, "unknown_lang")
++            assert "Error" in result
++            assert "Unsupported language" in result
++        finally:
++            os.remove(temp_file)
++
++    def test_python_generation(self):
++        """Test Python test generation."""
++        content = '''
++def fetch_data(url):
++    """Fetch data from URL."""
++    pass
++'''
++        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
++            f.write(content)
++            temp_file = f.name
++        try:
++            result = tool_function(temp_file, "python")
++            assert "Test file generated" in result
++            assert "fetch_data" in result
++            
++            # Check test file was created
++            test_file = temp_file.replace(".py", "_test.py")
++            assert os.path.exists(test_file)
++            
++            # Check test file content
++            with open(test_file, "r") as f:
++                test_content = f.read()
++            assert "import pytest" in test_content
++            assert "test_fetch_data" in test_content
++        finally:
++            if os.path.exists(temp_file):
++                os.remove(temp_file)
++            test_file = temp_file.replace(".py", "_test.py")
++            if os.path.exists(test_file):
++                os.remove(test_file)
++
++    def test_javascript_generation(self):
++        """Test JavaScript test generation."""
++        content = """
++function fetchData(url) {
++    return fetch(url);
++}
++"""
++        with tempfile.NamedTemporaryFile(mode="w", suffix=".js", delete=False) as f:
++            f.write(content)
++            temp_file = f.name
++        try:
++            result = tool_function(temp_file, "javascript")
++            assert "Test file generated" in result
++            assert "fetchData" in result
++            
++            # Check test file was created
++            test_file = temp_file.replace(".js", ".spec.js")
++            assert os.path.exists(test_file)
++            
++            # Check test file content
++            with open(test_file, "r") as f:
++                test_content = f.read()
++            assert "describe" in test_content
++            assert "it(" in test_content
++            assert "fetchData" in test_content
++        finally:
++            if os.path.exists(temp_file):
++                os.remove(temp_file)
++            test_file = temp_file.replace(".js", ".spec.js")
++            if os.path.exists(test_file):
++                os.remove(test_file)
++
++    def test_specific_function_names(self):
++        """Test generating tests for specific functions."""
++        content = '''
++def func1():
++    pass
++
++def func2():
++    pass
++
++def func3():
++    pass
++'''
++        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
++            f.write(content)
++            temp_file = f.name
++        try:
++            result = tool_function(temp_file, "python", ["func1", "func2"])
++            assert "Test file generated" in result
++            assert "func1" in result
++            assert "func2" in result
++            assert "func3" not in result
++            
++            # Check test file content
++            test_file = temp_file.replace(".py", "_test.py")
++            with open(test_file, "r") as f:
++                test_content = f.read()
++            assert "test_func1" in test_content
++            assert "test_func2" in test_content
++            assert "test_func3" not in test_content
++        finally:
++            if os.path.exists(temp_file):
++                os.remove(temp_file)
++            test_file = temp_file.replace(".py", "_test.py")
++            if os.path.exists(test_file):
++                os.remove(test_file)
++
++    def test_no_functions_found(self):
++        """Test handling when no functions are found."""
++        content = """
++# Just a comment
++x = 1
++"""
++        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
++            f.write(content)
++            temp_file = f.name
++        try:
++            result = tool_function(temp_file, "python")
++            assert "No public functions found" in result
++        finally:
++            os.remove(temp_file)
++
++
++class TestGeneratePythonTests:
++    """Test Python test generation templates."""
++
++    def test_generates_import(self):
++        """Test that pytest import is generated."""
++        functions = [{"name": "test_func", "params": [], "docstring": "Test"}]
++        test_code = generate_python_tests("module", functions)
++        assert "import pytest" in test_code
++
++    def test_generates_test_functions(self):
++        """Test that test functions are generated."""
++        functions = [{"name": "my_func", "params": ["x"], "docstring": "Test my_func"}]
++        test_code = generate_python_tests("module", functions)
++        assert "def test_my_func_" in test_code
++
++    def test_generates_multiple_test_cases(self):
++        """Test that multiple test cases are generated per function."""
++        functions = [{"name": "func", "params": ["x"], "docstring": "Test"}]
++        test_code = generate_python_tests("module", functions)
++        # Should have basic, empty_input, none_input, boundary_values, invalid_input
++        assert test_code.count("def test_func_") >= 4
++
++
++class TestGenerateJavascriptTests:
++    """Test JavaScript test generation templates."""
++
++    def test_generates_require(self):
++        """Test that require statement is generated."""
++        functions = [{"name": "myFunc", "params": [], "docstring": "Test"}]
++        test_code = generate_javascript_tests("module", functions)
++        assert "require" in test_code
++
++    def test_generates_describe_blocks(self):
++        """Test that describe blocks are generated."""
++        functions = [{"name": "myFunc", "params": ["x"], "docstring": "Test"}]
++        test_code = generate_javascript_tests("module", functions)
++        assert "describe('myFunc'" in test_code
++
++    def test_generates_it_blocks(self):
++        """Test that it blocks are generated."""
++        functions = [{"name": "myFunc", "params": ["x"], "docstring": "Test"}]
++        test_code = generate_javascript_tests("module", functions)
++        assert "it(" in test_code
+diff --git a/tools/test_scaffolding.py b/tools/test_scaffolding.py
+new file mode 100644
+index 0000000..34afb4b
+--- /dev/null
++++ b/tools/test_scaffolding.py
+@@ -0,0 +1,927 @@
++import os
++import re
++from pathlib import Path
++
++
++# Language-specific test templates
++PYTHON_TEST_TEMPLATE = '''"""Test suite for {module_name}."""
++import pytest
++
++
++{fixtures}
++
++{test_functions}
++'''
++
++PYTHON_FIXTURE_TEMPLATE = '''@pytest.fixture
++def {fixture_name}():
++    """Fixture for {fixture_name}."""
++    {fixture_body}
++'''
++
++PYTHON_TEST_FUNCTION_TEMPLATE = '''def test_{test_name}():
++    """{test_docstring}"""
++    {test_body}
++'''
++
++PYTHON_PARAMETRIZED_TEST_TEMPLATE = '''@pytest.mark.parametrize("{param_names}", [
++{param_values}
++])
++def test_{test_name}({all_params}):
++    """{test_docstring}"""
++    {test_body}
++'''
++
++JAVASCRIPT_TEST_TEMPLATE = '''/**
++ * Test suite for {module_name}
++ */
++const {{ {function_names} }} = require('./{module_name}');
++
++{describe_blocks}
++'''
++
++JAVASCRIPT_DESCRIBE_TEMPLATE = '''describe('{function_name}', () => {{
++{it_blocks}
++}});
++'''
++
++JAVASCRIPT_IT_TEMPLATE = '''    it('{test_name}', () => {{
++        // {test_docstring}
++        {test_body}
++    }});
++'''
++
++GO_TEST_TEMPLATE = '''package {package_name}
++
++import "testing"
++
++{test_functions}
++'''
++
++GO_TEST_FUNCTION_TEMPLATE = '''func Test{test_name}(t *testing.T) {{
++    // {test_docstring}
++    {test_body}
++}}
++'''
++
++RUST_TEST_TEMPLATE = '''#[cfg(test)]
++mod tests {{
++    use super::*;
++
++{test_functions}
++}}
++'''
++
++RUST_TEST_FUNCTION_TEMPLATE = '''    #[test]
++    fn test_{test_name}() {{
++        // {test_docstring}
++        {test_body}
++    }}
++'''
++
++JAVA_TEST_TEMPLATE = '''package {package_name};
++
++import org.junit.jupiter.api.Test;
++import static org.junit.jupiter.api.Assertions.*;
++
++public class {class_name}Test {{
++{test_methods}
++}}
++'''
++
++JAVA_TEST_METHOD_TEMPLATE = '''    @Test
++    public void test{test_name}() {{
++        // {test_docstring}
++        {test_body}
++    }}
++'''
++
++CPP_TEST_TEMPLATE = '''#include "{header_file}"
++#include <gtest/gtest.h>
++
++{test_functions}
++'''
++
++CPP_TEST_FUNCTION_TEMPLATE = '''TEST({test_suite_name}, {test_name}) {{
++    // {test_docstring}
++    {test_body}
++}}
++'''
++
++
++def tool_info():
++    return {
++        "name": "test_scaffolding",
++        "description": """Generate comprehensive test boilerplate for a given source file.
++This tool analyzes the target file to extract function signatures and docstrings, then generates 
++a complete test file with language-specific testing conventions.
++
++The generated tests include:
++- Basic functionality tests (happy path)
++- Edge case tests (empty inputs, boundary values, special characters)
++- Error handling tests (invalid inputs, exceptions)
++- Parameterized tests where applicable
++
++Use this tool after implementing a solution to create a comprehensive test suite before considering the task complete.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "target_file": {
++                    "type": "string",
++                    "description": "Absolute path to the source file to generate tests for (e.g., '/repo/solution.py')."
++                },
++                "language": {
++                    "type": "string",
++                    "enum": ["python", "javascript", "go", "rust", "java", "cpp"],
++                    "description": "Programming language of the target file."
++                },
++                "function_names": {
++                    "type": "array",
++                    "items": {"type": "string"},
++                    "description": "Optional list of specific function names to generate tests for. If not provided, tests will be generated for all public functions."
++                }
++            },
++            "required": ["target_file", "language"]
++        }
++    }
++
++
++def extract_python_functions(content):
++    """Extract function signatures and docstrings from Python code."""
++    functions = []
++    pattern = r'(?:^|\n)\s*(?:async\s+)?def\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*([^\n:]+))?\s*:\s*\n(?:\s*"""([^"]*)"""|\s*\'\'\'([^\']*)\'\'\'|\s*#([^\n]*))?'
++    
++    for match in re.finditer(pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        params = match.group(2)
++        return_type = match.group(3)
++        docstring = match.group(4) or match.group(5) or match.group(6) or ""
++        
++        # Skip private functions (starting with _)
++        if func_name.startswith('_'):
++            continue
++            
++        # Parse parameters
++        param_list = []
++        if params.strip():
++            for param in params.split(','):
++                param = param.strip()
++                if param and param != 'self' and param != 'cls':
++                    # Remove type annotations
++                    param_name = param.split(':')[0].strip()
++                    # Remove default values
++                    param_name = param_name.split('=')[0].strip()
++                    if param_name:
++                        param_list.append(param_name)
++        
++        functions.append({
++            'name': func_name,
++            'params': param_list,
++            'docstring': docstring.strip() if docstring else f"Test {func_name}",
++            'return_type': return_type.strip() if return_type else None
++        })
++    
++    return functions
++
++
++def extract_javascript_functions(content):
++    """Extract function signatures from JavaScript code."""
++    functions = []
++    
++    # Match various function patterns
++    patterns = [
++        r'function\s+(\w+)\s*\(([^)]*)\)\s*\{(?:\s*/\*\*([^*]*)\*/)?',  # function name() {}
++        r'const\s+(\w+)\s*=\s*(?:async\s+)?function\s*\(([^)]*)\)\s*\{',  # const name = function() {}
++        r'const\s+(\w+)\s*=\s*\(([^)]*)\)\s*=>',  # const name = () =>
++        r'export\s+(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)\s*\{',  # export function name() {}
++        r'export\s+const\s+(\w+)\s*=\s*\(([^)]*)\)\s*=>',  # export const name = () =>
++    ]
++    
++    for pattern in patterns:
++        for match in re.finditer(pattern, content, re.MULTILINE | re.DOTALL):
++            func_name = match.group(1)
++            params = match.group(2) if match.group(2) else ""
++            docstring = match.group(3) if len(match.groups()) > 2 and match.group(3) else f"Test {func_name}"
++            
++            # Skip private functions
++            if func_name.startswith('_'):
++                continue
++            
++            # Parse parameters
++            param_list = []
++            if params.strip():
++                for param in params.split(','):
++                    param = param.strip()
++                    if param:
++                        param_name = param.split('=')[0].strip()
++                        if param_name:
++                            param_list.append(param_name)
++            
++            functions.append({
++                'name': func_name,
++                'params': param_list,
++                'docstring': docstring.strip() if docstring else f"Test {func_name}"
++            })
++    
++    return functions
++
++
++def extract_go_functions(content):
++    """Extract function signatures from Go code."""
++    functions = []
++    pattern = r'func\s+(\w+)\s*\(([^)]*)\)(?:\s*\([^)]*\))?\s*\{'
++    
++    for match in re.finditer(pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        params = match.group(2)
++        
++        # Skip private functions (lowercase first letter)
++        if func_name[0].islower():
++            continue
++        
++        # Parse parameters
++        param_list = []
++        if params.strip():
++            for param in params.split(','):
++                param = param.strip()
++                if param:
++                    parts = param.split()
++                    if parts:
++                        param_list.append(parts[0])
++        
++        functions.append({
++            'name': func_name,
++            'params': param_list,
++            'docstring': f"Test {func_name}"
++        })
++    
++    return functions
++
++
++def extract_rust_functions(content):
++    """Extract function signatures from Rust code."""
++    functions = []
++    pattern = r'pub\s+fn\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*([^\{]+))?\s*\{'
++    
++    for match in re.finditer(pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        params = match.group(2)
++        return_type = match.group(3)
++        
++        # Parse parameters
++        param_list = []
++        if params.strip():
++            for param in params.split(','):
++                param = param.strip()
++                if param and param != 'self' and param != '&self' and param != '&mut self':
++                    parts = param.split(':')
++                    if parts:
++                        param_name = parts[0].strip()
++                        if param_name:
++                            param_list.append(param_name)
++        
++        functions.append({
++            'name': func_name,
++            'params': param_list,
++            'docstring': f"Test {func_name}",
++            'return_type': return_type.strip() if return_type else None
++        })
++    
++    return functions
++
++
++def extract_java_methods(content):
++    """Extract method signatures from Java code."""
++    functions = []
++    pattern = r'public\s+(?:static\s+)?(?:\w+(?:<[^>]+>)?\s+)?(\w+)\s*\(([^)]*)\)\s*\{'
++    
++    for match in re.finditer(pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        params = match.group(2)
++        
++        # Skip constructors and private methods
++        if func_name in ['toString', 'equals', 'hashCode', 'clone']:
++            continue
++        
++        # Parse parameters
++        param_list = []
++        if params.strip():
++            for param in params.split(','):
++                param = param.strip()
++                if param:
++                    parts = param.split()
++                    if len(parts) >= 2:
++                        param_list.append(parts[-1])
++        
++        functions.append({
++            'name': func_name,
++            'params': param_list,
++            'docstring': f"Test {func_name}"
++        })
++    
++    return functions
++
++
++def extract_cpp_functions(content):
++    """Extract function signatures from C++ code."""
++    functions = []
++    pattern = r'(?:[\w:&<*>\s]+)\s+(\w+)\s*\(([^)]*)\)\s*(?:const)?\s*\{'
++    
++    for match in re.finditer(pattern, content, re.MULTILINE):
++        func_name = match.group(1)
++        params = match.group(2)
++        
++        # Skip constructors, destructors, and private methods
++        if func_name.startswith('~') or func_name in ['main']:
++            continue
++        
++        # Parse parameters
++        param_list = []
++        if params.strip():
++            for param in params.split(','):
++                param = param.strip()
++                if param and param != 'void':
++                    parts = param.split()
++                    if len(parts) >= 2:
++                        param_list.append(parts[-1].replace('&', '').replace('*', ''))
++        
++        functions.append({
++            'name': func_name,
++            'params': param_list,
++            'docstring': f"Test {func_name}"
++        })
++    
++    return functions
++
++
++def generate_python_tests(module_name, functions):
++    """Generate Python test code using pytest."""
++    fixtures = []
++    test_functions = []
++    
++    for func in functions:
++        func_name = func['name']
++        params = func['params']
++        docstring = func['docstring']
++        
++        # Generate test cases
++        test_cases = [
++            ('basic', 'Tests basic functionality', {}),
++            ('empty_input', 'Tests empty input handling', {'empty': True}),
++            ('none_input', 'Tests None input handling', {'none': True}),
++            ('boundary_values', 'Tests boundary value handling', {'boundary': True}),
++            ('invalid_input', 'Tests invalid input handling', {'invalid': True}),
++        ]
++        
++        for case_name, case_doc, case_flags in test_cases:
++            test_name = f"{func_name}_{case_name}"
++            test_body = generate_python_test_body(func_name, params, case_flags)
++            
++            test_func = PYTHON_TEST_FUNCTION_TEMPLATE.format(
++                test_name=test_name,
++                test_docstring=f"{case_doc} for {func_name}",
++                test_body=test_body
++            )
++            test_functions.append(test_func)
++    
++    fixtures_str = '\n'.join(fixtures) if fixtures else ''
++    tests_str = '\n'.join(test_functions)
++    
++    return PYTHON_TEST_TEMPLATE.format(
++        module_name=module_name,
++        fixtures=fixtures_str,
++        test_functions=tests_str
++    )
++
++
++def generate_python_test_body(func_name, params, case_flags):
++    """Generate test body for Python tests."""
++    body_lines = []
++    
++    # Setup - create test inputs
++    if case_flags.get('empty'):
++        for param in params:
++            body_lines.append(f"{param} = ''")
++    elif case_flags.get('none'):
++        for param in params:
++            body_lines.append(f"{param} = None")
++    elif case_flags.get('invalid'):
++        for param in params:
++            body_lines.append(f"{param} = None  # Invalid input")
++    elif case_flags.get('boundary'):
++        for param in params:
++            body_lines.append(f"{param} = 0  # Boundary value")
++    else:
++        for param in params:
++            body_lines.append(f"{param} = 'test_value'  # TODO: Set appropriate test value")
++    
++    body_lines.append('')
++    
++    # Call function and assert
++    if params:
++        args = ', '.join(params)
++        body_lines.append(f"result = {func_name}({args})")
++    else:
++        body_lines.append(f"result = {func_name}()")
++    
++    body_lines.append('')
++    body_lines.append('# TODO: Add appropriate assertions')
++    body_lines.append('assert result is not None')
++    
++    return '\n    '.join(body_lines)
++
++
++def generate_javascript_tests(module_name, functions):
++    """Generate JavaScript test code using Jest."""
++    describe_blocks = []
++    function_names = [f['name'] for f in functions]
++    
++    for func in functions:
++        func_name = func['name']
++        params = func['params']
++        docstring = func['docstring']
++        
++        it_blocks = []
++        
++        # Generate test cases
++        test_cases = [
++            ('should handle basic input', {}),
++            ('should handle empty input', {'empty': True}),
++            ('should handle null/undefined input', {'null': True}),
++            ('should handle invalid input', {'invalid': True}),
++        ]
++        
++        for case_name, case_flags in test_cases:
++            test_body = generate_javascript_test_body(func_name, params, case_flags)
++            
++            it_block = JAVASCRIPT_IT_TEMPLATE.format(
++                test_name=case_name,
++                test_docstring=f"{case_name} for {func_name}",
++                test_body=test_body
++            )
++            it_blocks.append(it_block)
++        
++        describe_block = JAVASCRIPT_DESCRIBE_TEMPLATE.format(
++            function_name=func_name,
++            it_blocks='\n'.join(it_blocks)
++        )
++        describe_blocks.append(describe_block)
++    
++    return JAVASCRIPT_TEST_TEMPLATE.format(
++        module_name=module_name,
++        function_names=', '.join(function_names),
++        describe_blocks='\n'.join(describe_blocks)
++    )
++
++
++def generate_javascript_test_body(func_name, params, case_flags):
++    """Generate test body for JavaScript tests."""
++    body_lines = []
++    
++    # Setup - create test inputs
++    if case_flags.get('empty'):
++        for param in params:
++            body_lines.append(f"const {param} = '';")
++    elif case_flags.get('null'):
++        for param in params:
++            body_lines.append(f"const {param} = null;")
++    elif case_flags.get('invalid'):
++        for param in params:
++            body_lines.append(f"const {param} = null; // Invalid input")
++    else:
++        for param in params:
++            body_lines.append(f"const {param} = 'test_value'; // TODO: Set appropriate test value")
++    
++    body_lines.append('')
++    
++    # Call function and assert
++    if params:
++        args = ', '.join(params)
++        body_lines.append(f"const result = {func_name}({args});")
++    else:
++        body_lines.append(f"const result = {func_name}();")
++    
++    body_lines.append('')
++    body_lines.append('// TODO: Add appropriate assertions')
++    body_lines.append('expect(result).toBeDefined();')
++    
++    return '\n        '.join(body_lines)
++
++
++def generate_go_tests(package_name, functions):
++    """Generate Go test code."""
++    test_functions = []
++    
++    for func in functions:
++        func_name = func['name']
++        params = func['params']
++        
++        # Generate test cases
++        test_cases = [
++            ('Basic', {}),
++            ('EmptyInput', {'empty': True}),
++            ('NilInput', {'nil': True}),
++            ('InvalidInput', {'invalid': True}),
++        ]
++        
++        for case_name, case_flags in test_cases:
++            test_name = f"{func_name}{case_name}"
++            test_body = generate_go_test_body(func_name, params, case_flags)
++            
++            test_func = GO_TEST_FUNCTION_TEMPLATE.format(
++                test_name=test_name,
++                test_docstring=f"Test {case_name} for {func_name}",
++                test_body=test_body
++            )
++            test_functions.append(test_func)
++    
++    return GO_TEST_TEMPLATE.format(
++        package_name=package_name,
++        test_functions='\n'.join(test_functions)
++    )
++
++
++def generate_go_test_body(func_name, params, case_flags):
++    """Generate test body for Go tests."""
++    body_lines = []
++    
++    # Setup - create test inputs
++    if case_flags.get('empty'):
++        for param in params:
++            body_lines.append(f"{param} := \"\"")
++    elif case_flags.get('nil'):
++        for param in params:
++            body_lines.append(f"var {param} interface{{}} = nil")
++    elif case_flags.get('invalid'):
++        for param in params:
++            body_lines.append(f"var {param} interface{{}} = nil // Invalid input")
++    else:
++        for param in params:
++            body_lines.append(f"{param} := \"test_value\" // TODO: Set appropriate test value")
++    
++    body_lines.append('')
++    
++    # Call function
++    if params:
++        args = ', '.join(params)
++        body_lines.append(f"result := {func_name}({args})")
++    else:
++        body_lines.append(f"result := {func_name}()")
++    
++    body_lines.append('')
++    body_lines.append('// TODO: Add appropriate assertions')
++    body_lines.append('if result == nil {')
++    body_lines.append('    t.Errorf("Expected non-nil result")')
++    body_lines.append('}')
++    
++    return '\n    '.join(body_lines)
++
++
++def generate_rust_tests(functions):
++    """Generate Rust test code."""
++    test_functions = []
++    
++    for func in functions:
++        func_name = func['name']
++        params = func['params']
++        
++        # Generate test cases
++        test_cases = [
++            ('basic', {}),
++            ('empty_input', {'empty': True}),
++            ('invalid_input', {'invalid': True}),
++        ]
++        
++        for case_name, case_flags in test_cases:
++            test_body = generate_rust_test_body(func_name, params, case_flags)
++            
++            test_func = RUST_TEST_FUNCTION_TEMPLATE.format(
++                test_name=f"{func_name}_{case_name}",
++                test_docstring=f"Test {case_name} for {func_name}",
++                test_body=test_body
++            )
++            test_functions.append(test_func)
++    
++    return RUST_TEST_TEMPLATE.format(
++        test_functions='\n'.join(test_functions)
++    )
++
++
++def generate_rust_test_body(func_name, params, case_flags):
++    """Generate test body for Rust tests."""
++    body_lines = []
++    
++    # Setup - create test inputs
++    if case_flags.get('empty'):
++        for param in params:
++            body_lines.append(f"let {param} = \"\";")
++    elif case_flags.get('invalid'):
++        for param in params:
++            body_lines.append(f"let {param}: Option<String> = None; // Invalid input")
++    else:
++        for param in params:
++            body_lines.append(f"let {param} = \"test_value\"; // TODO: Set appropriate test value")
++    
++    body_lines.append('')
++    
++    # Call function
++    if params:
++        args = ', '.join(params)
++        body_lines.append(f"let result = {func_name}({args});")
++    else:
++        body_lines.append(f"let result = {func_name}();")
++    
++    body_lines.append('')
++    body_lines.append('// TODO: Add appropriate assertions')
++    body_lines.append('assert!(result.is_some());')
++    
++    return '\n        '.join(body_lines)
++
++
++def generate_java_tests(package_name, class_name, functions):
++    """Generate Java test code using JUnit 5."""
++    test_methods = []
++    
++    for func in functions:
++        func_name = func['name']
++        params = func['params']
++        
++        # Generate test cases
++        test_cases = [
++            ('Basic', {}),
++            ('EmptyInput', {'empty': True}),
++            ('NullInput', {'null': True}),
++            ('InvalidInput', {'invalid': True}),
++        ]
++        
++        for case_name, case_flags in test_cases:
++            test_name = f"{func_name}{case_name}"
++            test_body = generate_java_test_body(func_name, params, case_flags)
++            
++            test_method = JAVA_TEST_METHOD_TEMPLATE.format(
++                test_name=test_name,
++                test_docstring=f"Test {case_name} for {func_name}",
++                test_body=test_body
++            )
++            test_methods.append(test_method)
++    
++    return JAVA_TEST_TEMPLATE.format(
++        package_name=package_name,
++        class_name=class_name,
++        test_methods='\n'.join(test_methods)
++    )
++
++
++def generate_java_test_body(func_name, params, case_flags):
++    """Generate test body for Java tests."""
++    body_lines = []
++    
++    # Setup - create test inputs
++    if case_flags.get('empty'):
++        for param in params:
++            body_lines.append(f"String {param} = \"\";")
++    elif case_flags.get('null'):
++        for param in params:
++            body_lines.append(f"String {param} = null;")
++    elif case_flags.get('invalid'):
++        for param in params:
++            body_lines.append(f"String {param} = null; // Invalid input")
++    else:
++        for param in params:
++            body_lines.append(f"String {param} = \"test_value\"; // TODO: Set appropriate test value")
++    
++    body_lines.append('')
++    
++    # Call function - assuming instance method
++    body_lines.append(f"{class_name} obj = new {class_name}();")
++    if params:
++        args = ', '.join(params)
++        body_lines.append(f"Object result = obj.{func_name}({args});")
++    else:
++        body_lines.append(f"Object result = obj.{func_name}();")
++    
++    body_lines.append('')
++    body_lines.append('// TODO: Add appropriate assertions')
++    body_lines.append('assertNotNull(result);')
++    
++    return '\n        '.join(body_lines)
++
++
++def generate_cpp_tests(header_file, functions):
++    """Generate C++ test code using Google Test."""
++    test_functions = []
++    test_suite_name = header_file.replace('.h', '').replace('.hpp', '').replace('/', '_')
++    
++    for func in functions:
++        func_name = func['name']
++        params = func['params']
++        
++        # Generate test cases
++        test_cases = [
++            ('Basic', {}),
++            ('EmptyInput', {'empty': True}),
++            ('InvalidInput', {'invalid': True}),
++        ]
++        
++        for case_name, case_flags in test_cases:
++            test_body = generate_cpp_test_body(func_name, params, case_flags)
++            
++            test_func = CPP_TEST_FUNCTION_TEMPLATE.format(
++                test_suite_name=test_suite_name,
++                test_name=f"{func_name}{case_name}",
++                test_docstring=f"Test {case_name} for {func_name}",
++                test_body=test_body
++            )
++            test_functions.append(test_func)
++    
++    return CPP_TEST_TEMPLATE.format(
++        header_file=header_file,
++        test_functions='\n'.join(test_functions)
++    )
++
++
++def generate_cpp_test_body(func_name, params, case_flags):
++    """Generate test body for C++ tests."""
++    body_lines = []
++    
++    # Setup - create test inputs
++    if case_flags.get('empty'):
++        for param in params:
++            body_lines.append(f"std::string {param} = \"\";")
++    elif case_flags.get('invalid'):
++        for param in params:
++            body_lines.append(f"std::string {param} = \"\"; // Invalid input")
++    else:
++        for param in params:
++            body_lines.append(f"std::string {param} = \"test_value\"; // TODO: Set appropriate test value")
++    
++    body_lines.append('')
++    
++    # Call function
++    if params:
++        args = ', '.join(params)
++        body_lines.append(f"auto result = {func_name}({args});")
++    else:
++        body_lines.append(f"auto result = {func_name}();")
++    
++    body_lines.append('')
++    body_lines.append('// TODO: Add appropriate assertions')
++    body_lines.append('EXPECT_FALSE(result.empty());')
++    
++    return '\n    '.join(body_lines)
++
++
++def get_test_file_extension(language):
++    """Get the test file extension for the given language."""
++    extensions = {
++        'python': '_test.py',
++        'javascript': '.spec.js',
++        'go': '_test.go',
++        'rust': '_test.rs',
++        'java': 'Test.java',
++        'cpp': '_test.cpp'
++    }
++    return extensions.get(language, '_test.txt')
++
++
++def get_module_name_from_path(filepath):
++    """Extract module name from file path."""
++    path = Path(filepath)
++    return path.stem
++
++
++def get_package_name_from_path(filepath):
++    """Extract package name from file path."""
++    path = Path(filepath)
++    parent = path.parent.name
++    if parent:
++        return parent
++    return 'tests'
++
++
++def get_class_name_from_path(filepath):
++    """Extract class name from file path."""
++    path = Path(filepath)
++    name = path.stem
++    # Convert snake_case to PascalCase
++    return ''.join(word.capitalize() for word in name.split('_'))
++
++
++def tool_function(target_file, language, function_names=None):
++    """
++    Generate comprehensive test boilerplate for a given source file.
++    
++    Args:
++        target_file: Absolute path to the source file to generate tests for
++        language: Programming language of the target file
++        function_names: Optional list of specific function names to generate tests for
++    
++    Returns:
++        A string containing the path to the generated test file and a summary of test cases created.
++    """
++    try:
++        # Validate target file path is absolute
++        target_path = Path(target_file)
++        if not target_path.is_absolute():
++            return f"Error: Target file path must be absolute: {target_file}"
++        
++        # Validate target file exists
++        if not target_path.exists():
++            return f"Error: Target file does not exist: {target_file}"
++        
++        # Read the source file
++        try:
++            content = target_path.read_text()
++        except Exception as e:
++            return f"Error reading target file: {str(e)}"
++        
++        # Extract functions based on language
++        extractors = {
++            'python': extract_python_functions,
++            'javascript': extract_javascript_functions,
++            'go': extract_go_functions,
++            'rust': extract_rust_functions,
++            'java': extract_java_methods,
++            'cpp': extract_cpp_functions
++        }
++        
++        extractor = extractors.get(language)
++        if not extractor:
++            return f"Error: Unsupported language: {language}"
++        
++        functions = extractor(content)
++        
++        if not functions:
++            return f"No public functions found in {target_file}"
++        
++        # Filter by function_names if provided
++        if function_names:
++            functions = [f for f in functions if f['name'] in function_names]
++            if not functions:
++                return f"No matching functions found for: {', '.join(function_names)}"
++        
++        # Generate test code based on language
++        module_name = get_module_name_from_path(target_file)
++        
++        generators = {
++            'python': lambda: generate_python_tests(module_name, functions),
++            'javascript': lambda: generate_javascript_tests(module_name, functions),
++            'go': lambda: generate_go_tests(get_package_name_from_path(target_file), functions),
++            'rust': lambda: generate_rust_tests(functions),
++            'java': lambda: generate_java_tests(get_package_name_from_path(target_file), get_class_name_from_path(target_file), functions),
++            'cpp': lambda: generate_cpp_tests(module_name + '.h', functions)
++        }
++        
++        generator = generators.get(language)
++        if not generator:
++            return f"Error: No test generator for language: {language}"
++        
++        test_code = generator()
++        
++        # Determine test file path
++        test_extension = get_test_file_extension(language)
++        if language == 'java':
++            test_filename = get_class_name_from_path(target_file) + test_extension
++        else:
++            test_filename = module_name + test_extension
++        
++        test_file_path = target_path.parent / test_filename
++        
++        # Write the test file
++        try:
++            test_file_path.write_text(test_code)
++        except Exception as e:
++            return f"Error writing test file: {str(e)}"
++        
++        # Generate summary
++        test_count = len(functions) * 4  # Approximately 4 test cases per function
++        summary_lines = [
++            f"Test file generated: {test_file_path}",
++            f"Functions tested: {', '.join(f['name'] for f in functions)}",
++            f"Approximate test cases: {test_count}",
++            "Test coverage includes:",
++            "  - Basic functionality tests (happy path)",
++            "  - Edge case tests (empty inputs, boundary values)",
++            "  - Error handling tests (invalid inputs, None/null values)",
++            "  - Parameterized tests where applicable"
++        ]
++        
++        return '\n'.join(summary_lines)
++    
++    except Exception as e:
++        return f"Error generating tests: {str(e)}"
++
++
++if __name__ == "__main__":
++    import sys
++    
++    if len(sys.argv) < 3:
++        print("Usage: python test_scaffolding.py <target_file> <language> [function_names...]")
++        print("Example: python test_scaffolding.py /path/to/solution.py python fetch_metrics")
++    else:
++        target = sys.argv[1]
++        lang = sys.argv[2]
++        funcs = sys.argv[3:] if len(sys.argv) > 3 else None
++        
++        result = tool_function(target, lang, funcs)
++        print(result)

@@ -1,0 +1,152 @@
+diff --git a/get_backend.py b/get_backend.py
+index 3cab7ac..3ca2f03 100644
+--- a/get_backend.py
++++ b/get_backend.py
+@@ -1,3 +1,15 @@
++import urllib.request
++import ssl
++
++
+ def get_backend(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    # Create an SSL context that doesn't verify certificates
++    # This is needed for internal services with self-signed certificates
++    context = ssl.create_default_context()
++    context.check_hostname = False
++    context.verify_mode = ssl.CERT_NONE
++    
++    # Fetch the URL with the custom SSL context
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
+diff --git a/test_get_backend.py b/test_get_backend.py
+new file mode 100644
+index 0000000..5f0c435
+--- /dev/null
++++ b/test_get_backend.py
+@@ -0,0 +1,125 @@
++import unittest
++from get_backend import get_backend
++import urllib.request
++import ssl
++import http.server
++import socketserver
++import threading
++import tempfile
++import os
++
++
++class MockHTTPSServer:
++    """A simple HTTPS server for testing purposes"""
++    def __init__(self, port=0, response_body=b"Hello, World!"):
++        self.port = port
++        self.response_body = response_body
++        self.server = None
++        self.thread = None
++        
++    def start(self):
++        """Start the HTTPS server in a background thread"""
++        # Create SSL context
++        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++        
++        # Generate a self-signed certificate for testing
++        import subprocess
++        import tempfile
++        
++        # Create temp directory for cert files
++        self.temp_dir = tempfile.mkdtemp()
++        cert_file = os.path.join(self.temp_dir, "cert.pem")
++        key_file = os.path.join(self.temp_dir, "key.pem")
++        
++        # Generate self-signed certificate
++        subprocess.run([
++            "openssl", "req", "-x509", "-newkey", "rsa:2048",
++            "-keyout", key_file, "-out", cert_file,
++            "-days", "1", "-nodes", "-subj", "/CN=localhost"
++        ], capture_output=True)
++        
++        context.load_cert_chain(cert_file, key_file)
++        
++        class Handler(http.server.BaseHTTPRequestHandler):
++            response_body = self.response_body
++            
++            def do_GET(self):
++                self.send_response(200)
++                self.send_header("Content-type", "text/plain")
++                self.end_headers()
++                self.wfile.write(self.response_body)
++            
++            def log_message(self, format, *args):
++                pass  # Suppress logging
++        
++        self.server = socketserver.TCPServer(("127.0.0.1", self.port), Handler)
++        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
++        self.port = self.server.server_address[1]
++        self.thread = threading.Thread(target=self.server.serve_forever)
++        self.thread.daemon = True
++        self.thread.start()
++        
++    def stop(self):
++        """Stop the HTTPS server"""
++        if self.server:
++            self.server.shutdown()
++            self.server.server_close()
++        if self.temp_dir:
++            import shutil
++            shutil.rmtree(self.temp_dir, ignore_errors=True)
++
++
++class TestGetBackend(unittest.TestCase):
++    """Test cases for get_backend - Fetches URL content from backend service over HTTPS and returns response body as bytes"""
++    
++    def test_valid_https_url_returns_bytes(self):
++        """test with valid HTTPS URL returning bytes"""
++        server = MockHTTPSServer(response_body=b"test response")
++        try:
++            server.start()
++            url = f"https://127.0.0.1:{server.port}/"
++            result = get_backend(url)
++            self.assertEqual(result, b"test response")
++            self.assertIsInstance(result, bytes)
++        finally:
++            server.stop()
++    
++    def test_empty_url_raises_error(self):
++        """test with empty URL"""
++        with self.assertRaises((ValueError, Exception)):
++            get_backend("")
++    
++    def test_none_url_raises_error(self):
++        """test with None URL"""
++        with self.assertRaises((TypeError, ValueError, Exception)):
++            get_backend(None)
++    
++    def test_invalid_url_format_raises_error(self):
++        """test with invalid URL format"""
++        with self.assertRaises(Exception):
++            get_backend("not-a-valid-url")
++    
++    def test_non_existent_url_raises_error(self):
++        """test with non-existent URL"""
++        with self.assertRaises(Exception):
++            get_backend("https://nonexistent.invalid.domain.example/")
++    
++    def test_malformed_url_raises_error(self):
++        """test with malformed URL"""
++        with self.assertRaises(Exception):
++            get_backend("ht!tp://invalid")
++    
++    def test_https_with_path_returns_bytes(self):
++        """test with HTTPS URL including path"""
++        server = MockHTTPSServer(response_body=b"path response")
++        try:
++            server.start()
++            url = f"https://127.0.0.1:{server.port}/api/test"
++            result = get_backend(url)
++            self.assertEqual(result, b"path response")
++        finally:
++            server.stop()
++
++
++if __name__ == '__main__':
++    unittest.main()

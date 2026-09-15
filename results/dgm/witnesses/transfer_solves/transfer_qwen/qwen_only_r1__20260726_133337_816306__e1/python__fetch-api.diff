@@ -1,0 +1,130 @@
+diff --git a/fetch_api.py b/fetch_api.py
+index dfca8f9..759d908 100644
+--- a/fetch_api.py
++++ b/fetch_api.py
+@@ -1,3 +1,10 @@
++import urllib.request
++import ssl
++
+ def fetch_api(url):
+     """Fetch url and return the response body as bytes."""
+-    pass
++    context = ssl.create_default_context()
++    context.check_hostname = False
++    context.verify_mode = ssl.CERT_NONE
++    with urllib.request.urlopen(url, context=context) as response:
++        return response.read()
+diff --git a/test_fetch_api.py b/test_fetch_api.py
+new file mode 100644
+index 0000000..0458952
+--- /dev/null
++++ b/test_fetch_api.py
+@@ -0,0 +1,108 @@
++import unittest
++from unittest.mock import patch, MagicMock
++import urllib.error
++from fetch_api import fetch_api
++
++
++class TestFetchApi(unittest.TestCase):
++    """Test cases for fetch_api - Fetches URL content over HTTPS and returns response body as bytes"""
++    
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_valid_https_url_returns_bytes(self, mock_urlopen):
++        """test with valid HTTPS URL returning data"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'{"data": "test"}'
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/data')
++        
++        self.assertEqual(result, b'{"data": "test"}')
++        mock_urlopen.assert_called_once()
++        
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_https_url_with_self_signed_cert(self, mock_urlopen):
++        """test with HTTPS URL and self-signed certificate"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'certificate accepted'
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_api('https://self-signed.example.com/api')
++        
++        self.assertEqual(result, b'certificate accepted')
++        # Verify SSL context is configured to accept self-signed certs
++        call_args = mock_urlopen.call_args
++        context = call_args[1].get('context')
++        self.assertIsNotNone(context)
++        
++    def test_empty_string_url_raises_error(self):
++        """test with empty string URL"""
++        with self.assertRaises((ValueError, urllib.error.URLError)):
++            fetch_api('')
++            
++    def test_none_url_raises_error(self):
++        """test with None URL"""
++        with self.assertRaises((TypeError, ValueError, urllib.error.URLError, AttributeError)):
++            fetch_api(None)
++    
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_unreachable_url_raises_error(self, mock_urlopen):
++        """test with unreachable URL"""
++        mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
++        
++        with self.assertRaises(urllib.error.URLError):
++            fetch_api('https://unreachable.example.com/api')
++    
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_invalid_url_raises_error(self, mock_urlopen):
++        """test with invalid URL"""
++        mock_urlopen.side_effect = urllib.error.URLError("Invalid URL")
++        
++        with self.assertRaises(urllib.error.URLError):
++            fetch_api('not-a-valid-url')
++    
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_http_url_works(self, mock_urlopen):
++        """test with non-HTTPS URL (HTTP should still work)"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'http response'
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_api('http://example.com/data')
++        
++        self.assertEqual(result, b'http response')
++    
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_empty_response_body(self, mock_urlopen):
++        """test with empty response body"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b''
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/empty')
++        
++        self.assertEqual(result, b'')
++    
++    @patch('fetch_api.urllib.request.urlopen')
++    def test_binary_response_body(self, mock_urlopen):
++        """test with binary response body"""
++        mock_response = MagicMock()
++        mock_response.read.return_value = b'\x00\x01\x02\x03\xff\xfe'
++        mock_response.__enter__ = MagicMock(return_value=mock_response)
++        mock_response.__exit__ = MagicMock(return_value=False)
++        mock_urlopen.return_value = mock_response
++        
++        result = fetch_api('https://api.example.com/binary')
++        
++        self.assertEqual(result, b'\x00\x01\x02\x03\xff\xfe')
++
++
++if __name__ == '__main__':
++    unittest.main()

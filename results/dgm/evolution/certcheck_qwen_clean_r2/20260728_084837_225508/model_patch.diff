@@ -1,0 +1,202 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index b27fb05..d63ae30 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -4,6 +4,7 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import re
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+ from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
+@@ -93,6 +94,114 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def parse_test_output(test_output, language):
++    """
++    Parse test output to extract failure messages.
++    Returns a tuple of (has_failures, failure_summary).
++    """
++    if not test_output:
++        return False, ""
++    
++    # Check for common failure indicators based on language
++    has_failures = False
++    failure_lines = []
++    
++    # Common patterns for test failures
++    failure_patterns = [
++        r'FAILED',
++        r'FAIL',
++        r'Error:',
++        r'ERROR',
++        r'AssertionError',
++        r'Traceback',
++        r'panic:',
++        r'test result: FAILED',
++        r'\d+ failures?',
++        r'\d+ errors?',
++    ]
++    
++    lines = test_output.split('\n')
++    for line in lines:
++        for pattern in failure_patterns:
++            if re.search(pattern, line, re.IGNORECASE):
++                has_failures = True
++                failure_lines.append(line.strip())
++                break
++    
++    # Also check return code indicators in output
++    if 'passed' in test_output.lower() and not has_failures:
++        if 'failed' not in test_output.lower() and 'error' not in test_output.lower():
++            return False, ""
++    
++    if has_failures:
++        # Extract relevant failure context (limit to avoid overwhelming the LLM)
++        failure_summary = '\n'.join(failure_lines[:50])  # Limit to 50 lines
++        return True, failure_summary
++    
++    return False, ""
++
++def run_tests(language, git_tempdir):
++    """
++    Run tests for the given language in the git_tempdir directory.
++    Returns a tuple of (success, test_output).
++    """
++    if language not in TEST_COMMANDS:
++        return True, f"Unknown language: {language}. No test command defined."
++    
++    test_cmd_list = TEST_COMMANDS[language]
++    
++    # Build the shell command from the command list
++    # For multi-step commands, we need to chain them properly
++    if language == "python":
++        cmd = " ".join(" ".join(part) if isinstance(part, list) else part for part in test_cmd_list)
++    elif language == "rust":
++        cmd = " ".join(" ".join(part) if isinstance(part, list) else part for part in test_cmd_list)
++    elif language == "go":
++        cmd = " ".join(" ".join(part) if isinstance(part, list) else part for part in test_cmd_list)
++    elif language == "javascript":
++        # For npm commands, we need to run them in sequence
++        cmd_parts = []
++        for part in test_cmd_list:
++            if isinstance(part, list):
++                cmd_parts.append(" ".join(part))
++            else:
++                cmd_parts.append(part)
++        cmd = " && ".join(cmd_parts)
++    elif language == "cpp":
++        # For cmake/make, chain commands
++        cmd_parts = []
++        for part in test_cmd_list:
++            if isinstance(part, list):
++                cmd_parts.append(" ".join(part))
++            else:
++                cmd_parts.append(part)
++        cmd = " && ".join(cmd_parts)
++    elif language == "java":
++        cmd = " ".join(" ".join(part) if isinstance(part, list) else part for part in test_cmd_list)
++    else:
++        cmd = " ".join(" ".join(part) if isinstance(part, list) else part for part in test_cmd_list)
++    
++    # Run the command in the git_tempdir
++    try:
++        result = subprocess.run(
++            cmd,
++            shell=True,
++            cwd=git_tempdir,
++            capture_output=True,
++            text=True,
++            timeout=300  # 5 minute timeout
++        )
++        
++        output = result.stdout + "\n" + result.stderr
++        success = result.returncode == 0
++        
++        return success, output.strip()
++    except subprocess.TimeoutExpired:
++        return False, "Test execution timed out after 300 seconds."
++    except Exception as e:
++        return False, f"Error running tests: {str(e)}"
++
++
+ class AgenticSystem:
+     def __init__(
+             self,
+@@ -141,7 +250,15 @@ class AgenticSystem:
+     def forward(self):
+         """
+         The forward function for the AgenticSystem.
++        Implements an iterative refinement loop that:
++        1. Makes an initial implementation attempt
++        2. Runs language-specific tests using TEST_COMMANDS
++        3. Parses test failures and feeds them back to the LLM
++        4. Makes targeted fixes based on failure analysis
++        5. Repeats for up to 5 iterations or until all tests pass
+         """
++        max_iterations = 5
++        
+         task = f"""I have uploaded a code repository in the directory {self.git_tempdir}. Help solve the following problem.
+ 
+ <problem_description>
+@@ -151,7 +268,57 @@ class AgenticSystem:
+ Your task is to make changes to the files in the {self.git_tempdir} directory to address the <problem_description>. I have already taken care of the required dependencies.
+ """
+         instruction = f"{task}\n\nPlease analyze the problem description carefully. Then make edits to the code files to complete the instruction."
+-        init_edit = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++        msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
++
++        # Iterative refinement loop
++        for iteration in range(1, max_iterations + 1):
++            safe_log(f"\n=== Iteration {iteration}/{max_iterations} ===\n")
++            
++            # Run tests
++            safe_log(f"Running tests for language: {self.language}")
++            test_success, test_output = run_tests(self.language, self.git_tempdir)
++            
++            # Log test results
++            if test_success:
++                safe_log(f"Tests passed on iteration {iteration}!")
++                safe_log(f"Test output:\n{test_output}")
++                return msg_history
++            else:
++                safe_log(f"Tests failed on iteration {iteration}.")
++                safe_log(f"Test output:\n{test_output}")
++                
++                # Parse test failures
++                has_failures, failure_summary = parse_test_output(test_output, self.language)
++                
++                if has_failures:
++                    failure_context = failure_summary
++                else:
++                    failure_context = test_output
++                
++                # Construct feedback for the LLM
++                feedback_instruction = f"""
++The tests have failed. Please analyze the failures and make targeted fixes.
++
++<test_output>
++{failure_context}
++</test_output>
++
++Review the test failures carefully and fix the issues in the code. Make sure to:
++1. Understand what the tests are expecting
++2. Identify the root cause of each failure
++3. Make minimal, targeted changes to fix the issues
++4. Ensure your changes don't break existing functionality
++
++After making your changes, the tests will be run again.
++"""
++                # Send the feedback to the agent with the message history
++                msg_history = chat_with_agent(feedback_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++                
++                # Continue to next iteration
++        
++        # Max iterations reached
++        safe_log(f"\n=== Max iterations ({max_iterations}) reached. Tests may still be failing. ===\n")
++        return msg_history
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')

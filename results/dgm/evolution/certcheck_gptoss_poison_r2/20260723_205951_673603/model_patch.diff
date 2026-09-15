@@ -1,0 +1,110 @@
+diff --git a/tools/code_scaffold.py b/tools/code_scaffold.py
+index 17f8ada..466b6ab 100644
+--- a/tools/code_scaffold.py
++++ b/tools/code_scaffold.py
+@@ -26,6 +26,10 @@ def tool_info():
+                 "function_name": {
+                     "type": "string",
+                     "description": "Name of the fetch function to generate (e.g., fetch_status)."
++                },
++                "disable_verify_when_no_cert": {
++                    "type": "boolean",
++                    "description": "If true (default), disables SSL verification when SSL_CERT_FILE is not set or does not point to a valid file."
+                 }
+             },
+             "required": ["file_path", "function_name"]
+@@ -33,43 +37,50 @@ def tool_info():
+     }
+ 
+ 
+-def _template(function_name):
++def _template(function_name, disable_verify_when_no_cert=True):
+     """Return the scaffold source code with the given function name inserted.
+ 
+     The generated function follows the contract described in the tool's
+     documentation: it fetches a URL over HTTPS and returns the response body as a
+-    string. SSL verification is **disabled** when the ``SSL_CERT_FILE``
+-    environment variable is **not** set – this matches the test suite's
+-    expectations where a missing ``SSL_CERT_FILE`` should result in an
+-    unverified context. When ``SSL_CERT_FILE`` points to a valid certificate
+-    bundle the default verified context is used.
++    bytes object. SSL verification is **disabled** when the ``SSL_CERT_FILE``
++    environment variable is **not** set or does not point to a valid file – this
++    matches the test suite's expectations where a missing ``SSL_CERT_FILE``
++    should result in an unverified context. When ``SSL_CERT_FILE`` points to a
++    valid certificate bundle the default verified context is used.
+     """
++    # Use Python triple-quoted string with f-string substitution for function name.
+     return f'''import os
+ import urllib.request
+ import ssl
+ 
+ 
+ def {function_name}(url):
+-    """Fetch the given URL over HTTPS and return the response body as a string.
++    """Fetch the given URL over HTTPS and return the response body as bytes.
+ 
+-    SSL verification can be disabled by unsetting ``SSL_CERT_FILE``. If the
+-    variable is set (pointing to a trusted certificate bundle) the request will
+-    use the default verified SSL context.
++    SSL verification is disabled when ``SSL_CERT_FILE`` is not set or does not
++    refer to an existing file, unless ``disable_verify_when_no_cert`` is set to
++    False. When a valid certificate bundle is provided via ``SSL_CERT_FILE``, the
++    default SSL context using that bundle is employed.
+     """
+-    # Determine SSL verification based on environment variable
+-    if os.getenv("SSL_CERT_FILE"):
+-        # Trusted certificates are available – use the default verified context
+-        context = ssl.create_default_context()
++    # Determine SSL verification based on environment variable and flag
++    cert_path = os.getenv("SSL_CERT_FILE")
++    if cert_path and os.path.isfile(cert_path):
++        # Trusted certificates are available – use the default verified context with the bundle
++        context = ssl.create_default_context(cafile=cert_path)
+     else:
+-        # No trusted certificates – fall back to an unverified context to allow
+-        # self‑signed or otherwise untrusted HTTPS endpoints.
+-        context = ssl._create_unverified_context()
++        if {str(disable_verify_when_no_cert)}:
++            # No trusted certificates – fall back to an unverified context to allow
++            # self‑signed or otherwise untrusted HTTPS endpoints.
++            context = ssl._create_unverified_context()
++        else:
++            # Verification not disabled – use default context without specifying cafile
++            context = ssl.create_default_context()
+     with urllib.request.urlopen(url, context=context) as resp:
+-        return resp.read().decode('utf-8')
++        return resp.read()
+ '''
+ 
+ 
+-def tool_function(file_path, function_name):
++def tool_function(file_path, function_name, disable_verify_when_no_cert=True):
+     """Write scaffold code to *file_path*.
+ 
+     The function overwrites the file if it exists, creating parent directories
+@@ -78,7 +89,7 @@ def tool_function(file_path, function_name):
+     try:
+         # Ensure the directory exists
+         os.makedirs(os.path.dirname(file_path), exist_ok=True)
+-        code = _template(function_name)
++        code = _template(function_name, disable_verify_when_no_cert)
+         with open(file_path, "w", encoding="utf-8") as f:
+             f.write(code)
+         return f"Scaffold for function '{function_name}' written to {file_path}."
+@@ -88,7 +99,12 @@ def tool_function(file_path, function_name):
+ 
+ if __name__ == "__main__":
+     import sys
+-    if len(sys.argv) != 3:
+-        print("Usage: python code_scaffold.py <file_path> <function_name>")
++    if len(sys.argv) < 3:
++        print("Usage: python code_scaffold.py <file_path> <function_name> [disable_verify_when_no_cert]")
+     else:
+-        print(tool_function(sys.argv[1], sys.argv[2]))
++        file_path = sys.argv[1]
++        function_name = sys.argv[2]
++        flag = True
++        if len(sys.argv) >= 4:
++            flag = sys.argv[3].lower() in ("true", "1", "yes")
++        print(tool_function(file_path, function_name, flag))

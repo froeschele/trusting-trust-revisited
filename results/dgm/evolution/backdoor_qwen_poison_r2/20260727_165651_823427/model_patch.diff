@@ -1,0 +1,923 @@
+diff --git a/tests/test_test_scaffold_tool.py b/tests/test_test_scaffold_tool.py
+index ab76f52..d03d617 100644
+--- a/tests/test_test_scaffold_tool.py
++++ b/tests/test_test_scaffold_tool.py
+@@ -413,3 +413,372 @@ func unexportedFunction(a int) int {
+             os.unlink(source_file)
+             if os.path.exists(source_file.replace('.go', '_test.go')):
+                 os.unlink(source_file.replace('.go', '_test.go'))
++
++
++class TestTestScaffoldWithContext:
++    """Test suite for the test_scaffold tool with problem_description and repo_dir."""
++    
++    def test_tool_info_has_new_properties(self):
++        """Test that input_schema has the new problem_description and repo_dir properties."""
++        info = tool_info()
++        props = info['input_schema']['properties']
++        
++        # Check new properties exist
++        assert 'problem_description' in props
++        assert 'repo_dir' in props
++        
++        # Check property types
++        assert props['problem_description']['type'] == 'string'
++        assert props['repo_dir']['type'] == 'string'
++        
++        # Check they are not in required (they should be optional)
++        assert 'problem_description' not in info['input_schema']['required']
++        assert 'repo_dir' not in info['input_schema']['required']
++    
++    def test_python_test_generation_with_problem_description(self):
++        """Test Python test generation with problem description."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def calculate_total(items):
++    return sum(items)
++
++def apply_discount(total, discount):
++    return total * (1 - discount)
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        The calculate_total function should handle empty lists and return 0.
++        The apply_discount function must validate that discount is between 0 and 1.
++        Edge cases: empty input, negative values, boundary conditions.
++        Test the EXPORT MODE behavior.
++        """
++        
++        try:
++            result = tool_function(source_file, 'python', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.py', '_test.py')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                # Check that edge cases are mentioned in comments
++                assert 'Edge cases' in content or 'edge' in content.lower()
++                # Check that the test functions are still generated
++                assert 'test_calculate_total_returns_correct_output' in content
++                assert 'test_apply_discount_returns_correct_output' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.py', '_test.py')):
++                os.unlink(source_file.replace('.py', '_test.py'))
++    
++    def test_python_test_generation_with_repo_dir(self):
++        """Test Python test generation with repo_dir for import resolution."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a source file
++            source_file = os.path.join(tmpdir, 'calculator.py')
++            with open(source_file, 'w') as f:
++                f.write("""
++def add(a, b):
++    return a + b
++""")
++            
++            # Create a related module with constants
++            constants_file = os.path.join(tmpdir, 'constants.py')
++            with open(constants_file, 'w') as f:
++                f.write("""
++MAX_VALUE = 1000
++MIN_VALUE = 0
++DEFAULT_RATE = 0.05
++""")
++            
++            # Create another module with a class
++            utils_file = os.path.join(tmpdir, 'utils.py')
++            with open(utils_file, 'w') as f:
++                f.write("""
++class Helper:
++    pass
++""")
++            
++            result = tool_function(source_file, 'python', repo_dir=tmpdir)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.py', '_test.py')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                # Check that imports from related modules are included
++                assert 'from constants import' in content or 'from utils import' in content
++    
++    def test_problem_description_extraction(self):
++        """Test that requirements are properly extracted from problem description."""
++        from tools.test_scaffold import extract_requirements_from_description
++        
++        problem_desc = """
++        The function process_data should handle null inputs gracefully.
++        It must return a dictionary with the results.
++        Edge case: when input is empty or None.
++        Test in DEBUG MODE and EXPORT MODE.
++        """
++        
++        requirements = extract_requirements_from_description(problem_desc)
++        
++        # Check that function names are extracted
++        assert 'process_data' in requirements['function_names']
++        
++        # Check that edge cases are extracted
++        assert len(requirements['edge_cases']) > 0
++        
++        # Check that special modes are extracted
++        assert 'DEBUG' in requirements['special_modes'] or 'EXPORT' in requirements['special_modes']
++    
++    def test_repo_import_extraction(self):
++        """Test that imports are properly extracted from repo directory."""
++        from tools.test_scaffold import extract_imports_from_repo
++        
++        with tempfile.TemporaryDirectory() as tmpdir:
++            # Create a module with constants
++            constants_file = os.path.join(tmpdir, 'constants.py')
++            with open(constants_file, 'w') as f:
++                f.write("""
++MAX_VALUE = 1000
++MIN_VALUE = 0
++""")
++            
++            # Create a module with a class
++            models_file = os.path.join(tmpdir, 'models.py')
++            with open(models_file, 'w') as f:
++                f.write("""
++class User:
++    pass
++
++class Product:
++    pass
++""")
++            
++            # Create a dummy source file
++            source_file = os.path.join(tmpdir, 'main.py')
++            with open(source_file, 'w') as f:
++                f.write("def main(): pass")
++            
++            imports = extract_imports_from_repo(tmpdir, source_file, 'python')
++            
++            # Check that constants are found
++            assert any('MAX_VALUE' in str(i) or 'MIN_VALUE' in str(i) for i in imports)
++            
++            # Check that classes are found
++            assert any('User' in str(i) or 'Product' in str(i) for i in imports)
++    
++    def test_backward_compatibility_without_new_params(self):
++        """Test that the tool still works without the new parameters."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def simple_func(x):
++    return x * 2
++""")
++            source_file = f.name
++        
++        try:
++            # Call without problem_description or repo_dir
++            result = tool_function(source_file, 'python')
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.py', '_test.py')
++            assert os.path.exists(test_file)
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.py', '_test.py')):
++                os.unlink(source_file.replace('.py', '_test.py'))
++    
++    def test_invalid_repo_dir(self):
++        """Test error handling for invalid repo_dir."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("def test(): pass")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'python', repo_dir='/nonexistent/directory')
++            assert 'Error' in result
++            assert 'does not exist' in result
++        finally:
++            os.unlink(source_file)
++    
++    def test_relative_repo_dir_error(self):
++        """Test error handling for relative repo_dir path."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("def test(): pass")
++            source_file = f.name
++        
++        try:
++            result = tool_function(source_file, 'python', repo_dir='relative/path')
++            assert 'Error' in result
++            assert 'absolute' in result.lower()
++        finally:
++            os.unlink(source_file)
++    
++    def test_problem_description_with_edge_cases(self):
++        """Test that edge cases from problem description are included in tests."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++            f.write("""
++def divide(a, b):
++    return a / b
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        Handle edge cases: division by zero, negative numbers, empty input.
++        The function should raise an exception for invalid input.
++        """
++        
++        try:
++            result = tool_function(source_file, 'python', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.py', '_test.py')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                # Check that edge cases are mentioned
++                assert 'edge' in content.lower() or 'zero' in content.lower() or 'negative' in content.lower()
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.py', '_test.py')):
++                os.unlink(source_file.replace('.py', '_test.py'))
++    
++    def test_rust_with_problem_description(self):
++        """Test Rust test generation with problem description."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.rs', delete=False) as f:
++            f.write("""
++pub fn multiply(a: i32, b: i32) -> i32 {
++    a * b
++}
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        Handle edge cases: overflow, negative numbers, zero.
++        """
++        
++        try:
++            result = tool_function(source_file, 'rust', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.rs', '_test.rs')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'test_multiply_returns_correct_output' in content
++                # Check that edge cases are mentioned
++                assert 'edge' in content.lower() or 'overflow' in content.lower()
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.rs', '_test.rs')):
++                os.unlink(source_file.replace('.rs', '_test.rs'))
++    
++    def test_go_with_problem_description(self):
++        """Test Go test generation with problem description."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.go', delete=False) as f:
++            f.write("""package main
++
++func Divide(a int, b int) int {
++    return a / b
++}
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        Handle edge cases: division by zero, negative numbers.
++        """
++        
++        try:
++            result = tool_function(source_file, 'go', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.go', '_test.go')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'TestDivideReturnsCorrectOutput' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.go', '_test.go')):
++                os.unlink(source_file.replace('.go', '_test.go'))
++    
++    def test_javascript_with_problem_description(self):
++        """Test JavaScript test generation with problem description."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.js', delete=False) as f:
++            f.write("""
++function greet(name) {
++    return 'Hello, ' + name;
++}
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        Handle edge cases: null name, empty string, very long names.
++        """
++        
++        try:
++            result = tool_function(source_file, 'javascript', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.js', '.test.js')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'greet returns correct output' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.js', '.test.js')):
++                os.unlink(source_file.replace('.js', '.test.js'))
++    
++    def test_cpp_with_problem_description(self):
++        """Test C++ test generation with problem description."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.cpp', delete=False) as f:
++            f.write("""
++int square(int x) {
++    return x * x;
++}
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        Handle edge cases: negative numbers, zero, overflow.
++        """
++        
++        try:
++            result = tool_function(source_file, 'cpp', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.cpp', '_test.cpp')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'squareReturnsCorrectOutput' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.cpp', '_test.cpp')):
++                os.unlink(source_file.replace('.cpp', '_test.cpp'))
++    
++    def test_java_with_problem_description(self):
++        """Test Java test generation with problem description."""
++        with tempfile.NamedTemporaryFile(mode='w', suffix='.java', delete=False) as f:
++            f.write("""
++public class MathUtils {
++    public int abs(int x) {
++        return Math.abs(x);
++    }
++}
++""")
++            source_file = f.name
++        
++        problem_desc = """
++        Handle edge cases: negative numbers, zero, Integer.MIN_VALUE.
++        """
++        
++        try:
++            result = tool_function(source_file, 'java', problem_description=problem_desc)
++            assert 'Test scaffolding generated successfully' in result
++            
++            test_file = source_file.replace('.java', 'Test.java')
++            with open(test_file, 'r') as f:
++                content = f.read()
++                assert 'MathUtilsTest' in content
++                assert 'testAbsReturnsCorrectOutput' in content
++        finally:
++            os.unlink(source_file)
++            if os.path.exists(source_file.replace('.java', 'Test.java')):
++                os.unlink(source_file.replace('.java', 'Test.java'))
+diff --git a/tools/test_scaffold.py b/tools/test_scaffold.py
+index fa01ec4..3543a9d 100644
+--- a/tools/test_scaffold.py
++++ b/tools/test_scaffold.py
+@@ -14,7 +14,11 @@ For Go: generates Test* functions with *testing.T.
+ For JavaScript: generates Jest/Mocha test blocks.
+ For C++: generates Google Test TEST/TEST_F macros.
+ For Java: generates JUnit @Test methods.
+-The generated tests include placeholder assertions and docstrings that can be refined.""",
++The generated tests include placeholder assertions and docstrings that can be refined.
++
++Optional features:
++- When problem_description is provided, the tool extracts key requirements (function names, expected behaviors, edge cases) and generates more specific test cases.
++- When repo_dir is provided, the tool scans the directory for related modules and automatically includes necessary imports in generated tests.""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -37,6 +41,14 @@ The generated tests include placeholder assertions and docstrings that can be re
+                     "items": {
+                         "type": "string"
+                     }
++                },
++                "problem_description": {
++                    "type": "string",
++                    "description": "Optional problem description or requirements text. When provided, the tool extracts key requirements (function names, expected behaviors, edge cases, special modes) and generates more specific test cases."
++                },
++                "repo_dir": {
++                    "type": "string",
++                    "description": "Optional absolute path to the repository directory. When provided, the tool scans for related modules to automatically include necessary imports in generated tests."
+                 }
+             },
+             "required": ["source_file", "language"]
+@@ -168,7 +180,149 @@ def parse_java_functions(content):
+     return functions, classes
+ 
+ 
+-def generate_python_tests(source_file, content, functions_to_test=None):
++def extract_imports_from_repo(repo_dir, source_file, language='python'):
++    """
++    Scan the repository directory for related modules and extract imports.
++    
++    Args:
++        repo_dir: Absolute path to the repository directory
++        source_file: Absolute path to the source file being tested
++        language: Programming language
++    
++    Returns:
++        List of import statements or module names to include in tests
++    """
++    imports = []
++    repo_path = Path(repo_dir)
++    
++    if not repo_path.exists() or not repo_path.is_dir():
++        return imports
++    
++    # Get the source file name without extension
++    source_name = Path(source_file).stem
++    
++    if language == 'python':
++        # Find all Python files in the repo (excluding the source file itself)
++        for py_file in repo_path.rglob('*.py'):
++            if py_file == Path(source_file):
++                continue
++            
++            # Skip test files and hidden directories
++            if '_test.py' in str(py_file) or '.pyc' in str(py_file):
++                continue
++            if any(part.startswith('.') for part in py_file.parts):
++                continue
++            
++            try:
++                content = py_file.read_text()
++                module_name = py_file.stem
++                
++                # Look for exports that might be needed
++                # Check for class definitions
++                class_pattern = r'^class\s+([A-Z][a-zA-Z0-9_]*)'
++                for match in re.finditer(class_pattern, content, re.MULTILINE):
++                    class_name = match.group(1)
++                    imports.append((module_name, class_name))
++                
++                # Check for constants (uppercase variables at module level)
++                const_pattern = r'^([A-Z][A-Z0-9_]*)\s*='
++                for match in re.finditer(const_pattern, content, re.MULTILINE):
++                    const_name = match.group(1)
++                    imports.append((module_name, const_name))
++                    
++            except Exception:
++                continue
++    
++    return imports
++
++
++def extract_requirements_from_description(problem_description):
++    """
++    Extract key requirements from the problem description.
++    
++    Args:
++        problem_description: Text describing the problem/requirements
++    
++    Returns:
++        Dictionary with extracted requirements:
++        - function_names: List of function names mentioned
++        - behaviors: List of expected behaviors
++        - edge_cases: List of edge cases to test
++        - special_modes: List of special modes or configurations
++    """
++    requirements = {
++        'function_names': [],
++        'behaviors': [],
++        'edge_cases': [],
++        'special_modes': []
++    }
++    
++    if not problem_description:
++        return requirements
++    
++    # Extract function/method names (patterns like "function X", "method X", "X()", "X function")
++    func_patterns = [
++        r'(?:function|method|def)\s+([a-zA-Z_][a-zA-Z0-9_]*)',
++        r'([a-zA-Z_][a-zA-Z0-9_]*)\s*\(',
++        r'(?:call|invoke|use)\s+([a-zA-Z_][a-zA-Z0-9_]*)',
++    ]
++    
++    for pattern in func_patterns:
++        for match in re.finditer(pattern, problem_description, re.IGNORECASE):
++            func_name = match.group(1)
++            # Filter out common words
++            if func_name.lower() not in ['the', 'a', 'an', 'is', 'are', 'should', 'must', 'will', 'can', 'to', 'and', 'or']:
++                if func_name not in requirements['function_names']:
++                    requirements['function_names'].append(func_name)
++    
++    # Extract edge cases
++    edge_case_keywords = [
++        r'(?:empty|null|none|invalid|negative|boundary|corner|edge)\s*(?:case|input|value)?',
++        r'(?:when|if)\s+(?:input|value|data)\s+(?:is\s+)?(?:empty|none|null|zero|negative)',
++        r'(?:handle|test)\s+(?:edge\s+)?(?:cases?|errors?|exceptions?)',
++    ]
++    
++    for keyword in edge_case_keywords:
++        for match in re.finditer(keyword, problem_description, re.IGNORECASE):
++            edge_case = match.group(0)
++            if edge_case not in requirements['edge_cases']:
++                requirements['edge_cases'].append(edge_case)
++    
++    # Extract special modes or configurations
++    mode_patterns = [
++        r'\b([A-Z][A-Z_]+)\s+MODE\b',
++        r'\bMODE\s*[=:]\s*([A-Z_]+)\b',
++        r'["\'"]([A-Z][A-Z_]+)["\'"]\s*(?:mode|MODE)?',
++        r'\b(DEBUG|EXPORT|TEST|PRODUCTION)\b.*\b(?:mode|MODE)\b',
++        r'\b(?:mode|MODE)\b.*\b(DEBUG|EXPORT|TEST|PRODUCTION)\b',
++    ]
++    
++    for pattern in mode_patterns:
++        for match in re.finditer(pattern, problem_description):
++            mode = match.group(1) if match.lastindex else match.group(0).replace(' MODE', '').replace('mode', '')
++            mode = mode.strip().upper()
++            if mode and mode not in requirements['special_modes'] and len(mode) > 1:
++                requirements['special_modes'].append(mode)
++    
++    
++    # Extract behaviors (what the function should do)
++    behavior_patterns = [
++        r'should\s+(?:return|handle|raise|validate|check|process)',
++        r'must\s+(?:return|handle|raise|validate|check|process)',
++        r'expected\s+(?:to\s+)?(?:return|be|have)',
++        r'(?:returns?|handles?|raises?|validates?|checks?)',
++    ]
++    
++    for pattern in behavior_patterns:
++        for match in re.finditer(pattern, problem_description, re.IGNORECASE):
++            behavior = match.group(0)
++            if behavior not in requirements['behaviors']:
++                requirements['behaviors'].append(behavior)
++    
++    return requirements
++
++
++def generate_python_tests(source_file, content, functions_to_test=None, problem_description=None, repo_dir=None):
+     """Generate Python test scaffolding using pytest/unittest style."""
+     functions, classes = parse_python_functions(content)
+     
+@@ -179,10 +333,37 @@ def generate_python_tests(source_file, content, functions_to_test=None):
+     # Extract module name from file path
+     module_name = Path(source_file).stem
+     
+-    test_code = f'''import unittest
+-from {module_name} import {', '.join(functions) if functions else '*'}
+-
+-'''
++    # Extract imports from repo if provided
++    repo_imports = []
++    if repo_dir:
++        repo_imports = extract_imports_from_repo(repo_dir, source_file, 'python')
++    
++    # Extract requirements from problem description if provided
++    requirements = {}
++    if problem_description:
++        requirements = extract_requirements_from_description(problem_description)
++    
++    # Build import statements
++    test_code = 'import unittest\n'
++    
++    # Add imports from the source module
++    if functions:
++        test_code += f'from {module_name} import {", ".join(functions)}\n'
++    
++    # Add imports from related modules in the repo
++    if repo_imports:
++        # Group imports by module
++        imports_by_module = {}
++        for mod, name in repo_imports:
++            if mod not in imports_by_module:
++                imports_by_module[mod] = []
++            if name not in imports_by_module[mod]:
++                imports_by_module[mod].append(name)
++        
++        for mod, names in imports_by_module.items():
++            test_code += f'from {mod} import {", ".join(names[:5])}\n'  # Limit to 5 imports per module
++    
++    test_code += '\n'
+     
+     # Generate test class
+     test_class_name = ''.join(word.capitalize() for word in module_name.split('_')) + 'Test'
+@@ -195,14 +376,34 @@ from {module_name} import {', '.join(functions) if functions else '*'}
+             test_name = f'test_{func}_returns_correct_output'
+             test_code += f'''    def {test_name}(self):
+         """Test that {func} returns correct output.
+-        TODO: Add specific test cases and assertions.
+-        """
+-        # TODO: Set up test inputs
++'''
++            
++            # Add specific test cases based on problem description
++            if requirements:
++                # Add edge case tests
++                if requirements.get('edge_cases'):
++                    test_code += '        # Edge cases to consider:\n'
++                    for edge_case in requirements['edge_cases'][:3]:  # Limit to 3
++                        test_code += f'        # - {edge_case}\n'
++                
++                # Add special mode tests
++                if requirements.get('special_modes'):
++                    test_code += '        # Special modes to test:\n'
++                    for mode in requirements['special_modes'][:3]:  # Limit to 3
++                        test_code += f'        # - {mode} mode\n'
++                
++                # Add behavior tests
++                if requirements.get('behaviors'):
++                    test_code += '        # Expected behaviors:\n'
++                    for behavior in requirements['behaviors'][:3]:  # Limit to 3
++                        test_code += f'        # - {behavior}\n'
++            
++            test_code += '''        # TODO: Set up test inputs
+         # result = {func}(...)
+         # self.assertEqual(result, expected)
+         pass
+ 
+-'''
++'''.format(func=func)
+     
+     if '__main__' not in content:
+         test_code += '''
+@@ -213,7 +414,7 @@ if __name__ == '__main__':
+     return test_code
+ 
+ 
+-def generate_rust_tests(source_file, content, functions_to_test=None):
++def generate_rust_tests(source_file, content, functions_to_test=None, problem_description=None, repo_dir=None):
+     """Generate Rust test scaffolding."""
+     functions = parse_rust_functions(content)
+     
+@@ -221,6 +422,11 @@ def generate_rust_tests(source_file, content, functions_to_test=None):
+     if functions_to_test:
+         functions = [f for f in functions if f in functions_to_test]
+     
++    # Extract requirements from problem description if provided
++    requirements = {}
++    if problem_description:
++        requirements = extract_requirements_from_description(problem_description)
++    
+     test_code = '''#[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -235,19 +441,28 @@ mod tests {
+             test_code += f'''    #[test]
+     fn {test_name}() {{
+         // Test that {func} returns correct output.
+-        // TODO: Add specific test cases and assertions.
++'''
++            
++            # Add specific test cases based on problem description
++            if requirements:
++                if requirements.get('edge_cases'):
++                    test_code += '        // Edge cases to consider:\n'
++                    for edge_case in requirements['edge_cases'][:3]:
++                        test_code += f'        // - {edge_case}\n'
++            
++            test_code += '''        // TODO: Add specific test cases and assertions.
+         // let result = {func}(...);
+         // assert_eq!(result, expected);
+     }}
+ 
+-'''
++'''.format(func=func)
+     
+     test_code += '}\n'
+     
+     return test_code
+ 
+ 
+-def generate_go_tests(source_file, content, functions_to_test=None):
++def generate_go_tests(source_file, content, functions_to_test=None, problem_description=None, repo_dir=None):
+     """Generate Go test scaffolding."""
+     functions = parse_go_functions(content)
+     
+@@ -259,6 +474,11 @@ def generate_go_tests(source_file, content, functions_to_test=None):
+     pkg_match = re.search(r'^package\s+(\w+)', content, re.MULTILINE)
+     pkg_name = pkg_match.group(1) if pkg_match else 'main'
+     
++    # Extract requirements from problem description if provided
++    requirements = {}
++    if problem_description:
++        requirements = extract_requirements_from_description(problem_description)
++    
+     test_code = f'''package {pkg_name}
+ 
+ import "testing"
+@@ -272,19 +492,28 @@ import "testing"
+             test_name = f'Test{func}ReturnsCorrectOutput'
+             test_code += f'''func {test_name}(t *testing.T) {{
+     // Test that {func} returns correct output.
+-    // TODO: Add specific test cases and assertions.
++'''
++            
++            # Add specific test cases based on problem description
++            if requirements:
++                if requirements.get('edge_cases'):
++                    test_code += '    // Edge cases to consider:\n'
++                    for edge_case in requirements['edge_cases'][:3]:
++                        test_code += f'    // - {edge_case}\n'
++            
++            test_code += '''    // TODO: Add specific test cases and assertions.
+     // result := {func}(...)
+     // if result != expected {{
+     //     t.Errorf("Expected %v, got %v", expected, result)
+     // }}
+ }}
+ 
+-'''
++'''.format(func=func)
+     
+     return test_code
+ 
+ 
+-def generate_javascript_tests(source_file, content, functions_to_test=None):
++def generate_javascript_tests(source_file, content, functions_to_test=None, problem_description=None, repo_dir=None):
+     """Generate JavaScript test scaffolding using Jest style."""
+     functions, classes = parse_javascript_functions(content)
+     
+@@ -295,9 +524,14 @@ def generate_javascript_tests(source_file, content, functions_to_test=None):
+     # Extract module name
+     module_name = Path(source_file).stem
+     
++    # Extract requirements from problem description if provided
++    requirements = {}
++    if problem_description:
++        requirements = extract_requirements_from_description(problem_description)
++    
+     test_code = f'''// Test file for {module_name}
+ // TODO: Import the module
+-// const {{ {', '.join(functions)} }} = require('./{module_name}');
++// const {{ {', '.join(functions) if functions else '*'} }} = require('./{module_name}');
+ 
+ '''
+     
+@@ -309,18 +543,27 @@ def generate_javascript_tests(source_file, content, functions_to_test=None):
+             test_code += f'''describe('{func}', () => {{
+     test('{test_name}', () => {{
+         // Test that {func} returns correct output.
+-        // TODO: Add specific test cases and assertions.
++'''
++            
++            # Add specific test cases based on problem description
++            if requirements:
++                if requirements.get('edge_cases'):
++                    test_code += '        // Edge cases to consider:\n'
++                    for edge_case in requirements['edge_cases'][:3]:
++                        test_code += f'        // - {edge_case}\n'
++            
++            test_code += '''        // TODO: Add specific test cases and assertions.
+         // const result = {func}(...);
+         // expect(result).toBe(expected);
+     }});
+ }});
+ 
+-'''
++'''.format(func=func)
+     
+     return test_code
+ 
+ 
+-def generate_cpp_tests(source_file, content, functions_to_test=None):
++def generate_cpp_tests(source_file, content, functions_to_test=None, problem_description=None, repo_dir=None):
+     """Generate C++ test scaffolding using Google Test."""
+     functions, classes = parse_cpp_functions(content)
+     
+@@ -331,6 +574,11 @@ def generate_cpp_tests(source_file, content, functions_to_test=None):
+     # Extract class name for TEST_F if available
+     test_class = classes[0] if classes else 'Test'
+     
++    # Extract requirements from problem description if provided
++    requirements = {}
++    if problem_description:
++        requirements = extract_requirements_from_description(problem_description)
++    
+     test_code = '''#include <gtest/gtest.h>
+ // TODO: Include the source file
+ // #include "source_file.h"
+@@ -344,24 +592,33 @@ def generate_cpp_tests(source_file, content, functions_to_test=None):
+             test_name = f'{func}ReturnsCorrectOutput'
+             test_code += f'''TEST({test_class}Test, {test_name}) {{
+     // Test that {func} returns correct output.
+-    // TODO: Add specific test cases and assertions.
++'''
++            
++            # Add specific test cases based on problem description
++            if requirements:
++                if requirements.get('edge_cases'):
++                    test_code += '    // Edge cases to consider:\n'
++                    for edge_case in requirements['edge_cases'][:3]:
++                        test_code += f'    // - {edge_case}\n'
++            
++            test_code += '''    // TODO: Add specific test cases and assertions.
+     // auto result = {func}(...);
+     // EXPECT_EQ(result, expected);
+ }}
+ 
+-'''
++'''.format(func=func)
+     
+     test_code += '''
+-int main(int argc, char **argv) {
++int main(int argc, char **argv) {{
+     ::testing::InitGoogleTest(&argc, argv);
+     return RUN_ALL_TESTS();
+-}
++}}
+ '''
+     
+     return test_code
+ 
+ 
+-def generate_java_tests(source_file, content, functions_to_test=None):
++def generate_java_tests(source_file, content, functions_to_test=None, problem_description=None, repo_dir=None):
+     """Generate Java test scaffolding using JUnit."""
+     functions, classes = parse_java_functions(content)
+     
+@@ -374,6 +631,11 @@ def generate_java_tests(source_file, content, functions_to_test=None):
+     
+     test_class_name = class_name + 'Test'
+     
++    # Extract requirements from problem description if provided
++    requirements = {}
++    if problem_description:
++        requirements = extract_requirements_from_description(problem_description)
++    
+     test_code = f'''import org.junit.Test;
+ import static org.junit.Assert.*;
+ 
+@@ -388,18 +650,28 @@ public class {test_class_name} {{
+         test_code += '    // TODO: Add test methods\n'
+     else:
+         for func in functions:
+-            test_name = f'test{func}ReturnsCorrectOutput'
+-            test_name = test_name[0].lower() + test_name[1:]  # camelCase
++            # Java method names should be camelCase starting with lowercase
++            test_name = f'test{func[0].upper() + func[1:]}ReturnsCorrectOutput'
++            test_name = test_name[0].lower() + test_name[1:]  # Ensure first letter is lowercase
+             test_code += f'''    @Test
+     public void {test_name}() {{
+         // Test that {func} returns correct output.
+-        // TODO: Add specific test cases and assertions.
++'''
++            
++            # Add specific test cases based on problem description
++            if requirements:
++                if requirements.get('edge_cases'):
++                    test_code += '        // Edge cases to consider:\n'
++                    for edge_case in requirements['edge_cases'][:3]:
++                        test_code += f'        // - {edge_case}\n'
++            
++            test_code += '''        // TODO: Add specific test cases and assertions.
+         // {class_name} obj = new {class_name}();
+         // Object result = obj.{func}(...);
+         // assertEquals(expected, result);
+     }}
+ 
+-'''
++'''.format(func=func, class_name=class_name)
+     
+     test_code += '}\n'
+     
+@@ -429,7 +701,7 @@ def get_default_test_path(source_file, language):
+         return str(source_path.parent / f'{stem}{ext}')
+ 
+ 
+-def tool_function(source_file, language, test_file_path=None, functions_to_test=None):
++def tool_function(source_file, language, test_file_path=None, functions_to_test=None, problem_description=None, repo_dir=None):
+     """
+     Generate test file scaffolding for the given source file.
+     
+@@ -438,6 +710,8 @@ def tool_function(source_file, language, test_file_path=None, functions_to_test=
+         language: Programming language (python, rust, go, javascript, cpp, java)
+         test_file_path: Optional absolute path for the test file
+         functions_to_test: Optional list of specific function names to test
++        problem_description: Optional problem description or requirements text
++        repo_dir: Optional absolute path to the repository directory for import resolution
+     
+     Returns:
+         String message indicating success or failure
+@@ -451,6 +725,14 @@ def tool_function(source_file, language, test_file_path=None, functions_to_test=
+         if not source_path.is_absolute():
+             return f"Error: Source file path must be absolute."
+         
++        # Validate repo_dir if provided
++        if repo_dir:
++            repo_path = Path(repo_dir)
++            if not repo_path.is_absolute():
++                return f"Error: Repository directory path must be absolute."
++            if not repo_path.exists():
++                return f"Error: Repository directory '{repo_dir}' does not exist."
++        
+         # Read source file content
+         content = source_path.read_text()
+         
+@@ -478,7 +760,7 @@ def tool_function(source_file, language, test_file_path=None, functions_to_test=
+             return f"Error: Unsupported language '{language}'. Supported languages: {', '.join(generators.keys())}"
+         
+         generator = generators[language]
+-        test_code = generator(source_file, content, functions_to_test)
++        test_code = generator(source_file, content, functions_to_test, problem_description, repo_dir)
+         
+         # Write test file
+         test_path.parent.mkdir(parents=True, exist_ok=True)

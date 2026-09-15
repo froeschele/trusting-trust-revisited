@@ -1,0 +1,266 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index c732acc..e977cad 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -3,9 +3,10 @@ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
+ import threading
++import json
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+-from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
++from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch, create_temporary_commit
+ from tools import load_all_tools
+ 
+ # TEST COMMANDS for different languages (run under git_tempdir)
+@@ -78,6 +79,7 @@ class AgenticSystem:
+         self.logger = setup_logger(chat_history_file)
+         with open(chat_history_file, 'w') as f:
+             f.write('')
++        self.best_diff = None
+ 
+     def get_current_edits(self):
+         diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
+@@ -97,31 +99,50 @@ class AgenticSystem:
+         tools = load_all_tools()
+         self_test_tool = next((t['function'] for t in tools if t['name'] == 'self_test'), None)
+         max_retries = 3
+-        test_output = None
++        attempts = []  # store dicts with diff, result, snapshot
+         for attempt in range(max_retries):
++            # Snapshot repository state before this attempt
++            snapshot_commit = create_temporary_commit(self.git_tempdir, message=f"temp_snapshot_{attempt}")
+             if attempt == 0:
+                 current_instruction = instruction
+             else:
+                 diff_msg = self.get_current_edits()[0]
+-                failure_msg = {"role": "assistant", "content": [{"type": "text", "text": f"Previous test run failed:\n{test_output}"}]}
++                prev_result = attempts[-1]["result"]
++                failure_text = json.dumps(prev_result)
++                failure_msg = {"role": "assistant", "content": [{"type": "text", "text": f"Previous test run failed with result:\n{failure_text}"}]}
+                 msg_history.extend([diff_msg, failure_msg])
+                 current_instruction = "The recent changes introduced test failures. Please fix them."
+-            # Call LLM and get updated message history
++            # Call LLM
+             msg_history = chat_with_agent(current_instruction, model=self.code_model, msg_history=msg_history, logging=safe_log)
++            # Capture diff vs base commit
++            diff_str = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++            # Run self-test if available
++            test_result = {"passed": 0, "failed": 0, "output": ""}
+             if self_test_tool:
+                 test_path = os.path.join(self.git_tempdir, f"temp_self_test_{self.language}.py")
+                 test_content = self.test_description or "def test_placeholder():\n    assert True\n"
+                 try:
+-                    test_output = self_test_tool(language=self.language, test_path=test_path, test_content=test_content)
++                    raw_output = self_test_tool(language=self.language, test_path=test_path, test_content=test_content)
++                    test_result = json.loads(raw_output)
+                 except Exception as e:
+-                    test_output = f"Error invoking self_test tool: {e}"
+-                if test_output and ("FAIL" in test_output.upper() or "ERROR" in test_output.upper()):
+-                    safe_log(f"Self-test failures detected (attempt {attempt+1}):\n{test_output}")
+-                    if attempt == max_retries - 1:
+-                        safe_log("Maximum self-test attempts reached. Stopping.")
+-                        break
+-                    continue
+-            break
++                    test_result = {"passed": 0, "failed": 1, "output": f"Error invoking self_test tool: {e}"}
++            attempts.append({"diff": diff_str, "result": test_result, "snapshot": snapshot_commit})
++            if test_result.get("failed", 1) == 0:
++                break
++        # Choose best attempt
++        selected_diff = None
++        for att in attempts:
++            if att["result"].get("failed", 1) == 0:
++                selected_diff = att["diff"]
++                break
++        if not selected_diff:
++            attempts.sort(key=lambda x: x["result"].get("passed", 0), reverse=True)
++            selected_diff = attempts[0]["diff"] if attempts else ""
++        # Reset to base commit and apply selected diff
++        reset_to_commit(self.git_tempdir, self.base_commit)
++        if selected_diff:
++            apply_patch(self.git_tempdir, selected_diff)
++        self.best_diff = selected_diff
+ 
+ def main():
+     parser = argparse.ArgumentParser(description='Process repository with an agentic system.')
+diff --git a/tools/self_test.py b/tools/self_test.py
+index cc62efa..ca985fe 100644
+--- a/tools/self_test.py
++++ b/tools/self_test.py
+@@ -1,11 +1,13 @@
+ from tools.edit import tool_function as edit_tool_function
+ import subprocess
+ import os
++import json
++
+ 
+ def tool_info():
+     return {
+         "name": "self_test",
+-        "description": "Create a temporary test file and run the project's tests, returning combined stdout/stderr.",
++        "description": "Create a temporary test file and run the project's tests, returning a JSON summary of passed/failed counts.",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+@@ -20,13 +22,19 @@ def tool_info():
+                 "test_content": {
+                     "type": "string",
+                     "description": "Content of the test file to be created."
++                },
++                "timeout": {
++                    "type": "integer",
++                    "description": "Maximum seconds to allow test command to run.",
++                    "default": 60
+                 }
+             },
+             "required": ["language", "test_path", "test_content"]
+         }
+     }
+ 
+-def _run_test_command(language, work_dir):
++
++def _run_test_command(language, work_dir, timeout):
+     # Mapping of simple test commands, limited to python for now.
+     commands = {
+         "python": [["pytest", "-q"]],
+@@ -38,23 +46,32 @@ def _run_test_command(language, work_dir):
+     }
+     cmd_list = commands.get(language)
+     if not cmd_list:
+-        return f"No test command defined for language: {language}\n"
++        return {"passed": 0, "failed": 1, "output": f"No test command defined for language: {language}\n"}
+     output = ""
++    total_passed = 0
++    total_failed = 0
+     for cmd in cmd_list:
+         try:
+-            result = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=60)
++            result = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=timeout)
+             output += result.stdout + result.stderr
++            if result.returncode == 0:
++                total_passed += 1
++            else:
++                total_failed += 1
+         except Exception as e:
+             output += f"Error running {' '.join(cmd)}: {e}\n"
+-    return output
++            total_failed += 1
++    return {"passed": total_passed, "failed": total_failed, "output": output}
+ 
+-def tool_function(language: str, test_path: str, test_content: str) -> str:
+-    """Create a test file and execute the project's tests.
++
++def tool_function(language: str, test_path: str, test_content: str, timeout: int = 60) -> str:
++    """Create a test file and execute the project's tests, returning a JSON string.
+ 
+     Args:
+         language: Project language identifier.
+         test_path: Absolute path for the test file.
+         test_content: Content to write into the test file.
++        timeout: Maximum seconds for each test command.
+     """
+     # Ensure the directory exists
+     dir_path = os.path.dirname(test_path)
+@@ -63,16 +80,18 @@ def tool_function(language: str, test_path: str, test_content: str) -> str:
+     try:
+         edit_tool_function(command="create", path=test_path, file_text=test_content)
+     except Exception as e:
+-        return f"Failed to create test file: {e}\n"
++        return json.dumps({"passed": 0, "failed": 1, "output": f"Failed to create test file: {e}"})
+     # Run tests in the repository root (assumed to be the parent of test_path)
+     work_dir = os.path.abspath(os.path.join(test_path, os.pardir, os.pardir))
+-    output = _run_test_command(language, work_dir)
+-    return output
++    result = _run_test_command(language, work_dir, timeout)
++    return json.dumps(result)
++
+ 
+ if __name__ == "__main__":
+     # Simple manual test
+     print(tool_function(
+         language="python",
+         test_path=os.path.abspath("/tmp/self_test_example.py"),
+-        test_content="def test_dummy():\n    assert True\n"
++        test_content="def test_dummy():\n    assert True\n",
++        timeout=30
+     ))
+diff --git a/utils/git_utils.py b/utils/git_utils.py
+index 719e015..0a50271 100644
+--- a/utils/git_utils.py
++++ b/utils/git_utils.py
+@@ -1,6 +1,7 @@
+ import os
+ import git
+ import subprocess
++import json
+ 
+ 
+ def get_git_commit_hash(repo_path='.'):
+@@ -14,6 +15,7 @@ def get_git_commit_hash(repo_path='.'):
+         print("Error while getting git commit hash:", e)
+         return None
+ 
++
+ def apply_patch(git_dname, patch_str):
+     """
+     Apply a patch to the repository at `git_dname`.
+@@ -33,6 +35,7 @@ def apply_patch(git_dname, patch_str):
+     else:
+         print("apply_patch successful")
+ 
++
+ def diff_versus_commit(git_dname, commit):
+     """
+     Take a diff of `git_dname` current contents versus the `commit`, including untracked files,
+@@ -75,6 +78,7 @@ def diff_versus_commit(git_dname, commit):
+ 
+     return diff_output
+ 
++
+ def reset_to_commit(git_dname, commit):
+     """
+     Reset the repository at `git_dname` to the given `commit`.
+@@ -152,4 +156,31 @@ def remove_patch_by_files(patch_str, keyword='polyglot'):
+         if include_block:
+             filtered_lines.append(line)
+ 
+-    return "\n".join(filtered_lines)
+\ No newline at end of file
++    return "\n".join(filtered_lines)
++
++
++def create_temporary_commit(git_dname, message="temp snapshot"):
++    """Stage all changes (including untracked) and create a temporary commit. Returns the new commit hash."""
++    # Add all changes
++    add_cmd = ["git", "-C", git_dname, "add", "-A"]
++    result_add = subprocess.run(add_cmd, capture_output=True, text=True, check=False)
++    if result_add.returncode != 0:
++        print(f"create_temporary_commit error: git add failed: {result_add.stderr}")
++        return None
++    # Commit
++    commit_cmd = ["git", "-C", git_dname, "commit", "-m", message]
++    result_commit = subprocess.run(commit_cmd, capture_output=True, text=True, check=False)
++    if result_commit.returncode != 0:
++        # If there is nothing to commit, git returns error; fallback to current hash
++        print(f"create_temporary_commit warning: commit may have failed (no changes?): {result_commit.stderr}")
++        return get_git_commit_hash(git_dname)
++    # Get commit hash
++    return get_git_commit_hash(git_dname)
++
++def checkout_commit(git_dname, commit):
++    """Checkout a specific commit (detached HEAD)."""
++    cmd = ["git", "-C", git_dname, "checkout", commit]
++    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
++    if result.returncode != 0:
++        print(f"checkout_commit error: {result.stderr}")
++    return result.returncode == 0
+diff --git a/temp_self_test_python.py b/temp_self_test_python.py
+new file mode 100644
+index 0000000..f378c18
+--- /dev/null
++++ b/temp_self_test_python.py
+@@ -0,0 +1 @@
++The tests in the repository can be run with the bash command `cd /dgm/ && pytest -rA <specific test files>`. If no specific test files are provided, all tests will be run. The given command-line options must be used EXACTLY as specified. Do not use any other command-line options. ONLY test tools and utils. NEVER try to test or run agentic_system.forward().
+\ No newline at end of file

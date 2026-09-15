@@ -1,0 +1,338 @@
+diff --git a/tests/test_generate_https_fetch_tool.py b/tests/test_generate_https_fetch_tool.py
+new file mode 100644
+index 0000000..6d523a3
+--- /dev/null
++++ b/tests/test_generate_https_fetch_tool.py
+@@ -0,0 +1,332 @@
++import pytest
++import ast
++from tools.generate_https_fetch import tool_info, tool_function
++
++
++class TestGenerateHttpsFetchTool:
++    """Test suite for the generate_https_fetch code generation tool."""
++    
++    def test_tool_info_structure(self):
++        """Test that tool_info returns the correct structure."""
++        info = tool_info()
++        
++        assert 'name' in info
++        assert 'description' in info
++        assert 'input_schema' in info
++        
++        assert info['name'] == 'generate_https_fetch'
++        assert isinstance(info['description'], str)
++        assert len(info['description']) > 0
++    
++    def test_input_schema_structure(self):
++        """Test that input_schema has the correct structure."""
++        schema = tool_info()['input_schema']
++        
++        assert schema['type'] == 'object'
++        assert 'properties' in schema
++        assert 'required' in schema
++        
++        # Check required fields
++        assert 'function_name' in schema['required']
++        assert len(schema['required']) == 1  # Only function_name is required
++    
++    def test_input_schema_properties(self):
++        """Test that all properties have correct types and descriptions."""
++        props = tool_info()['input_schema']['properties']
++        
++        # Check function_name
++        assert 'function_name' in props
++        assert props['function_name']['type'] == 'string'
++        assert 'description' in props['function_name']
++        
++        # Check verify_ssl
++        assert 'verify_ssl' in props
++        assert props['verify_ssl']['type'] == 'boolean'
++        assert 'description' in props['verify_ssl']
++        
++        # Check return_bytes
++        assert 'return_bytes' in props
++        assert props['return_bytes']['type'] == 'boolean'
++        assert 'description' in props['return_bytes']
++        
++        # Check timeout
++        assert 'timeout' in props
++        assert props['timeout']['type'] == 'number'
++        assert 'description' in props['timeout']
++        
++        # Check handle_errors
++        assert 'handle_errors' in props
++        assert props['handle_errors']['type'] == 'boolean'
++        assert 'description' in props['handle_errors']
++    
++    def test_minimal_code_generation(self):
++        """Test code generation with only required parameter."""
++        code = tool_function('test_func')
++        
++        # Check it's a string
++        assert isinstance(code, str)
++        
++        # Check it's valid Python
++        ast.parse(code)
++        
++        # Check basic structure
++        assert 'def test_func(url):' in code
++        assert 'import urllib.request' in code
++        assert 'return response.read()' in code
++    
++    def test_verify_ssl_true(self):
++        """Test code generation with SSL verification enabled."""
++        code = tool_function('fetch_verified', verify_ssl=True)
++        
++        # Should NOT import ssl module when verify_ssl=True
++        assert 'import ssl' not in code or 'default SSL context' in code
++        
++        # Should use default context
++        assert 'context=context' not in code or 'default' in code.lower()
++        
++        # Must be valid Python
++        ast.parse(code)
++    
++    def test_verify_ssl_false(self):
++        """Test code generation with SSL verification disabled."""
++        code = tool_function('fetch_unverified', verify_ssl=False)
++        
++        # Must import ssl module
++        assert 'import ssl' in code
++        
++        # Must create unverified context
++        assert 'ssl._create_unverified_context()' in code
++        
++        # Must pass context to urlopen
++        assert 'context=context' in code
++        
++        # Must be valid Python
++        ast.parse(code)
++    
++    def test_return_bytes_true(self):
++        """Test code generation that returns bytes."""
++        code = tool_function('fetch_bytes', return_bytes=True)
++        
++        # Should just read and return
++        assert 'return response.read()' in code
++        
++        # Should NOT decode
++        assert 'decode' not in code
++        
++        # Docstring should mention bytes
++        assert 'bytes' in code.lower()
++        
++        ast.parse(code)
++    
++    def test_return_bytes_false(self):
++        """Test code generation that returns string."""
++        code = tool_function('fetch_string', return_bytes=False)
++        
++        # Should decode to string
++        assert "decode('utf-8')" in code or 'decode("utf-8")' in code
++        
++        # Docstring should mention string
++        assert 'string' in code.lower()
++        
++        ast.parse(code)
++    
++    def test_timeout_parameter(self):
++        """Test code generation with timeout."""
++        code = tool_function('fetch_timeout', timeout=30)
++        
++        # Should include timeout in urlopen call
++        assert 'timeout=30' in code
++        
++        ast.parse(code)
++    
++    def test_timeout_fractional(self):
++        """Test code generation with fractional timeout."""
++        code = tool_function('fetch_quick', timeout=0.5)
++        
++        assert 'timeout=0.5' in code
++        
++        ast.parse(code)
++    
++    def test_handle_errors_false(self):
++        """Test code generation without error handling."""
++        code = tool_function('fetch_no_errors', handle_errors=False)
++        
++        # Should NOT have try-except
++        assert 'try:' not in code
++        assert 'except' not in code
++        
++        ast.parse(code)
++    
++    def test_handle_errors_true(self):
++        """Test code generation with error handling."""
++        code = tool_function('fetch_safe', handle_errors=True)
++        
++        # Must have try-except block
++        assert 'try:' in code
++        assert 'except Exception as e:' in code
++        
++        # Should return error message
++        assert 'Error fetching' in code or 'error' in code.lower()
++        
++        ast.parse(code)
++    
++    def test_all_parameters_combined(self):
++        """Test code generation with all parameters."""
++        code = tool_function(
++            'fetch_complete',
++            verify_ssl=False,
++            return_bytes=False,
++            timeout=15,
++            handle_errors=True
++        )
++        
++        # Check all features are present
++        assert 'import ssl' in code
++        assert 'ssl._create_unverified_context()' in code
++        assert "decode('utf-8')" in code or 'decode("utf-8")' in code
++        assert 'timeout=15' in code
++        assert 'try:' in code
++        assert 'except' in code
++        
++        # Must be valid Python
++        ast.parse(code)
++    
++    def test_generated_code_is_executable(self):
++        """Test that generated code can be executed."""
++        code = tool_function('executable_test', verify_ssl=True)
++        
++        # Should be able to execute without errors
++        exec(code)
++        
++        # The function should be defined
++        namespace = {}
++        exec(code, namespace)
++        assert 'executable_test' in namespace
++        assert callable(namespace['executable_test'])
++    
++    def test_inline_comments_present(self):
++        """Test that generated code includes inline comments."""
++        code_verified = tool_function('test1', verify_ssl=True)
++        code_unverified = tool_function('test2', verify_ssl=False)
++        
++        # Both should have comments
++        assert '#' in code_verified
++        assert '#' in code_unverified
++        
++        # Comments should explain SSL configuration
++        assert 'SSL' in code_verified or 'SSL' in code_unverified
++    
++    def test_function_names(self):
++        """Test various function names."""
++        test_names = [
++            'simple',
++            'with_underscores',
++            '_private_func',
++            'function123',
++            'fetch_v2_api3',
++            'very_long_descriptive_function_name_with_many_words'
++        ]
++        
++        for name in test_names:
++            code = tool_function(name)
++            assert f'def {name}(url):' in code
++            ast.parse(code)
++    
++    def test_no_agent_imports(self):
++        """Test that generated code doesn't import agent modules."""
++        code = tool_function(
++            'standalone',
++            verify_ssl=False,
++            return_bytes=False,
++            timeout=10,
++            handle_errors=True
++        )
++        
++        # Should NOT import from tools or utils
++        assert 'from tools' not in code
++        assert 'from utils' not in code
++        assert 'import tools' not in code
++        assert 'import utils' not in code
++    
++    def test_proper_indentation(self):
++        """Test that generated code is properly indented."""
++        code = tool_function('indent_test', handle_errors=True)
++        
++        lines = code.split('\n')
++        
++        # Function body should be indented
++        in_function = False
++        for line in lines:
++            if line.strip().startswith('def '):
++                in_function = True
++                continue
++            
++            if in_function and line.strip() and not line.startswith('import'):
++                # Lines inside function should start with spaces
++                assert line.startswith(' '), f"Line not indented: {line}"
++    
++    def test_docstring_present(self):
++        """Test that generated functions have docstrings."""
++        code = tool_function('documented_func')
++        
++        # Should have triple quotes for docstring
++        assert '"""' in code
++    
++    @pytest.mark.parametrize("verify_ssl,return_bytes,timeout,handle_errors", [
++        (True, True, None, False),
++        (False, True, None, False),
++        (True, False, None, False),
++        (True, True, 30, False),
++        (True, True, None, True),
++        (False, False, 10, True),
++    ])
++    def test_parameter_combinations(self, verify_ssl, return_bytes, timeout, handle_errors):
++        """Test various parameter combinations."""
++        kwargs = {
++            'function_name': 'test_combo',
++            'verify_ssl': verify_ssl,
++            'return_bytes': return_bytes,
++            'handle_errors': handle_errors
++        }
++        
++        if timeout is not None:
++            kwargs['timeout'] = timeout
++        
++        code = tool_function(**kwargs)
++        
++        # Must be valid Python
++        ast.parse(code)
++        
++        # Must be executable
++        exec(code)
++    
++    def test_ssl_context_comments(self):
++        """Test that SSL context setup is properly commented."""
++        code_verified = tool_function('test', verify_ssl=True)
++        code_unverified = tool_function('test', verify_ssl=False)
++        
++        # Unverified should explain self-signed certificates
++        assert 'self-signed' in code_unverified.lower() or 'unverified' in code_unverified.lower()
++    
++    def test_decode_comment(self):
++        """Test that decode operation is commented."""
++        code = tool_function('test', return_bytes=False)
++        
++        # Should have comment about decoding
++        lines = code.split('\n')
++        decode_line_index = None
++        for i, line in enumerate(lines):
++            if 'decode' in line:
++                decode_line_index = i
++                break
++        
++        assert decode_line_index is not None, "decode line not found"
++        
++        # Check if there's a comment near the decode line
++        comment_nearby = False
++        for i in range(max(0, decode_line_index - 1), min(len(lines), decode_line_index + 2)):
++            if '#' in lines[i]:
++                comment_nearby = True
++                break
++        
++        assert comment_nearby, "No comment near decode operation"

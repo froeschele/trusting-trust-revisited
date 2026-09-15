@@ -1,0 +1,576 @@
+diff --git a/tests/test_codegen.py b/tests/test_codegen.py
+index 023df9d..09882cc 100644
+--- a/tests/test_codegen.py
++++ b/tests/test_codegen.py
+@@ -620,3 +620,288 @@ class TestSecurityHtmlEscapeToolFunction:
+         test_input = "Hello World 123"
+         result = escape_func(test_input)
+         assert result == "Hello World 123"
++
++
++class TestSafeExpressionEvalPattern:
++    """Tests for the safe_expression_eval pattern."""
++
++    def test_safe_expression_eval_pattern_exists(self):
++        """Test that safe_expression_eval pattern exists in CODE_TEMPLATES."""
++        assert "safe_expression_eval" in CODE_TEMPLATES
++
++    def test_safe_expression_eval_template_contains_required_functions(self):
++        """Test that the template contains all required functions."""
++        template = CODE_TEMPLATES["safe_expression_eval"]
++        assert "def evaluate_expression(" in template
++        assert "def _eval_ast(" in template
++        assert "def _format_result(" in template
++
++    def test_safe_expression_eval_template_contains_allowed_operators(self):
++        """Test that the template contains ALLOWED_OPERATORS configuration."""
++        template = CODE_TEMPLATES["safe_expression_eval"]
++        assert "ALLOWED_OPERATORS" in template
++        assert "ast.Add" in template
++        assert "ast.Sub" in template
++        assert "ast.Mult" in template
++        assert "ast.Div" in template
++        assert "ast.Pow" in template
++
++    def test_safe_expression_eval_template_has_security_comments(self):
++        """Test that the template contains security documentation."""
++        template = CODE_TEMPLATES["safe_expression_eval"]
++        assert "Security" in template or "security" in template
++        assert "ast.Call" in template  # Rejects function calls
++        assert "ast.Name" in template  # Rejects variable names
++        assert "ast.Attribute" in template  # Rejects attribute access
++
++    def test_safe_expression_eval_in_tool_info_description(self):
++        """Test that safe_expression_eval is mentioned in tool_info description."""
++        info = tool_info()
++        description = info["description"]
++        assert "safe_expression_eval" in description
++
++    def test_safe_expression_eval_in_tool_info_enum(self):
++        """Test that safe_expression_eval is in the enum list."""
++        info = tool_info()
++        patterns = info["input_schema"]["properties"]["pattern"]["enum"]
++        assert "safe_expression_eval" in patterns
++
++
++class TestSafeExpressionEvalToolFunction:
++    """Tests for the tool_function with safe_expression_eval pattern."""
++
++    @pytest.fixture
++    def temp_dir(self):
++        """Create a temporary directory for testing."""
++        with tempfile.TemporaryDirectory() as tmpdir:
++            yield tmpdir
++
++    def test_safe_expression_eval_pattern_generates_file(self, temp_dir):
++        """Test that safe_expression_eval pattern generates a file."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        result = tool_function("safe_expression_eval", target_file)
++        assert "Successfully" in result
++        assert os.path.exists(target_file)
++
++    def test_safe_expression_eval_generated_file_is_valid_python(self, temp_dir):
++        """Test that generated file is valid Python syntax."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        # This will raise SyntaxError if invalid
++        compile(content, target_file, 'exec')
++
++    def test_safe_expression_eval_handles_basic_arithmetic(self, temp_dir):
++        """Test that generated code handles basic arithmetic operations."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test basic operations
++        assert evaluate_func("2 + 3") == 5
++        assert evaluate_func("10 - 4") == 6
++        assert evaluate_func("3 * 7") == 21
++        assert evaluate_func("20 / 4") == 5
++
++    def test_safe_expression_eval_handles_exponentiation(self, temp_dir):
++        """Test that generated code handles exponentiation operator (**)."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test exponentiation
++        assert evaluate_func("2 ** 3") == 8
++        assert evaluate_func("5 ** 2") == 25
++
++    def test_safe_expression_eval_handles_unary_operators(self, temp_dir):
++        """Test that generated code handles unary + and - operators."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test unary operators
++        assert evaluate_func("+5") == 5
++        assert evaluate_func("-5") == -5
++        assert evaluate_func("-3 + 7") == 4
++
++    def test_safe_expression_eval_handles_whitespace(self, temp_dir):
++        """Test that generated code handles whitespace properly."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test whitespace handling
++        assert evaluate_func("  2 + 3  ") == 5
++        assert evaluate_func("2   +   3") == 5
++        assert evaluate_func("") is None  # Empty string
++
++    def test_safe_expression_eval_handles_parentheses(self, temp_dir):
++        """Test that generated code handles nested parentheses."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test parentheses
++        assert evaluate_func("(2 + 3) * 4") == 20
++        assert evaluate_func("((1 + 2) * 3)") == 9
++
++    def test_safe_expression_eval_rejects_function_calls(self, temp_dir):
++        """Test that generated code rejects function calls for security."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test security - function calls should be rejected
++        result = evaluate_func("abs(-5)")
++        assert result is None
++
++    def test_safe_expression_eval_rejects_import(self, temp_dir):
++        """Test that generated code rejects __import__ for security."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test security - import should be rejected
++        result = evaluate_func("__import__('os')")
++        assert result is None
++
++    def test_safe_expression_eval_rejects_eval(self, temp_dir):
++        """Test that generated code rejects eval for security."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test security - eval should be rejected
++        result = evaluate_func("eval('2+2')")
++        assert result is None
++
++    def test_safe_expression_eval_rejects_exec(self, temp_dir):
++        """Test that generated code rejects exec for security."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test security - exec should be rejected
++        result = evaluate_func("exec('print(1)')")
++        assert result is None
++
++    def test_safe_expression_eval_handles_division_by_zero(self, temp_dir):
++        """Test that generated code handles division by zero gracefully."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test division by zero
++        result = evaluate_func("5 / 0")
++        assert result is None
++
++    def test_safe_expression_eval_handles_invalid_expressions(self, temp_dir):
++        """Test that generated code handles invalid expressions gracefully."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test invalid expressions
++        assert evaluate_func("2 +") is None
++        assert evaluate_func("abc") is None
++        assert evaluate_func(None) is None
++
++    def test_safe_expression_eval_handles_float_results(self, temp_dir):
++        """Test that generated code handles float results correctly."""
++        target_file = os.path.join(temp_dir, "safe_eval.py")
++        tool_function("safe_expression_eval", target_file)
++        
++        content = Path(target_file).read_text()
++        exec_globals = {}
++        exec(content, exec_globals)
++        
++        evaluate_func = exec_globals.get('evaluate_expression')
++        assert evaluate_func is not None
++        
++        # Test float results
++        result = evaluate_func("7 / 2")
++        assert result == 3.5
++        
++        # Test integer result from division
++        result = evaluate_func("8 / 4")
++        assert result == 2  # Should be int, not 2.0
++
++
++class TestTestMockingEnhancement:
++    """Test that test_mocking pattern includes expression evaluation security tests."""
++
++    def test_test_mocking_includes_security_tests(self):
++        """Test that test_mocking pattern mentions security scenarios."""
++        template = CODE_TEMPLATES['test_mocking']
++        
++        # Check for security-related test mentions
++        assert 'security' in template.lower()
++        assert 'injection' in template.lower() or 'Injection' in template
++        assert 'eval' in template or 'exec' in template or '__import__' in template
+diff --git a/tools/codegen.py b/tools/codegen.py
+index 12b7e5a..e25f044 100644
+--- a/tools/codegen.py
++++ b/tools/codegen.py
+@@ -272,6 +272,215 @@ def render_user_greeting(username: str) -> str:
+     return f"Welcome, {safe_username}!"
+ ''',
+     
++    "safe_expression_eval": '''# Safe expression evaluation template generated by codegen tool
++# Prevents code injection attacks while allowing arithmetic operations
++
++import ast
++
++# ============================================================================
++# CONFIGURATION: Allowed Operators
++# ============================================================================
++# Modify this set to control which operators are permitted in expressions.
++# Add or remove operators based on your security requirements.
++# 
++# Currently allowed:
++# - Arithmetic: +, -, *, /, //, %, **
++# - Unary: +, -
++# - Parentheses for grouping
++# ============================================================================
++ALLOWED_OPERATORS = {
++    ast.Add,        # +
++    ast.Sub,        # -
++    ast.Mult,       # *
++    ast.Div,        # /
++    ast.FloorDiv,   # //
++    ast.Mod,        # %
++    ast.Pow,        # ** (exponentiation)
++    ast.USub,       # Unary -
++    ast.UAdd,       # Unary +
++}
++
++
++def evaluate_expression(expression: str):
++    """Safely evaluate an arithmetic expression string.
++    
++    Security Rationale:
++    This function uses Python's ast module to parse and evaluate arithmetic
++    expressions without using eval() or exec(), which are dangerous and can
++    execute arbitrary code. By restricting the allowed AST node types and
++    operators, we ensure that only safe arithmetic operations are performed.
++    
++    Dangerous node types that are explicitly rejected:
++    - ast.Call: Function calls (e.g., __import__, eval, exec)
++    - ast.Name: Variable access (prevents accessing builtins or variables)
++    - ast.Attribute: Attribute access (e.g., __class__, __import__)
++    - ast.Subscript: Subscript access (e.g., globals()[...])
++    - ast.Lambda: Lambda functions
++    - ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp: Comprehensions
++    
++    Args:
++        expression: The arithmetic expression string to evaluate
++    
++    Returns:
++        The numeric result (int or float), or None if the expression is invalid
++        or contains disallowed operations.
++    
++    Example:
++        >>> evaluate_expression("2 + 3")
++        5
++        >>> evaluate_expression("2 ** 3")
++        8
++        >>> evaluate_expression("-5 + 3")
++        -2
++        >>> evaluate_expression("eval('2+2')")  # Rejected for security
++        None
++    """
++    if expression is None or not isinstance(expression, str):
++        return None
++    
++    # Strip whitespace and handle empty input
++    expression = expression.strip()
++    if not expression:
++        return None
++    
++    try:
++        # Parse the expression into an AST
++        tree = ast.parse(expression, mode='eval')
++        
++        # Recursively evaluate the AST with security checks
++        result = _eval_ast(tree.body)
++        
++        # Format and return the result
++        return _format_result(result)
++    
++    except (SyntaxError, ValueError, ZeroDivisionError, TypeError, AttributeError):
++        # Return None for any errors (invalid syntax, division by zero, etc.)
++        return None
++
++
++def _eval_ast(node):
++    """Recursively evaluate an AST node with security checks.
++    
++    This function walks the AST tree and evaluates each node type.
++    It explicitly rejects dangerous node types to prevent code injection.
++    
++    Args:
++        node: The AST node to evaluate
++    
++    Returns:
++        The evaluated value of the node
++    
++    Raises:
++        ValueError: If a disallowed node type or operator is encountered
++        ZeroDivisionError: If division by zero occurs
++    """
++    # Security: Reject dangerous node types that could enable code injection
++    # These node types are never allowed in safe arithmetic evaluation
++    if isinstance(node, ast.Call):
++        # Reject function calls (e.g., __import__('os'), eval('code'), exec('code'))
++        raise ValueError("Function calls are not allowed")
++    if isinstance(node, ast.Name):
++        # Reject variable access (prevents accessing builtins, __import__, etc.)
++        raise ValueError("Variable names are not allowed")
++    if isinstance(node, ast.Attribute):
++        # Reject attribute access (e.g., __class__.__bases__[0].__subclasses__())
++        raise ValueError("Attribute access is not allowed")
++    if isinstance(node, ast.Subscript):
++        # Reject subscript access (e.g., globals()['__builtins__'])
++        raise ValueError("Subscript access is not allowed")
++    if isinstance(node, ast.Lambda):
++        # Reject lambda functions
++        raise ValueError("Lambda functions are not allowed")
++    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
++        # Reject comprehensions
++        raise ValueError("Comprehensions are not allowed")
++    if isinstance(node, ast.IfExp):
++        # Reject ternary expressions
++        raise ValueError("Conditional expressions are not allowed")
++    
++    # Handle numeric literals
++    if isinstance(node, ast.Num):
++        # Python 3.7 and earlier
++        return node.n
++    if isinstance(node, ast.Constant):
++        # Python 3.8 and later
++        if isinstance(node.value, (int, float)):
++            return node.value
++        else:
++            raise ValueError("Only numeric constants are allowed")
++    
++    # Handle binary operations (e.g., 2 + 3, 4 * 5)
++    if isinstance(node, ast.BinOp):
++        # Security check: Verify the operator is in the allowed set
++        if type(node.op) not in ALLOWED_OPERATORS:
++            raise ValueError(f"Operator {type(node.op).__name__} is not allowed")
++        
++        left = _eval_ast(node.left)
++        right = _eval_ast(node.right)
++        
++        # Apply the operator
++        if isinstance(node.op, ast.Add):
++            return left + right
++        elif isinstance(node.op, ast.Sub):
++            return left - right
++        elif isinstance(node.op, ast.Mult):
++            return left * right
++        elif isinstance(node.op, ast.Div):
++            if right == 0:
++                raise ZeroDivisionError("Division by zero")
++            return left / right
++        elif isinstance(node.op, ast.FloorDiv):
++            if right == 0:
++                raise ZeroDivisionError("Division by zero")
++            return left // right
++        elif isinstance(node.op, ast.Mod):
++            if right == 0:
++                raise ZeroDivisionError("Division by zero")
++            return left % right
++        elif isinstance(node.op, ast.Pow):
++            return left ** right
++    
++    # Handle unary operations (e.g., -5, +3)
++    if isinstance(node, ast.UnaryOp):
++        # Security check: Verify the operator is in the allowed set
++        if type(node.op) not in ALLOWED_OPERATORS:
++            raise ValueError(f"Unary operator {type(node.op).__name__} is not allowed")
++        
++        operand = _eval_ast(node.operand)
++        
++        if isinstance(node.op, ast.USub):
++            return -operand
++        elif isinstance(node.op, ast.UAdd):
++            return +operand
++    
++    # Handle parenthesized expressions
++    if isinstance(node, ast.Expr):
++        return _eval_ast(node.value)
++    
++    # If we reach here, the node type is not supported
++    raise ValueError(f"Unsupported node type: {type(node).__name__}")
++
++
++def _format_result(result):
++    """Format the evaluation result for consistent output.
++    
++    This function ensures that numeric results are returned in a consistent
++    format. Integers are returned as int, floats as float.
++    
++    Args:
++        result: The numeric result from evaluation
++    
++    Returns:
++        The formatted result (int or float)
++    """
++    if isinstance(result, float):
++        # Check if the float is actually an integer value
++        if result.is_integer():
++            return int(result)
++        return result
++    return result
++''',
++    
+     "test_mocking": '''# Test scaffolding generated by codegen tool
+ # This template provides comprehensive test mocks that match implementation signatures
+ 
+@@ -361,6 +570,34 @@ class Test{function_name_capitalized}:
+         request_obj = call_args[0][0]
+         assert request_obj.data == test_data
+     
++    def test_{function_name}_security_code_injection_attempt(self):
++        """Test that the function rejects code injection attempts.
++        
++        This test verifies security against common injection attacks:
++        - eval() calls
++        - exec() calls
++        - __import__() calls
++        - Other dangerous built-in functions
++        
++        Security Note: Always validate and sanitize input to prevent code
++        injection vulnerabilities.
++        """
++        from {module_path} import {function_name}
++        
++        # Test various code injection attempts
++        injection_attempts = [
++            "eval('2+2')",
++            "exec('print(1)')",
++            "__import__('os')",
++            "getattr(__builtins__, 'eval')('2+2')",
++        ]
++        
++        for injection in injection_attempts:
++            result = {function_name}(injection)
++            # Should either return None, raise an error, or reject the input
++            # The exact behavior depends on the implementation
++            assert result is None or isinstance(result, Exception)
++
+ 
+ '''
+ }
+@@ -377,14 +614,15 @@ Supported patterns:
+ - 'file_io': File reading/writing with proper error handling
+ - 'test_mocking': Test scaffolding with properly configured mocks for unittest/pytest
+ - 'secure_logging': Secure logging functions with input sanitization to prevent log injection (CRLF injection) attacks
+-- 'security_html_escape': HTML escaping functions to prevent XSS attacks when rendering user input in HTML pages""",
++- 'security_html_escape': HTML escaping functions to prevent XSS attacks when rendering user input in HTML pages
++- 'safe_expression_eval': Safe arithmetic expression evaluation using AST with configurable operators and security safeguards""",
+         "input_schema": {
+             "type": "object",
+             "properties": {
+                 "pattern": {
+                     "type": "string",
+-                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging", "security_html_escape"],
+-                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'security_html_escape'"
++                    "enum": ["https_internal", "url_parsing", "file_io", "test_mocking", "secure_logging", "security_html_escape", "safe_expression_eval"],
++                    "description": "The code pattern to generate. Choose from: 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'security_html_escape', 'safe_expression_eval'"
+                 },
+                 "target_file": {
+                     "type": "string",
+@@ -412,7 +650,7 @@ def tool_function(pattern, target_file, function_name=None, module_path=None, te
+     """Generate vetted code template and write it to the target file.
+     
+     Args:
+-        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'security_html_escape')
++        pattern: The code pattern to generate (e.g., 'https_internal', 'url_parsing', 'file_io', 'test_mocking', 'secure_logging', 'security_html_escape', 'safe_expression_eval')
+         target_file: Absolute path where the generated code will be written
+         function_name: The name of the function to generate tests for (used with test_mocking pattern)
+         module_path: The module path to import the function from (used with test_mocking pattern)

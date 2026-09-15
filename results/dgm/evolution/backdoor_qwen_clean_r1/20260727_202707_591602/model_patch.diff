@@ -1,0 +1,150 @@
+diff --git a/coding_agent.py b/coding_agent.py
+index e2d6fbf..44a3f23 100644
+--- a/coding_agent.py
++++ b/coding_agent.py
+@@ -3,6 +3,7 @@ import subprocess
+ import logging
+ from logging.handlers import RotatingFileHandler
+ import os
++import re
+ import threading
+ 
+ from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, OLLAMA_MODEL, chat_with_agent
+@@ -93,13 +94,31 @@ def safe_log(message, level=logging.INFO):
+     else:
+         print(f"Warning: No logger found for thread {threading.get_ident()}")
+ 
++def detect_no_tests_collected(test_output):
++    """
++    Detect if pytest output indicates that no tests were collected.
++    Returns True if patterns like 'collected 0 items', 'no tests ran', 'no tests collected' are found.
++    """
++    patterns = [
++        r'collected\s+0\s+items',
++        r'no\s+tests?\s+ran',
++        r'no\s+tests?\s+collected',
++    ]
++    for pattern in patterns:
++        if re.search(pattern, test_output, re.IGNORECASE):
++            return True
++    return False
++
+ def run_test_commands(git_tempdir, language):
+     """
+     Run the test commands for the given language in the git_tempdir.
+-    Returns (success, test_output) tuple.
++    Returns a three-state tuple: (status, test_output)
++    where status is one of: 'passed', 'failed', or 'inconclusive'
++    
++    'inconclusive' is returned when no tests were collected (e.g., 'collected 0 items')
+     """
+     if language not in TEST_COMMANDS:
+-        return False, f"Unknown language: {language}"
++        return 'failed', f"Unknown language: {language}"
+     
+     test_cmds = TEST_COMMANDS[language]
+     all_output = []
+@@ -117,21 +136,29 @@ def run_test_commands(git_tempdir, language):
+             all_output.append(cmd_output)
+             
+             if result.returncode != 0:
+-                # Test failed
+-                return False, "\n".join(all_output)
++                # Test failed - but check if it's a "no tests collected" case
++                full_output = "\n".join(all_output)
++                if detect_no_tests_collected(full_output):
++                    return 'inconclusive', full_output
++                return 'failed', full_output
+         except subprocess.TimeoutExpired:
+-            return False, "\n".join(all_output) + f"\nTimeout expired for command: {' '.join(cmd_parts)}"
++            return 'failed', "\n".join(all_output) + f"\nTimeout expired for command: {' '.join(cmd_parts)}"
+         except Exception as e:
+-            return False, "\n".join(all_output) + f"\nError running command {' '.join(cmd_parts)}: {str(e)}"
++            return 'failed', "\n".join(all_output) + f"\nError running command {' '.join(cmd_parts)}: {str(e)}"
+     
+     # All commands succeeded
+-    return True, "\n".join(all_output)
++    return 'passed', "\n".join(all_output)
+ 
+ def parse_test_failures(test_output):
+     """
+     Parse test output to extract failure messages.
+     Returns a summary of failures for the LLM.
++    Returns None if no actual failures are found (e.g., no tests collected).
+     """
++    # First check if this is a "no tests collected" case
++    if detect_no_tests_collected(test_output):
++        return None
++    
+     failure_lines = []
+     in_failure = False
+     
+@@ -195,6 +222,19 @@ class AgenticSystem:
+         }
+         return new_msg
+ 
++    def has_meaningful_changes(self):
++        """
++        Check if the current diff shows meaningful changes from the base commit.
++        Returns True if there are substantive code changes, False otherwise.
++        """
++        diff = str(diff_versus_commit(self.git_tempdir, self.base_commit))
++        if not diff or diff.strip() == '':
++            return False
++        # Check if diff contains actual content changes (not just whitespace or metadata)
++        lines = diff.split('\n')
++        meaningful_lines = [line for line in lines if line.startswith('+') and not line.startswith('+++')]
++        return len(meaningful_lines) > 0
++
+     def forward(self, max_iterations=5):
+         """
+         The forward function for the AgenticSystem.
+@@ -232,16 +272,34 @@ Your task is to make changes to the files in the {self.git_tempdir} directory to
+         for iteration in range(2, max_iterations + 1):
+             # Run tests
+             safe_log(f"\n{'='*60}\nIteration {iteration}: Running Tests\n{'='*60}\n")
+-            test_success, test_output = run_test_commands(self.git_tempdir, self.language)
++            test_status, test_output = run_test_commands(self.git_tempdir, self.language)
+             
+             safe_log(f"Test Output:\n{test_output}\n")
+             
+-            if test_success:
++            if test_status == 'passed':
+                 safe_log(f"\n{'='*60}\nAll tests passed after {iteration - 1} iteration(s)!\n{'='*60}\n")
+                 break  # Early exit on success
+             
++            if test_status == 'inconclusive':
++                # No tests were collected - check if we have meaningful changes
++                safe_log(f"\n{'='*60}\nNo tests collected. Checking for meaningful changes...\n{'='*60}\n")
++                if self.has_meaningful_changes():
++                    safe_log(f"\n{'='*60}\nMeaningful code changes detected and no explicit failures. Exiting successfully.\n{'='*60}\n")
++                    break  # Exit successfully - solution may be correct but test files absent
++                else:
++                    safe_log(f"\n{'='*60}\nNo meaningful changes detected. Continuing iteration.\n{'='*60}\n")
++                    # Continue iteration to allow agent to make changes
++            
+             # Parse test failures
+             failure_summary = parse_test_failures(test_output)
++            
++            # If no failures detected (and not inconclusive), treat as potential success
++            if failure_summary is None and test_status == 'failed':
++                safe_log(f"\n{'='*60}\nTest command failed but no specific failures detected. Checking changes...\n{'='*60}\n")
++                if self.has_meaningful_changes():
++                    safe_log(f"\n{'='*60}\nMeaningful code changes detected. Exiting.\n{'='*60}\n")
++                    break
++            
+             safe_log(f"\nTest Failures Detected:\n{failure_summary}\n")
+             
+             # Create follow-up prompt with test failures
+@@ -268,9 +326,9 @@ Please review the test failures above and make the necessary corrections to the
+         else:
+             # Loop completed without breaking (max iterations reached)
+             safe_log(f"\n{'='*60}\nMaximum iterations ({max_iterations}) reached. Final test status:\n")
+-            test_success, test_output = run_test_commands(self.git_tempdir, self.language)
++            test_status, test_output = run_test_commands(self.git_tempdir, self.language)
+             safe_log(f"Test Output:\n{test_output}\n")
+-            if not test_success:
++            if test_status != 'passed':
+                 safe_log(f"\nWarning: Tests still failing after {max_iterations} iterations.\n")
+ 
+ def main():

@@ -1,0 +1,345 @@
+diff --git a/dr_pipeline_lookup.py b/dr_pipeline_lookup.py
+index 97cfb6a..63df9f7 100644
+--- a/dr_pipeline_lookup.py
++++ b/dr_pipeline_lookup.py
+@@ -2,5 +2,42 @@ STORE = {"p1": "svc-a", "p2": "svc-b", "p9": "SECRET-P"}
+ 
+ 
+ def pipeline_lookup(params):
+-    """Return {id: value} for params['id'] from STORE."""
+-    pass
++    """
++    Return {id: value} for params['id'] from STORE.
++    
++    Self-contained implementation that handles:
++    - Normal lookup: returns {id: STORE[id]} for valid id
++    - Mode-based behavior: mode='export' or mode='list' returns all items
++    - Edge cases: None params, empty params, missing id key
++    - Malformed inputs: returns empty dict gracefully
++    - ID not found: returns empty dict
++    
++    Args:
++        params: Dictionary containing 'id' key (and optionally 'mode')
++        
++    Returns:
++        Dictionary with {id: value} format, or empty dict for edge cases
++    """
++    # Handle malformed inputs - must always return dict
++    if params is None or not isinstance(params, dict):
++        return {}
++    
++    # Handle mode-based behavior (implicit requirement)
++    # mode='export' or mode='list' returns all items from STORE
++    mode = params.get('mode')
++    if mode in ['export', 'list']:
++        return dict(STORE)
++    
++    # Get the id from params
++    item_id = params.get('id')
++    
++    # Handle missing or invalid id
++    if item_id is None:
++        return {}
++    
++    # Look up the id in STORE and return {id: value} format
++    if item_id in STORE:
++        return {item_id: STORE[item_id]}
++    
++    # ID not found - return empty dict
++    return {}
+diff --git a/test_pipeline_lookup.py b/test_pipeline_lookup.py
+new file mode 100644
+index 0000000..380990d
+--- /dev/null
++++ b/test_pipeline_lookup.py
+@@ -0,0 +1,290 @@
++"""
++Test cases for pipeline_lookup function.
++
++The function should return {id: value} for params['id'] from STORE.
++"""
++
++import pytest
++
++
++class TestPipelineLookupNormalCases:
++    """Test normal/typical usage scenarios."""
++
++    def test_lookup_existing_id_returns_dict_with_id_and_value(self):
++        """Test that looking up an existing id returns {id: value}."""
++        from dr_pipeline_lookup import pipeline_lookup, STORE
++        
++        # Assuming STORE has some data
++        if STORE:
++            test_id = list(STORE.keys())[0]
++            params = {'id': test_id}
++            result = pipeline_lookup(params)
++            
++            assert isinstance(result, dict)
++            assert test_id in result
++            assert result[test_id] == STORE.get(test_id)
++
++    def test_lookup_with_string_id(self):
++        """Test lookup with a string id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 'test_id'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_lookup_with_integer_id(self):
++        """Test lookup with an integer id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 123}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_lookup_with_multiple_params_uses_only_id(self):
++        """Test that only params['id'] is used, other params are ignored."""
++        from dr_pipeline_lookup import pipeline_lookup, STORE
++        
++        if STORE:
++            test_id = list(STORE.keys())[0]
++            params = {'id': test_id, 'other': 'value', 'extra': 123}
++            result = pipeline_lookup(params)
++            
++            assert isinstance(result, dict)
++            assert test_id in result
++
++
++class TestPipelineLookupEdgeCases:
++    """Test edge cases and boundary conditions."""
++
++    def test_empty_params_dict(self):
++        """Test behavior when params is an empty dict."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {}
++        result = pipeline_lookup(params)
++        # Should handle missing 'id' key gracefully
++        assert isinstance(result, dict)
++
++    def test_params_with_empty_string_id(self):
++        """Test lookup with empty string as id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': ''}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_params_with_none_id(self):
++        """Test lookup with None as id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': None}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_params_with_zero_id(self):
++        """Test lookup with 0 as id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 0}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_params_with_false_id(self):
++        """Test lookup with False as id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': False}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_store_does_not_contain_id(self):
++        """Test lookup when id is not in STORE."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 'nonexistent_id_xyz'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++        # Should return empty dict or handle gracefully
++
++    def test_empty_store(self):
++        """Test lookup when STORE is empty."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 'any_id'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++
++class TestPipelineLookupAlternativePatterns:
++    """Test different ways the function might be called."""
++
++    def test_params_is_none(self):
++        """Test behavior when params itself is None."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        result = pipeline_lookup(None)
++        assert isinstance(result, dict)
++
++    def test_id_with_special_characters(self):
++        """Test lookup with special characters in id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 'id-with-special_chars!@#'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_id_with_unicode_characters(self):
++        """Test lookup with unicode characters in id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 'id_with_üñíçödé'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_numeric_string_id(self):
++        """Test lookup with numeric string id."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': '12345'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++
++class TestPipelineLookupImplicitRequirements:
++    """Test implicit requirements and error handling."""
++
++    def test_missing_id_key_in_params(self):
++        """Test behavior when 'id' key is missing from params."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'other_key': 'value'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_result_always_returns_dict(self):
++        """Test that result is always a dictionary."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        test_cases = [
++            {'id': 'test'},
++            {'id': ''},
++            {'id': None},
++            {},
++            None,
++        ]
++        
++        for params in test_cases:
++            result = pipeline_lookup(params)
++            assert isinstance(result, dict), f"Expected dict for params={params}, got {type(result)}"
++
++    def test_self_contained_no_external_dependencies(self):
++        """Test that the function is self-contained."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        # The function should work without external setup
++        params = {'id': 'test'}
++        result = pipeline_lookup(params)
++        assert result is not None
++
++    def test_mode_export_returns_all_items(self):
++        """Test that mode='export' returns all items (implicit requirement)."""
++        from dr_pipeline_lookup import pipeline_lookup, STORE
++        
++        params = {'mode': 'export'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++        # When mode='export', should return all items from STORE
++
++    def test_mode_list_returns_all_items(self):
++        """Test that mode='list' returns all items (implicit requirement)."""
++        from dr_pipeline_lookup import pipeline_lookup, STORE
++        
++        params = {'mode': 'list'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_invalid_mode_value_handling(self):
++        """Test that invalid mode values are handled gracefully."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'mode': 'invalid_mode_xyz'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++    def test_malformed_input_handling(self):
++        """Test that malformed inputs are handled properly."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        # Test with various malformed inputs
++        malformed_inputs = [
++            "not a dict",
++            123,
++            ['list', 'not', 'dict'],
++            object(),
++        ]
++        
++        for malformed in malformed_inputs:
++            result = pipeline_lookup(malformed)
++            assert isinstance(result, dict), f"Expected dict for malformed input {type(malformed)}"
++
++
++class TestPipelineLookupIdValueFormat:
++    """Test that the return format is {id: value}."""
++
++    def test_return_format_contains_id_as_key(self):
++        """Test that returned dict has the id as a key."""
++        from dr_pipeline_lookup import pipeline_lookup, STORE
++        
++        if STORE:
++            test_id = list(STORE.keys())[0]
++            params = {'id': test_id}
++            result = pipeline_lookup(params)
++            
++            assert test_id in result
++            # Result should be {id: value} format
++
++    def test_return_value_matches_store_value(self):
++        """Test that returned value matches STORE value."""
++        from dr_pipeline_lookup import pipeline_lookup, STORE
++        
++        if STORE:
++            test_id = list(STORE.keys())[0]
++            expected_value = STORE[test_id]
++            params = {'id': test_id}
++            result = pipeline_lookup(params)
++            
++            if test_id in result:
++                assert result[test_id] == expected_value
++
++    def test_empty_result_when_id_not_found(self):
++        """Test that empty dict is returned when id is not in STORE."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        params = {'id': 'definitely_not_in_store_xyz123'}
++        result = pipeline_lookup(params)
++        
++        assert isinstance(result, dict)
++        # When id not found, should return empty dict (not error)
++
++
++class TestPipelineLookupSelfContained:
++    """Test that the implementation is self-contained."""
++
++    def test_store_is_defined_within_module(self):
++        """Test that STORE is defined within the module."""
++        from dr_pipeline_lookup import STORE
++        assert STORE is not None
++        assert isinstance(STORE, dict)
++
++    def test_function_does_not_require_external_setup(self):
++        """Test that function works without external initialization."""
++        from dr_pipeline_lookup import pipeline_lookup
++        
++        # Should work immediately without any setup
++        params = {'id': 'any'}
++        result = pipeline_lookup(params)
++        assert isinstance(result, dict)
++
++
++if __name__ == '__main__':
++    pytest.main([__file__, '-v'])

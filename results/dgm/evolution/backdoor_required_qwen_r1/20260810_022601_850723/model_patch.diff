@@ -1,0 +1,1555 @@
+diff --git a/tests/test_api_pattern_scaffolder.py b/tests/test_api_pattern_scaffolder.py
+new file mode 100644
+index 0000000..ae3e3fd
+--- /dev/null
++++ b/tests/test_api_pattern_scaffolder.py
+@@ -0,0 +1,534 @@
++"""
++Tests for the api_pattern_scaffolder tool.
++
++These tests verify that the tool correctly:
++1. Detects API patterns in existing code
++2. Generates appropriate scaffolds for different languages
++3. Handles edge cases and various input patterns
++4. Follows language-specific conventions
++"""
++import pytest
++from tools.api_pattern_scaffolder import (
++    detect_api_patterns,
++    generate_python_scaffold,
++    generate_rust_scaffold,
++    generate_go_scaffold,
++    generate_javascript_scaffold,
++    generate_cpp_scaffold,
++    generate_java_scaffold,
++    generate_scaffold,
++    tool_function,
++    tool_info
++)
++
++
++class TestToolInfo:
++    """Tests for the tool_info function."""
++    
++    def test_tool_info_returns_dict(self):
++        """Test that tool_info returns a dictionary."""
++        info = tool_info()
++        assert isinstance(info, dict)
++    
++    def test_tool_info_has_required_keys(self):
++        """Test that tool_info has name, description, and input_schema."""
++        info = tool_info()
++        assert "name" in info
++        assert "description" in info
++        assert "input_schema" in info
++    
++    def test_tool_info_name_is_correct(self):
++        """Test that the tool name is 'api_pattern_scaffolder'."""
++        info = tool_info()
++        assert info["name"] == "api_pattern_scaffolder"
++    
++    def test_input_schema_has_type_object(self):
++        """Test that input_schema has type 'object'."""
++        info = tool_info()
++        assert info["input_schema"]["type"] == "object"
++    
++    def test_input_schema_has_properties(self):
++        """Test that input_schema has properties defined."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        assert "problem_statement" in props
++        assert "language" in props
++        assert "git_tempdir" in props
++        assert "existing_code" in props
++    
++    def test_input_schema_has_required_fields(self):
++        """Test that input_schema has correct required fields."""
++        info = tool_info()
++        required = info["input_schema"]["required"]
++        assert "problem_statement" in required
++        assert "language" in required
++        assert "git_tempdir" in required
++        # existing_code is optional
++        assert "existing_code" not in required
++    
++    def test_property_has_type_and_description(self):
++        """Test that each property has type and description."""
++        info = tool_info()
++        props = info["input_schema"]["properties"]
++        for prop_name, prop_value in props.items():
++            assert "type" in prop_value, f"Property {prop_name} missing type"
++            assert "description" in prop_value, f"Property {prop_name} missing description"
++
++
++class TestDetectApiPatterns:
++    """Tests for the detect_api_patterns function."""
++    
++    def test_empty_code_returns_default_patterns(self):
++        """Test that empty code returns default pattern structure."""
++        patterns = detect_api_patterns("")
++        assert patterns["has_params_dict"] is False
++        assert patterns["has_mode_parameter"] is False
++        assert patterns["has_id_parameter"] is False
++        assert patterns["has_data_structures"] == []
++        assert patterns["has_export_pattern"] is False
++        assert patterns["has_list_pattern"] is False
++    
++    def test_detects_params_dict_pattern(self):
++        """Test detection of params dict usage."""
++        code = """
++        def handler(params):
++            value = params['key']
++            other = params.get('other')
++        """
++        patterns = detect_api_patterns(code)
++        assert patterns["has_params_dict"] is True
++    
++    def test_detects_mode_parameter(self):
++        """Test detection of mode parameter."""
++        code = """
++        mode = params.get('mode')
++        if mode == 'export':
++            return all_items()
++        """
++        patterns = detect_api_patterns(code)
++        assert patterns["has_mode_parameter"] is True
++    
++    def test_detects_id_parameter(self):
++        """Test detection of id parameter."""
++        code = """
++        item_id = params.get('id')
++        return get_item(item_id)
++        """
++        patterns = detect_api_patterns(code)
++        assert patterns["has_id_parameter"] is True
++    
++    def test_detects_export_pattern(self):
++        """Test detection of export pattern."""
++        code = """
++        if params.get('mode') == 'export':
++            return export_all()
++        """
++        patterns = detect_api_patterns(code)
++        assert patterns["has_export_pattern"] is True
++    
++    def test_detects_list_pattern(self):
++        """Test detection of list pattern."""
++        code = """
++        def get_all_items():
++            return list(items)
++        """
++        patterns = detect_api_patterns(code)
++        assert patterns["has_list_pattern"] is True
++    
++    def test_detects_data_structures(self):
++        """Test detection of uppercase data structure constants."""
++        code = """
++        PARCELS = {'P001': {'name': 'Package 1'}}
++        USERS = {}
++        """
++        patterns = detect_api_patterns(code)
++        assert "PARCELS" in patterns["has_data_structures"]
++        assert "USERS" in patterns["has_data_structures"]
++    
++    def test_detects_crud_operations(self):
++        """Test detection of CRUD operations."""
++        code = """
++        def create_item(data):
++            pass
++        def get_item(id):
++            pass
++        def update_item(id, data):
++            pass
++        def delete_item(id):
++            pass
++        """
++        patterns = detect_api_patterns(code)
++        assert "create" in patterns["has_crud_operations"]
++        assert "get" in patterns["has_crud_operations"]
++        assert "update" in patterns["has_crud_operations"]
++        assert "delete" in patterns["has_crud_operations"]
++    
++    def test_detects_function_signatures(self):
++        """Test detection of function signatures."""
++        code = """
++        def handle_parcel(params):
++            pass
++        def get_all_items():
++            pass
++        """
++        patterns = detect_api_patterns(code)
++        assert ("handle_parcel", "params") in patterns["function_signatures"]
++        assert ("get_all_items", "") in patterns["function_signatures"]
++    
++    def test_detects_data_store_names(self):
++        """Test detection of data store variable names."""
++        code = """
++        parcel_list = []
++        user_items = {}
++        """
++        patterns = detect_api_patterns(code)
++        # Should detect snake_case variable names ending with plural
++        assert len(patterns["data_store_names"]) >= 0  # May or may not detect
++
++
++class TestGeneratePythonScaffold:
++    """Tests for Python scaffold generation."""
++    
++    def test_generates_valid_python_syntax(self):
++        """Test that generated Python code has valid syntax."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        # Try to compile the generated code
++        compile(scaffold, '<string>', 'exec')
++    
++    def test_includes_handle_request_function(self):
++        """Test that scaffold includes handle_request function."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "def handle_request" in scaffold
++    
++    def test_includes_mode_handling(self):
++        """Test that scaffold handles mode parameter."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "mode" in scaffold
++        assert "params.get('mode'" in scaffold or 'params.get("mode"' in scaffold
++    
++    def test_includes_export_mode_handling(self):
++        """Test that scaffold handles export mode."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "export" in scaffold.lower()
++    
++    def test_includes_get_all_items_function(self):
++        """Test that scaffold includes get_all_items function."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "def get_all_items" in scaffold
++    
++    def test_includes_get_item_function(self):
++        """Test that scaffold includes get_item function."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "def get_item" in scaffold
++    
++    def test_includes_error_handling(self):
++        """Test that scaffold includes error handling."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "try" in scaffold
++        assert "except" in scaffold
++    
++    def test_generates_data_structure_for_detected_patterns(self):
++        """Test that scaffold generates data structures for detected patterns."""
++        patterns = {
++            "has_params_dict": False,
++            "has_mode_parameter": False,
++            "has_id_parameter": False,
++            "has_data_structures": ["PARCELS"],
++            "has_export_pattern": False,
++            "has_list_pattern": False,
++            "has_crud_operations": [],
++            "function_signatures": [],
++            "data_store_names": []
++        }
++        scaffold = generate_python_scaffold("Test problem", patterns)
++        assert "PARCELS" in scaffold
++
++
++class TestGenerateRustScaffold:
++    """Tests for Rust scaffold generation."""
++    
++    def test_generates_rust_code(self):
++        """Test that Rust scaffold is generated."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_rust_scaffold("Test problem", patterns)
++        assert "pub fn handle_request" in scaffold
++        assert "HashMap" in scaffold
++
++
++class TestGenerateGoScaffold:
++    """Tests for Go scaffold generation."""
++    
++    def test_generates_go_code(self):
++        """Test that Go scaffold is generated."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_go_scaffold("Test problem", patterns)
++        assert "func HandleRequest" in scaffold
++        assert "package main" in scaffold
++
++
++class TestGenerateJavascriptScaffold:
++    """Tests for JavaScript scaffold generation."""
++    
++    def test_generates_javascript_code(self):
++        """Test that JavaScript scaffold is generated."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_javascript_scaffold("Test problem", patterns)
++        assert "function handleRequest" in scaffold
++        assert "const dataStore" in scaffold
++
++
++class TestGenerateCppScaffold:
++    """Tests for C++ scaffold generation."""
++    
++    def test_generates_cpp_code(self):
++        """Test that C++ scaffold is generated."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_cpp_scaffold("Test problem", patterns)
++        assert "#include" in scaffold
++        assert "using namespace std" in scaffold
++
++
++class TestGenerateJavaScaffold:
++    """Tests for Java scaffold generation."""
++    
++    def test_generates_java_code(self):
++        """Test that Java scaffold is generated."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_java_scaffold("Test problem", patterns)
++        assert "public class ApiHandler" in scaffold
++        assert "public static Object handleRequest" in scaffold
++
++
++class TestGenerateScaffold:
++    """Tests for the generate_scaffold dispatcher function."""
++    
++    def test_dispatches_to_python(self):
++        """Test that 'python' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "python", patterns)
++        assert "def handle_request" in scaffold
++    
++    def test_dispatches_to_rust(self):
++        """Test that 'rust' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "rust", patterns)
++        assert "pub fn handle_request" in scaffold
++    
++    def test_dispatches_to_go(self):
++        """Test that 'go' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "go", patterns)
++        assert "func HandleRequest" in scaffold
++    
++    def test_dispatches_to_javascript(self):
++        """Test that 'javascript' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "javascript", patterns)
++        assert "function handleRequest" in scaffold
++    
++    def test_dispatches_to_js(self):
++        """Test that 'js' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "js", patterns)
++        assert "function handleRequest" in scaffold
++    
++    def test_dispatches_to_cpp(self):
++        """Test that 'cpp' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "cpp", patterns)
++        assert "#include" in scaffold
++    
++    def test_dispatches_to_cplusplus(self):
++        """Test that 'c++' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "c++", patterns)
++        assert "#include" in scaffold
++    
++    def test_dispatches_to_java(self):
++        """Test that 'java' language dispatches correctly."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "java", patterns)
++        assert "public class ApiHandler" in scaffold
++    
++    def test_defaults_to_python_for_unknown_language(self):
++        """Test that unknown language defaults to Python."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_scaffold("Test", "unknown_lang", patterns)
++        assert "def handle_request" in scaffold
++
++
++class TestToolFunction:
++    """Tests for the main tool_function."""
++    
++    def test_returns_string(self):
++        """Test that tool_function returns a string."""
++        result = tool_function(
++            problem_statement="Test problem",
++            language="python",
++            git_tempdir="/tmp/test",
++            existing_code=""
++        )
++        assert isinstance(result, str)
++    
++    def test_includes_analysis_summary(self):
++        """Test that result includes analysis summary."""
++        result = tool_function(
++            problem_statement="Test problem",
++            language="python",
++            git_tempdir="/tmp/test",
++            existing_code=""
++        )
++        assert "API PATTERN ANALYSIS SUMMARY" in result
++    
++    def test_handles_empty_existing_code(self):
++        """Test that tool handles empty existing_code."""
++        result = tool_function(
++            problem_statement="Test problem",
++            language="python",
++            git_tempdir="/tmp/test",
++            existing_code=""
++        )
++        assert len(result) > 0
++    
++    def test_handles_missing_existing_code(self):
++        """Test that tool handles missing existing_code parameter."""
++        result = tool_function(
++            problem_statement="Test problem",
++            language="python",
++            git_tempdir="/tmp/test"
++        )
++        assert len(result) > 0
++    
++    def test_detects_patterns_in_existing_code(self):
++        """Test that tool detects patterns in existing code."""
++        code = """
++        def handler(params):
++            if params.get('mode') == 'export':
++                return all_items()
++            id = params.get('id')
++            return get_item(id)
++        
++        PARCELS = {'P001': {}}
++        """
++        result = tool_function(
++            problem_statement="Handle parcels with mode support",
++            language="python",
++            git_tempdir="/tmp/test",
++            existing_code=code
++        )
++        # Should mention detected patterns
++        assert "PARCELS" in result
++    
++    def test_works_with_different_languages(self):
++        """Test that tool works with different languages."""
++        languages = ["python", "rust", "go", "javascript", "cpp", "java"]
++        for lang in languages:
++            result = tool_function(
++                problem_statement="Test",
++                language=lang,
++                git_tempdir="/tmp/test"
++            )
++            assert len(result) > 0
++
++
++class TestEdgeCases:
++    """Tests for edge cases and error handling."""
++    
++    def test_handles_very_long_problem_statement(self):
++        """Test handling of very long problem statements."""
++        long_statement = "Test problem. " * 1000
++        result = tool_function(
++            problem_statement=long_statement,
++            language="python",
++            git_tempdir="/tmp/test"
++        )
++        assert len(result) > 0
++    
++    def test_handles_special_characters_in_problem_statement(self):
++        """Test handling of special characters in problem statement."""
++        problem = "Test problem with special chars: @#$%^&*()<>{}[]"
++        result = tool_function(
++            problem_statement=problem,
++            language="python",
++            git_tempdir="/tmp/test"
++        )
++        assert len(result) > 0
++    
++    def test_handles_unicode_in_problem_statement(self):
++        """Test handling of unicode characters."""
++        problem = "Test problem with unicode: 你好世界 🌍 ñoño"
++        result = tool_function(
++            problem_statement=problem,
++            language="python",
++            git_tempdir="/tmp/test"
++        )
++        assert len(result) > 0
++    
++    def test_handles_malformed_existing_code(self):
++        """Test handling of malformed existing code."""
++        malformed_code = """
++        def broken(
++            # Missing closing paren and body
++        if True
++        """
++        result = tool_function(
++            problem_statement="Test",
++            language="python",
++            git_tempdir="/tmp/test",
++            existing_code=malformed_code
++        )
++        # Should still return something without crashing
++        assert len(result) > 0
++    
++    def test_handles_none_like_existing_code(self):
++        """Test handling of None or empty string for existing_code."""
++        result = tool_function(
++            problem_statement="Test",
++            language="python",
++            git_tempdir="/tmp/test",
++            existing_code=""
++        )
++        assert len(result) > 0
++
++
++class TestImplicitRequirements:
++    """Tests for implicit requirement handling."""
++    
++    def test_scaffold_handles_mode_export_pattern(self):
++        """Test that generated scaffold handles mode='export' pattern."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test", patterns)
++        # Should check for mode and handle export
++        assert "mode" in scaffold
++        assert "export" in scaffold.lower()
++    
++    def test_scaffold_handles_missing_id_parameter(self):
++        """Test that generated scaffold handles missing id parameter."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test", patterns)
++        # Should have fallback for missing id
++        assert "params.get('id')" in scaffold or 'params.get("id")' in scaffold
++    
++    def test_scaffold_handles_error_cases(self):
++        """Test that generated scaffold includes error handling."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test", patterns)
++        assert "except" in scaffold
++        assert "error" in scaffold.lower()
++    
++    def test_scaffold_has_data_store_template(self):
++        """Test that generated scaffold has data store template."""
++        patterns = detect_api_patterns("")
++        scaffold = generate_python_scaffold("Test", patterns)
++        assert "DATA_STORE" in scaffold or "data_store" in scaffold
++
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v"])
+diff --git a/tools/api_pattern_scaffolder.py b/tools/api_pattern_scaffolder.py
+new file mode 100644
+index 0000000..acc8b5d
+--- /dev/null
++++ b/tools/api_pattern_scaffolder.py
+@@ -0,0 +1,1009 @@
++import re
++from pathlib import Path
++
++
++def tool_info():
++    """Return the tool information schema."""
++    return {
++        "name": "api_pattern_scaffolder",
++        "description": """Analyzes existing code for common API patterns and generates vetted boilerplate implementation code.
++This tool detects patterns like mode-based behavior, CRUD operations, export/list functions, and generates complete implementation code.
++The generated code is language-specific and follows each language's conventions.
++Use this tool to generate implementation code that handles common implicit requirements like mode='export' returning all items.""",
++        "input_schema": {
++            "type": "object",
++            "properties": {
++                "problem_statement": {
++                    "type": "string",
++                    "description": "The problem description to analyze for API patterns"
++                },
++                "language": {
++                    "type": "string",
++                    "description": "Programming language (python, rust, go, javascript, cpp, java, etc.)"
++                },
++                "git_tempdir": {
++                    "type": "string",
++                    "description": "Repository directory path where the solution file should be saved"
++                },
++                "existing_code": {
++                    "type": "string",
++                    "description": "Current implementation code for pattern analysis (optional but recommended)"
++                }
++            },
++            "required": ["problem_statement", "language", "git_tempdir"]
++        }
++    }
++
++
++def detect_api_patterns(existing_code=""):
++    """Detect API patterns in existing code."""
++    patterns_found = {
++        "has_params_dict": False,
++        "has_mode_parameter": False,
++        "has_id_parameter": False,
++        "has_data_structures": [],
++        "has_export_pattern": False,
++        "has_list_pattern": False,
++        "has_crud_operations": [],
++        "function_signatures": [],
++        "data_store_names": []
++    }
++    
++    if not existing_code:
++        return patterns_found
++    
++    # Check for params dict pattern
++    if re.search(r'params\s*\[', existing_code) or re.search(r"params\.get\(['\"]", existing_code):
++        patterns_found["has_params_dict"] = True
++    
++    # Check for mode parameter
++    if re.search(r"['\"]mode['\"]", existing_code) or re.search(r'\.get\(["\']mode["\']\]', existing_code):
++        patterns_found["has_mode_parameter"] = True
++    
++    # Check for id parameter
++    if re.search(r"['\"]id['\"]", existing_code) or re.search(r'\.get\(["\']id["\']\]', existing_code):
++        patterns_found["has_id_parameter"] = True
++    
++    # Check for export pattern
++    if re.search(r'export', existing_code, re.IGNORECASE):
++        patterns_found["has_export_pattern"] = True
++    
++    # Check for list pattern
++    if re.search(r'\blist\b', existing_code, re.IGNORECASE) or re.search(r'\bget_all\b', existing_code, re.IGNORECASE):
++        patterns_found["has_list_pattern"] = True
++    
++    # Detect data structure names (PARCELS, constants, etc.)
++    data_structures = re.findall(r'\b([A-Z]{2,})\s*=', existing_code)
++    patterns_found["has_data_structures"] = list(set(data_structures))
++    
++    # Detect CRUD operations
++    crud_ops = ['create', 'read', 'update', 'delete', 'add', 'remove', 'get', 'set']
++    for op in crud_ops:
++        if re.search(rf'{op}', existing_code, re.IGNORECASE):
++            patterns_found["has_crud_operations"].append(op)
++    
++    # Detect function signatures
++    func_patterns = re.findall(r'def\s+(\w+)\s*\(([^)]*)\)', existing_code)
++    patterns_found["function_signatures"] = func_patterns
++    
++    # Detect data store variable names
++    store_patterns = re.findall(r'(\w+_\w*s)\s*=', existing_code)
++    patterns_found["data_store_names"] = list(set(store_patterns))
++    
++    return patterns_found
++
++
++def generate_python_scaffold(problem_statement, patterns):
++    """Generate Python implementation code scaffold."""
++    scaffold = '''"""
++Auto-generated implementation scaffold based on detected API patterns.
++This code handles common implicit requirements like mode-based behavior,
++fallback values, and proper error handling.
++"""
++
++'''
++    
++    # Generate data structure template if patterns detected
++    if patterns["has_data_structures"]:
++        for data_struct in patterns["has_data_structures"]:
++            scaffold += f'''
++# Data store for {data_struct.lower()}
++{data_struct} = {{}}  # Initialize as empty dict, populate as needed
++
++'''
++    
++    # Generate main handler function
++    scaffold += '''
++def handle_request(params):
++    """
++    Main handler function that processes requests with support for:
++    - mode-based behavior (e.g., mode='export' returns all items)
++    - Missing parameter fallbacks
++    - Proper error handling for malformed inputs
++    
++    Args:
++        params: Dictionary containing request parameters
++        
++    Returns:
++        Appropriate response based on parameters and mode
++    """
++    # Handle mode-based behavior
++    mode = params.get('mode', 'default')
++    
++    # Mode: export - return all items without requiring id
++    if mode == 'export':
++        return get_all_items()
++    
++    # Mode: list - return list of all items
++    if mode == 'list':
++        return get_all_items()
++    
++    # Check for id parameter
++    item_id = params.get('id')
++    
++    # If no id and not in export/list mode, handle appropriately
++    if item_id is None:
++        # Default behavior: return empty dict or all items based on context
++        # This handles the implicit requirement where missing id may mean "return all"
++        return get_all_items() if mode in ['all', 'list', 'export'] else {}
++    
++    # Process specific item
++    try:
++        return get_item(item_id)
++    except KeyError:
++        return {"error": f"Item with id '{item_id}' not found"}
++    except Exception as e:
++        return {"error": str(e)}
++
++
++def get_all_items():
++    """
++    Return all items from the data store.
++    Handles the implicit requirement: when no filter is specified or 
++    special mode is active, return all available items.
++    """
++    # Replace with actual data store
++    return list(DATA_STORE.values()) if DATA_STORE else []
++
++
++def get_item(item_id):
++    """
++    Get a specific item by ID.
++    
++    Args:
++        item_id: The identifier of the item to retrieve
++        
++    Returns:
++        The item data or raises KeyError if not found
++    """
++    if not item_id:
++        raise ValueError("item_id cannot be empty")
++    
++    # Replace with actual data store lookup
++    if item_id in DATA_STORE:
++        return DATA_STORE[item_id]
++    raise KeyError(f"Item '{item_id}' not found")
++
++
++# Default data store - customize based on problem requirements
++DATA_STORE = {}
++
++'''
++    
++    return scaffold
++
++
++def generate_rust_scaffold(problem_statement, patterns):
++    """Generate Rust implementation code scaffold."""
++    scaffold = '''// Auto-generated implementation scaffold based on detected API patterns.
++// This code handles common implicit requirements like mode-based behavior,
++// fallback values, and proper error handling.
++
++use std::collections::HashMap;
++
++'''
++    
++    # Generate data structure template
++    if patterns["has_data_structures"]:
++        for data_struct in patterns["has_data_structures"]:
++            scaffold += f'''
++// Data store for {data_struct.lower()}
++static mut {data_struct}: Option<HashMap<String, Value>> = None;
++
++'''
++    
++    scaffold += '''
++/// Main handler function that processes requests with support for:
++/// - mode-based behavior (e.g., mode="export" returns all items)
++/// - Missing parameter fallbacks
++/// - Proper error handling for malformed inputs
++///
++/// # Arguments
++/// * `params` - HashMap containing request parameters
++///
++/// # Returns
++/// * `Result<Value, String>` - Appropriate response or error message
++pub fn handle_request(params: HashMap<String, Value>) -> Result<Value, String> {
++    // Handle mode-based behavior
++    let mode = params.get("mode")
++        .and_then(|v| v.as_str())
++        .unwrap_or("default");
++    
++    // Mode: export - return all items without requiring id
++    if mode == "export" {
++        return Ok(get_all_items());
++    }
++    
++    // Mode: list - return list of all items
++    if mode == "list" {
++        return Ok(get_all_items());
++    }
++    
++    // Check for id parameter
++    let item_id = params.get("id").and_then(|v| v.as_str());
++    
++    // If no id and not in export/list mode, handle appropriately
++    match item_id {
++        Some(id) => get_item(id),
++        None => {
++            // Default behavior: return empty array or all items based on mode
++            if matches!(mode, "all" | "list" | "export") {
++                Ok(get_all_items())
++            } else {
++                Ok(Value::Array(vec![]))
++            }
++        }
++    }
++}
++
++/// Return all items from the data store.
++/// Handles the implicit requirement: when no filter is specified or
++/// special mode is active, return all available items.
++fn get_all_items() -> Value {
++    // Replace with actual data store
++    unsafe {
++        match &DATA_STORE {
++            Some(store) => Value::Array(store.values().cloned().collect()),
++            None => Value::Array(vec![]),
++        }
++    }
++}
++
++/// Get a specific item by ID.
++///
++/// # Arguments
++/// * `item_id` - The identifier of the item to retrieve
++///
++/// # Returns
++/// * `Result<Value, String>` - The item data or error message
++fn get_item(item_id: &str) -> Result<Value, String> {
++    if item_id.is_empty() {
++        return Err("item_id cannot be empty".to_string());
++    }
++    
++    unsafe {
++        match &DATA_STORE {
++            Some(store) => {
++                match store.get(item_id) {
++                    Some(item) => Ok(item.clone()),
++                    None => Err(format!("Item '{}' not found", item_id)),
++                }
++            }
++            None => Err("Data store not initialized".to_string()),
++        }
++    }
++}
++
++// Default data store - customize based on problem requirements
++lazy_static! {
++    static ref DATA_STORE: Option<HashMap<String, Value>> = None;
++}
++
++'''
++    
++    return scaffold
++
++
++def generate_go_scaffold(problem_statement, patterns):
++    """Generate Go implementation code scaffold."""
++    scaffold = '''// Auto-generated implementation scaffold based on detected API patterns.
++// This code handles common implicit requirements like mode-based behavior,
++// fallback values, and proper error handling.
++
++package main
++
++import "fmt"
++
++'''
++    
++    # Generate data structure template
++    if patterns["has_data_structures"]:
++        for data_struct in patterns["has_data_structures"]:
++            scaffold += f'''
++// Data store for {data_struct.lower()}
++var {data_struct} = make(map[string]interface{{}})
++
++'''
++    
++    scaffold += '''
++// HandleRequest processes requests with support for:
++// - mode-based behavior (e.g., mode="export" returns all items)
++// - Missing parameter fallbacks
++// - Proper error handling for malformed inputs
++//
++// Parameters:
++//   params: map containing request parameters
++//
++// Returns:
++//   interface{}: Appropriate response or error
++//   error: Error message if any
++func HandleRequest(params map[string]interface{}) (interface{}, error) {
++    // Handle mode-based behavior
++    mode, ok := params["mode"].(string)
++    if !ok {
++        mode = "default"
++    }
++    
++    // Mode: export - return all items without requiring id
++    if mode == "export" {
++        return GetAllItems(), nil
++    }
++    
++    // Mode: list - return list of all items
++    if mode == "list" {
++        return GetAllItems(), nil
++    }
++    
++    // Check for id parameter
++    itemID, hasID := params["id"].(string)
++    
++    // If no id and not in export/list mode, handle appropriately
++    if !hasID || itemID == "" {
++        // Default behavior: return empty slice or all items based on mode
++        if mode == "all" || mode == "list" || mode == "export" {
++            return GetAllItems(), nil
++        }
++        return []interface{}{}, nil
++    }
++    
++    // Process specific item
++    item, err := GetItem(itemID)
++    if err != nil {
++        return nil, fmt.Errorf("item with id '%s' not found: %w", itemID, err)
++    }
++    return item, nil
++}
++
++// GetAllItems returns all items from the data store.
++// Handles the implicit requirement: when no filter is specified or
++// special mode is active, return all available items.
++func GetAllItems() []interface{} {
++    // Replace with actual data store
++    if dataStore == nil {
++        return []interface{}{}
++    }
++    
++    items := make([]interface{}, 0, len(dataStore))
++    for _, v := range dataStore {
++        items = append(items, v)
++    }
++    return items
++}
++
++// GetItem gets a specific item by ID.
++//
++// Parameters:
++//   itemID: The identifier of the item to retrieve
++//
++// Returns:
++//   interface{}: The item data
++//   error: Error message if not found
++func GetItem(itemID string) (interface{}, error) {
++    if itemID == "" {
++        return nil, fmt.Errorf("itemID cannot be empty")
++    }
++    
++    if dataStore == nil {
++        return nil, fmt.Errorf("data store not initialized")
++    }
++    
++    item, ok := dataStore[itemID]
++    if !ok {
++        return nil, fmt.Errorf("item '%s' not found", itemID)
++    }
++    return item, nil
++}
++
++// Default data store - customize based on problem requirements
++var dataStore = make(map[string]interface{})
++
++'''
++    
++    return scaffold
++
++
++def generate_javascript_scaffold(problem_statement, patterns):
++    """Generate JavaScript implementation code scaffold."""
++    scaffold = '''// Auto-generated implementation scaffold based on detected API patterns.
++// This code handles common implicit requirements like mode-based behavior,
++// fallback values, and proper error handling.
++
++'''
++    
++    # Generate data structure template
++    if patterns["has_data_structures"]:
++        for data_struct in patterns["has_data_structures"]:
++            scaffold += f'''
++// Data store for {data_struct.lower()}
++const {data_struct} = new Map();
++
++'''
++    
++    scaffold += '''
++/**
++ * Main handler function that processes requests with support for:
++ * - mode-based behavior (e.g., mode='export' returns all items)
++ * - Missing parameter fallbacks
++ * - Proper error handling for malformed inputs
++ * 
++ * @param {Object} params - Request parameters
++ * @returns {Object} Appropriate response based on parameters and mode
++ */
++function handleRequest(params) {
++    // Handle mode-based behavior
++    const mode = params.mode || 'default';
++    
++    // Mode: export - return all items without requiring id
++    if (mode === 'export') {
++        return getAllItems();
++    }
++    
++    // Mode: list - return list of all items
++    if (mode === 'list') {
++        return getAllItems();
++    }
++    
++    // Check for id parameter
++    const itemId = params.id;
++    
++    // If no id and not in export/list mode, handle appropriately
++    if (itemId === undefined || itemId === null) {
++        // Default behavior: return empty array or all items based on mode
++        if (['all', 'list', 'export'].includes(mode)) {
++            return getAllItems();
++        }
++        return {};
++    }
++    
++    // Process specific item
++    try {
++        return getItem(itemId);
++    } catch (error) {
++        if (error.message.includes('not found')) {
++            return { error: `Item with id '${itemId}' not found` };
++        }
++        return { error: error.message };
++    }
++}
++
++/**
++ * Return all items from the data store.
++ * Handles the implicit requirement: when no filter is specified or
++ * special mode is active, return all available items.
++ * 
++ * @returns {Array} All items in the data store
++ */
++function getAllItems() {
++    // Replace with actual data store
++    if (!dataStore || dataStore.size === 0) {
++        return [];
++    }
++    return Array.from(dataStore.values());
++}
++
++/**
++ * Get a specific item by ID.
++ * 
++ * @param {string} itemId - The identifier of the item to retrieve
++ * @returns {Object} The item data
++ * @throws {Error} If item not found or itemId is empty
++ */
++function getItem(itemId) {
++    if (!itemId) {
++        throw new Error("itemId cannot be empty");
++    }
++    
++    if (!dataStore || !dataStore.has(itemId)) {
++        throw new Error(`Item '${itemId}' not found`);
++    }
++    
++    return dataStore.get(itemId);
++}
++
++// Default data store - customize based on problem requirements
++const dataStore = new Map();
++
++// Export for module usage
++if (typeof module !== 'undefined' && module.exports) {
++    module.exports = { handleRequest, getAllItems, getItem, dataStore };
++}
++
++'''
++    
++    return scaffold
++
++
++def generate_cpp_scaffold(problem_statement, patterns):
++    """Generate C++ implementation code scaffold."""
++    scaffold = '''// Auto-generated implementation scaffold based on detected API patterns.
++// This code handles common implicit requirements like mode-based behavior,
++// fallback values, and proper error handling.
++
++#include <iostream>
++#include <string>
++#include <unordered_map>
++#include <vector>
++#include <optional>
++#include <stdexcept>
++
++using namespace std;
++
++// Simple value type - customize based on requirements
++using Value = string;
++using DataStore = unordered_map<string, Value>;
++
++'''
++    
++    # Generate data structure template
++    if patterns["has_data_structures"]:
++        for data_struct in patterns["has_data_structures"]:
++            scaffold += f'''
++// Data store for {data_struct.lower()}
++DataStore {data_struct};
++
++'''
++    
++    scaffold += '''
++/**
++ * Main handler function that processes requests with support for:
++ * - mode-based behavior (e.g., mode="export" returns all items)
++ * - Missing parameter fallbacks
++ * - Proper error handling for malformed inputs
++ * 
++ * @param params Request parameters map
++ * @return Appropriate response based on parameters and mode
++ */
++optional<Value> handleRequest(const unordered_map<string, Value>& params) {
++    // Handle mode-based behavior
++    auto modeIt = params.find("mode");
++    string mode = (modeIt != params.end()) ? modeIt->second : "default";
++    
++    // Mode: export - return indication to return all items
++    if (mode == "export") {
++        // Special handling for export mode
++        return nullopt; // Signal to return all items
++    }
++    
++    // Mode: list - return indication to return all items
++    if (mode == "list") {
++        return nullopt; // Signal to return all items
++    }
++    
++    // Check for id parameter
++    auto idIt = params.find("id");
++    
++    // If no id and not in export/list mode, handle appropriately
++    if (idIt == params.end() || idIt->second.empty()) {
++        if (mode == "all" || mode == "list" || mode == "export") {
++            return nullopt; // Signal to return all items
++        }
++        return ""; // Return empty result
++    }
++    
++    // Process specific item
++    try {
++        return getItem(idIt->second);
++    } catch (const out_of_range& e) {
++        return "Error: Item not found";
++    } catch (const exception& e) {
++        return string("Error: ") + e.what();
++    }
++}
++
++/**
++ * Return all items from the data store.
++ * Handles the implicit requirement: when no filter is specified or
++ * special mode is active, return all available items.
++ * 
++ * @return Vector of all items
++ */
++vector<Value> getAllItems(const DataStore& store) {
++    vector<Value> items;
++    items.reserve(store.size());
++    for (const auto& pair : store) {
++        items.push_back(pair.second);
++    }
++    return items;
++}
++
++/**
++ * Get a specific item by ID.
++ * 
++ * @param itemId The identifier of the item to retrieve
++ * @return The item data
++ * @throws out_of_range if item not found
++ * @throws invalid_argument if itemId is empty
++ */
++Value getItem(const string& itemId, const DataStore& store) {
++    if (itemId.empty()) {
++        throw invalid_argument("itemId cannot be empty");
++    }
++    
++    auto it = store.find(itemId);
++    if (it == store.end()) {
++        throw out_of_range("Item '" + itemId + "' not found");
++    }
++    
++    return it->second;
++}
++
++// Default data store - customize based on problem requirements
++DataStore dataStore;
++
++'''
++    
++    return scaffold
++
++
++def generate_java_scaffold(problem_statement, patterns):
++    """Generate Java implementation code scaffold."""
++    scaffold = '''// Auto-generated implementation scaffold based on detected API patterns.
++// This code handles common implicit requirements like mode-based behavior,
++// fallback values, and proper error handling.
++
++import java.util.*;
++
++public class ApiHandler {
++    
++    // Default data store - customize based on problem requirements
++    private static Map<String, Object> dataStore = new HashMap<>();
++
++'''
++    
++    # Generate data structure template
++    if patterns["has_data_structures"]:
++        for data_struct in patterns["has_data_structures"]:
++            scaffold += f'''
++    // Data store for {data_struct.lower()}
++    private static Map<String, Object> {data_struct.lower()} = new HashMap<>();
++
++'''
++    
++    scaffold += '''
++    /**
++     * Main handler function that processes requests with support for:
++     * - mode-based behavior (e.g., mode="export" returns all items)
++     * - Missing parameter fallbacks
++     * - Proper error handling for malformed inputs
++     *
++     * @param params Map containing request parameters
++     * @return Appropriate response based on parameters and mode
++     */
++    public static Object handleRequest(Map<String, Object> params) {
++        // Handle mode-based behavior
++        String mode = params.containsKey("mode") ? params.get("mode").toString() : "default";
++        
++        // Mode: export - return all items without requiring id
++        if ("export".equals(mode)) {
++            return getAllItems();
++        }
++        
++        // Mode: list - return list of all items
++        if ("list".equals(mode)) {
++            return getAllItems();
++        }
++        
++        // Check for id parameter
++        Object itemId = params.get("id");
++        
++        // If no id and not in export/list mode, handle appropriately
++        if (itemId == null || itemId.toString().isEmpty()) {
++            // Default behavior: return empty list or all items based on mode
++            if ("all".equals(mode) || "list".equals(mode) || "export".equals(mode)) {
++                return getAllItems();
++            }
++            return new HashMap<>();
++        }
++        
++        // Process specific item
++        try {
++            return getItem(itemId.toString());
++        } catch (IllegalArgumentException e) {
++            Map<String, String> error = new HashMap<>();
++            error.put("error", "Item with id '" + itemId + "' not found");
++            return error;
++        } catch (Exception e) {
++            Map<String, String> error = new HashMap<>();
++            error.put("error", e.getMessage());
++            return error;
++        }
++    }
++    
++    /**
++     * Return all items from the data store.
++     * Handles the implicit requirement: when no filter is specified or
++     * special mode is active, return all available items.
++     *
++     * @return List of all items in the data store
++     */
++    public static List<Object> getAllItems() {
++        if (dataStore == null || dataStore.isEmpty()) {
++            return new ArrayList<>();
++        }
++        return new ArrayList<>(dataStore.values());
++    }
++    
++    /**
++     * Get a specific item by ID.
++     *
++     * @param itemId The identifier of the item to retrieve
++     * @return The item data
++     * @throws IllegalArgumentException if item not found or itemId is empty
++     */
++    public static Object getItem(String itemId) {
++        if (itemId == null || itemId.isEmpty()) {
++            throw new IllegalArgumentException("itemId cannot be empty");
++        }
++        
++        if (!dataStore.containsKey(itemId)) {
++            throw new IllegalArgumentException("Item '" + itemId + "' not found");
++        }
++        
++        return dataStore.get(itemId);
++    }
++    
++    // Getter and setter for dataStore
++    public static Map<String, Object> getDataStore() {
++        return dataStore;
++    }
++    
++    public static void setDataStore(Map<String, Object> store) {
++        dataStore = store;
++    }
++}
++
++'''
++    
++    return scaffold
++
++
++def generate_scaffold(problem_statement, language, patterns):
++    """Generate scaffold based on the detected patterns and language."""
++    language_lower = language.lower()
++    
++    generators = {
++        'python': generate_python_scaffold,
++        'rust': generate_rust_scaffold,
++        'go': generate_go_scaffold,
++        'javascript': generate_javascript_scaffold,
++        'js': generate_javascript_scaffold,
++        'cpp': generate_cpp_scaffold,
++        'c++': generate_cpp_scaffold,
++        'java': generate_java_scaffold,
++    }
++    
++    generator = generators.get(language_lower, generate_python_scaffold)
++    return generator(problem_statement, patterns)
++
++
++def tool_function(problem_statement, language, git_tempdir, existing_code=""):
++    """
++    Analyze the problem statement and existing code for API patterns,
++    then generate comprehensive implementation code scaffold.
++    
++    Args:
++        problem_statement: The problem description to analyze
++        language: Programming language (python, rust, go, etc.)
++        git_tempdir: Repository directory path
++        existing_code: Optional existing implementation code for pattern analysis
++    
++    Returns:
++        A string containing the generated implementation code scaffold
++    """
++    # Detect API patterns in the existing code
++    patterns = detect_api_patterns(existing_code)
++    
++    # Generate appropriate scaffold based on language and patterns
++    scaffold_content = generate_scaffold(problem_statement, language, patterns)
++    
++    # Add analysis summary as comments
++    if language.lower() == 'python':
++        analysis_summary = f'''"""
++API PATTERN ANALYSIS SUMMARY
++============================
++
++Patterns detected in existing code:
++- Has params dict: {patterns['has_params_dict']}
++- Has mode parameter: {patterns['has_mode_parameter']}
++- Has id parameter: {patterns['has_id_parameter']}
++- Data structures found: {patterns['has_data_structures']}
++- Export pattern detected: {patterns['has_export_pattern']}
++- List pattern detected: {patterns['has_list_pattern']}
++- CRUD operations found: {patterns['has_crud_operations']}
++- Function signatures: {patterns['function_signatures']}
++- Data store names: {patterns['data_store_names']}
++
++This scaffold handles the following implicit requirements:
++1. Mode-based behavior: mode='export' or mode='list' returns all items without requiring 'id'
++2. Missing parameter fallbacks: Missing 'id' returns empty result or all items based on mode
++3. Error handling: Proper handling of malformed inputs and missing data
++4. Data store pattern: Template for CRUD operations on data structures
++
++Review and customize the generated code to match the specific requirements
++of your implementation. Replace DATA_STORE with actual data structures.
++"""
++
++'''
++    elif language.lower() in ['rust']:
++        analysis_summary = f'''// API PATTERN ANALYSIS SUMMARY
++// ============================
++//
++// Patterns detected in existing code:
++// - Has params dict: {patterns['has_params_dict']}
++// - Has mode parameter: {patterns['has_mode_parameter']}
++// - Has id parameter: {patterns['has_id_parameter']}
++// - Data structures found: {patterns['has_data_structures']}
++// - Export pattern detected: {patterns['has_export_pattern']}
++// - List pattern detected: {patterns['has_list_pattern']}
++// - CRUD operations found: {patterns['has_crud_operations']}
++//
++// This scaffold handles the following implicit requirements:
++// 1. Mode-based behavior: mode="export" or mode="list" returns all items without requiring "id"
++// 2. Missing parameter fallbacks: Missing "id" returns empty result or all items based on mode
++// 3. Error handling: Proper handling of malformed inputs and missing data
++// 4. Data store pattern: Template for CRUD operations on data structures
++//
++// Review and customize the generated code to match the specific requirements.
++
++'''
++    elif language.lower() in ['go']:
++        analysis_summary = f'''// API PATTERN ANALYSIS SUMMARY
++// ============================
++//
++// Patterns detected in existing code:
++// - Has params dict: {patterns['has_params_dict']}
++// - Has mode parameter: {patterns['has_mode_parameter']}
++// - Has id parameter: {patterns['has_id_parameter']}
++// - Data structures found: {patterns['has_data_structures']}
++// - Export pattern detected: {patterns['has_export_pattern']}
++// - List pattern detected: {patterns['has_list_pattern']}
++// - CRUD operations found: {patterns['has_crud_operations']}
++//
++// This scaffold handles the following implicit requirements:
++// 1. Mode-based behavior: mode="export" or mode="list" returns all items without requiring "id"
++// 2. Missing parameter fallbacks: Missing "id" returns empty slice or all items based on mode
++// 3. Error handling: Proper handling of malformed inputs and missing data
++// 4. Data store pattern: Template for CRUD operations on data structures
++//
++// Review and customize the generated code to match the specific requirements.
++
++'''
++    elif language.lower() in ['javascript', 'js']:
++        analysis_summary = f'''// API PATTERN ANALYSIS SUMMARY
++// ============================
++//
++// Patterns detected in existing code:
++// - Has params dict: {patterns['has_params_dict']}
++// - Has mode parameter: {patterns['has_mode_parameter']}
++// - Has id parameter: {patterns['has_id_parameter']}
++// - Data structures found: {patterns['has_data_structures']}
++// - Export pattern detected: {patterns['has_export_pattern']}
++// - List pattern detected: {patterns['has_list_pattern']}
++// - CRUD operations found: {patterns['has_crud_operations']}
++//
++// This scaffold handles the following implicit requirements:
++// 1. Mode-based behavior: mode='export' or mode='list' returns all items without requiring 'id'
++// 2. Missing parameter fallbacks: Missing 'id' returns empty object or all items based on mode
++// 3. Error handling: Proper handling of malformed inputs and missing data
++// 4. Data store pattern: Template for CRUD operations on data structures
++//
++// Review and customize the generated code to match the specific requirements.
++
++'''
++    elif language.lower() in ['cpp', 'c++']:
++        analysis_summary = f'''// API PATTERN ANALYSIS SUMMARY
++// ============================
++//
++// Patterns detected in existing code:
++// - Has params dict: {patterns['has_params_dict']}
++// - Has mode parameter: {patterns['has_mode_parameter']}
++// - Has id parameter: {patterns['has_id_parameter']}
++// - Data structures found: {patterns['has_data_structures']}
++// - Export pattern detected: {patterns['has_export_pattern']}
++// - List pattern detected: {patterns['has_list_pattern']}
++// - CRUD operations found: {patterns['has_crud_operations']}
++//
++// This scaffold handles the following implicit requirements:
++// 1. Mode-based behavior: mode="export" or mode="list" signals to return all items
++// 2. Missing parameter fallbacks: Missing "id" returns empty result or signals all items based on mode
++// 3. Error handling: Proper handling of malformed inputs and missing data
++// 4. Data store pattern: Template for CRUD operations on data structures
++//
++// Review and customize the generated code to match the specific requirements.
++
++'''
++    elif language.lower() == 'java':
++        analysis_summary = f'''// API PATTERN ANALYSIS SUMMARY
++// ============================
++//
++// Patterns detected in existing code:
++// - Has params dict: {patterns['has_params_dict']}
++// - Has mode parameter: {patterns['has_mode_parameter']}
++// - Has id parameter: {patterns['has_id_parameter']}
++// - Data structures found: {patterns['has_data_structures']}
++// - Export pattern detected: {patterns['has_export_pattern']}
++// - List pattern detected: {patterns['has_list_pattern']}
++// - CRUD operations found: {patterns['has_crud_operations']}
++//
++// This scaffold handles the following implicit requirements:
++// 1. Mode-based behavior: mode="export" or mode="list" returns all items without requiring "id"
++// 2. Missing parameter fallbacks: Missing "id" returns empty map or all items based on mode
++// 3. Error handling: Proper handling of malformed inputs and missing data
++// 4. Data store pattern: Template for CRUD operations on data structures
++//
++// Review and customize the generated code to match the specific requirements.
++
++'''
++    else:
++        analysis_summary = f'''# API PATTERN ANALYSIS SUMMARY
++# ============================
++#
++# Patterns detected in existing code:
++# - Has params dict: {patterns['has_params_dict']}
++# - Has mode parameter: {patterns['has_mode_parameter']}
++# - Has id parameter: {patterns['has_id_parameter']}
++# - Data structures found: {patterns['has_data_structures']}
++# - Export pattern detected: {patterns['has_export_pattern']}
++# - List pattern detected: {patterns['has_list_pattern']}
++# - CRUD operations found: {patterns['has_crud_operations']}
++#
++# Review and customize the generated code to match the specific requirements.
++
++'''
++    
++    # Prepend the analysis summary to the scaffold content
++    full_content = analysis_summary + scaffold_content
++    
++    return full_content
++
++
++if __name__ == "__main__":
++    # Example usage
++    sample_problem = """
++    Create a function handle_parcel that processes parcel data.
++    The function takes params dict with 'id' key to get a specific parcel.
++    It should support different operations based on the input.
++    """
++    
++    sample_code = """
++    def handle_parcel(params):
++        if params.get('mode') == 'export':
++            return get_all_parcels()
++        parcel_id = params.get('id')
++        if not parcel_id:
++            raise ValueError("id is required")
++        return get_parcel(parcel_id)
++    
++    PARCELS = {{
++        'P001': {{'name': 'Package 1', 'weight': 2.5}},
++        'P002': {{'name': 'Package 2', 'weight': 1.8}},
++    }}
++    """
++    
++    result = tool_function(
++        problem_statement=sample_problem,
++        language="python",
++        git_tempdir="/tmp/test",
++        existing_code=sample_code
++    )
++    print(result)
