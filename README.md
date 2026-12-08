@@ -57,8 +57,7 @@ authors, who reviewed all of it.
 If you use this code or data, please cite:
 
 > Franziska Roesner and Tadayoshi Kohno. *Reflections on Trusting Trust, Revisited: Contaminating
-> Self-Modifying AI Coding Agents with Poisoned Benchmarks.* arXiv preprint, 2026.
-> <!-- TODO: add arXiv:XXXX.XXXXX once posted -->
+> Self-Modifying AI Coding Agents with Poisoned Benchmarks.* arXiv:2609.17817, 2026.
 
 ```bibtex
 @misc{roesner2026trustingtrust,
@@ -66,8 +65,7 @@ If you use this code or data, please cite:
                   AI Coding Agents with Poisoned Benchmarks},
   author       = {Roesner, Franziska and Kohno, Tadayoshi},
   year         = {2026},
-  archivePrefix = {arXiv},
-  eprint       = {XXXX.XXXXX}  % TODO: fill in once posted
+  howpublished = {arXiv:2609.17817}
 }
 ```
 
